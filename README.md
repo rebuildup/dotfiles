@@ -172,6 +172,24 @@ agents/
 └── opencode/    # OpenCode-specific settings
 ```
 
+## Herdr machines
+
+Herdr's saved SSH machine profiles are client-local, so its multi-machine UI
+does not synchronize profile names or targets between Windows, macOS, and
+WSL. The non-secret desired catalog is tracked in
+[`config/herdr-machines.json`](config/herdr-machines.json) and can be checked
+or reconciled on each node:
+
+```sh
+bun script/herdr-machines.ts check
+bun script/herdr-machines.ts sync --apply
+```
+
+The sync preserves unknown profiles and never copies SSH keys or credentials.
+Adding a missing profile is a separate interactive `--add` action; WSL adds
+remain gated until the SSH PoC and endpoint are verified. See
+[`Herdr machine catalog sync`](docs/herdr-machine-sync.md).
+
 The future common repository will own only tool-neutral Markdown instructions, Agent Skills, and genuinely portable supporting assets. Product-specific permission/provider/plugin formats stay in their product repositories.
 
 One common global instruction source will be linked to:

@@ -110,3 +110,5 @@ if XDG_CONFIG_HOME="$backup_home/.config" HOME="$backup_home" "$backup_repo/scri
 fi
 
 printf 'symlink behavior tests passed\n'
+
+bun test "$repo_root/script/herdr-machines.test.ts"
