@@ -1,0 +1,40 @@
+{
+  "version": 1,
+  "clients": {
+    "windows": [
+      {
+        "nodeId": "macos",
+        "label": "Mac · macOS",
+        "target": "devnode-mac-herdr-live",
+        "session": "default",
+        "enabled": true
+      },
+      {
+        "nodeId": "wsl-ubuntu",
+        "label": "WSL · Ubuntu",
+        "target": "wsl-ubuntu",
+        "session": "default",
+        "enabled": true,
+        "allowAdd": false
+      }
+    ],
+    "macos": [
+      {
+        "nodeId": "windows-uuu",
+        "label": "Windows · UUU",
+        "target": "devnode-win-uuu-recreated",
+        "session": "default",
+        "enabled": true
+      },
+      {
+        "nodeId": "wsl-ubuntu",
+        "label": "WSL · Ubuntu",
+        "target": "devnode-wsl-worker-1",
+        "session": "default",
+        "enabled": true,
+        "allowAdd": false
+      }
+    ],
+    "wsl": []
+  }
+}
