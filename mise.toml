@@ -19,6 +19,10 @@ bunx skills@1.9.1 add rebuildup/aude-skills --skill \
   --agent claude-code --agent codex -y
 """
 
+[tasks.res-sync]
+description = "Converge res observation config and agent plugins on this device"
+run = "bun script/res.ts sync"
+
 [tasks.skills-update]
 description = "Update tracked project-local Agent Skills non-interactively"
 run = "bunx skills@1.9.1 update -p -y"
