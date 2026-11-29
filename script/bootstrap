@@ -354,4 +354,8 @@ fi
 
 "$repo_root/script/check-secrets"
 
+# res (Device Resource Utility) convergence is per-device opt-in: the script
+# exits quietly when res is not on PATH and never fails bootstrap.
+bun "$repo_root/script/res.ts" sync
+
 printf '\nbootstrap complete\n'
