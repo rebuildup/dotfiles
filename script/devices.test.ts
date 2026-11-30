@@ -1,5 +1,5 @@
 import {expect, test} from 'bun:test';
-import {validateNode, validateRegistry, renderSSH, assertIdentity,preflightSSH,installSSH,identityCommand,localInstance,includeDirective,managedIncludeState,replaceManagedInclude} from './devices';
+import {validateNode, validateRegistry, renderSSH, assertIdentity,preflightSSH,installSSH,identityCommand,localInstance,includeDirective,managedIncludeState,replaceManagedInclude,isTemporaryDeviceFailure,TEMPORARY_DEVICE_EXIT_CODE} from './devices';
 const node = {id:'wsl',label:'Ubuntu',os:'linux',instanceId:'306ab9474cff458ca563e7807ded1da5',host:'100.118.123.62',port:2222,user:'basic',hostKey:'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIB7vsV/ZP4V/Z1+MyVUCRAomZRpDsMWUm6A2rzOFv7ce',session:'default'};
 test('rejects SSH config and command injection before effects',()=>{
  for(const patch of [{host:'ok\nProxyCommand evil'},{user:'$(id)'},{session:'a;id'},{id:'../x'},{hostKey:'ssh-ed25519 nope'},{port:0},{os:'other'},{privateKey:'secret'}]) expect(()=>validateNode({...node,...patch})).toThrow();
@@ -77,7 +77,11 @@ unixTest('real CLI sync is idempotent, isolates foreign profiles and rejects wro
   expect(readFileSync(calls,'utf8')).not.toContain('"machine"');
   expect(readFileSync(calls,'utf8')).not.toContain('status server');
   writeFileSync(join(dir,'offline'),'');writeFileSync(calls,'');
-  expect(runSync().exitCode).toBe(1);
+  // The machine is only unreachable: the failure is temporary and the next
+  // sync retries it, so the exit code says so (rebuildup/dotfiles#263).
+  const offlineRun=runSync();
+  expect(offlineRun.exitCode).toBe(75);
+  expect(offlineRun.stderr.toString()).toContain('temporarily unreachable');
   expect(JSON.parse(readFileSync(db,'utf8'))[1].enabled).toBe(true);
   expect(readFileSync(calls,'utf8')).not.toContain('"disable"');
   rmSync(join(dir,'offline'));
@@ -91,6 +95,7 @@ unixTest('real CLI sync is idempotent, isolates foreign profiles and rejects wro
   expect(readFileSync(join(home,'.ssh/config'),'utf8').match(/Include/g)).toHaveLength(1);
   writeFileSync(registry,JSON.stringify([{secretKey:'DEVICE_WSL',secretValue:JSON.stringify({...node,instanceId:'00000000000000000000000000000000'})}]));
   const mismatch=runSync();expect(mismatch.exitCode).toBe(1);expect(mismatch.stderr.toString()).toContain('instance mismatch');
+  expect(mismatch.stderr.toString()).toContain('rejected or misconfigured');
   expect(JSON.parse(readFileSync(db,'utf8'))).toEqual([foreign]);
   writeFileSync(registry,'null');expect(runSync().exitCode).toBe(0);
   expect(JSON.parse(readFileSync(db,'utf8'))).toEqual([foreign]);
@@ -187,4 +192,24 @@ unixTest('CRLF endings in a generated file are still recognized as managed',()=>
     installSSH([validateNode(node)],dir);
     expect(readFileSync(join(dir,'.ssh/devices_known_hosts'),'utf8').replaceAll('\r\n','\n')).toBe(`# Managed by dotfiles devices; source: Infisical /devices\ndevice-wsl ${node.hostKey}\n`);
   }finally{rmSync(dir,{recursive:true,force:true});}
+});
+
+test('a device failure is temporary only when the other machine explains it',()=>{
+ // Temporary: the other machine is down, not ready, or unreachable for now.
+ for(const text of [
+  'wsl: ssh -F failed: ssh: connect to host 100.0.0.1 port 22: Connection timed out',
+  'wsl: ssh -F failed: kex_exchange_identification: read: Connection reset by peer',
+  'wsl: ssh -F failed: ssh: connect to host 100.0.0.1 port 22: Connection refused',
+  'wsl: ssh -F failed: ssh: Could not resolve hostname wsl.tail: Name or service not known',
+  'wsl: ssh -F failed: timeout or nonzero exit',
+ ])expect(isTemporaryDeviceFailure(text)).toBe(true);
+ // Permanent: the identity, the key or the configuration is wrong. Retrying
+ // does not fix those, so they have to stay a hard failure.
+ for(const text of [
+  'wsl: OS/user/instance mismatch; refused',
+  'wsl: ssh -F failed: Host key verification failed',
+  'wsl: ssh -F failed: Permission denied (publickey)',
+  'wsl: foreign target or label collision; no adoption',
+ ])expect(isTemporaryDeviceFailure(text)).toBe(false);
+ expect(TEMPORARY_DEVICE_EXIT_CODE).toBe(75);
 });

@@ -93,6 +93,20 @@ export function renderSSH(nodes:Device[],home:string):string {
  return marker+nodes.flatMap(n=>[sshBlock(n,home,`device-${n.id}`,false),sshBlock(n,home,`rex-${n.id}`,true)]).join('\n')+'\nHost *\n';
 }
 export class IdentityMismatch extends Error {}
+// A failure that the other machine's state explains: it is down, its SSH
+// service is not ready yet, or the path to it is not available at the moment.
+// The next sync retries, so it must not be reported as a permanent anomaly.
+const TEMPORARY_FAILURE_PATTERNS:RegExp[]=[
+ /Connection timed out/i,/Connection refused/i,/No route to host/i,/Network is unreachable/i,
+ /kex_exchange_identification/i,/Connection reset by peer/i,/Operation timed out/i,
+ /Could not resolve hostname/i,/Temporary failure in name resolution/i,/timeout or nonzero exit/i,
+];
+export function isTemporaryDeviceFailure(text:string):boolean{
+ return TEMPORARY_FAILURE_PATTERNS.some(p=>p.test(text));
+}
+// The exit code a caller uses to tell "retry later" from "a human has to act".
+export const TEMPORARY_DEVICE_EXIT_CODE=75;
+export class TemporaryDeviceError extends Error {}
 export function assertIdentity(n:Device,output:string){
  const lines=output.trim().split(/\r?\n/).map(s=>s.trim());
  const os={linux:'Linux',macos:'Darwin',windows:'Windows'}[n.os];
@@ -304,7 +318,11 @@ function sync(nodes:Device[],home:string,state:string){
  for(const n of nodes){
   if(profiles().some(p=>p.target===`device-${n.id}` && p.id!==owned[n.id]?.profileId))throw Error(`${n.id}: foreign SSH target collision; refusing config update`);
  }
- installSSH(nodes,home);let failed=false;
+ installSSH(nodes,home);
+ // The failures are classified: a machine that is temporarily unreachable is
+ // retried by the next sync, while a permanent anomaly needs a human. Both
+ // classes are reported so the caller can tell them apart.
+ const temporary:string[]=[],permanent:string[]=[];
  for(const n of nodes){
   if(isLocal(n,local)){console.log(`${n.id}: Local`);continue;}
   try{
@@ -317,9 +335,14 @@ function sync(nodes:Device[],home:string,state:string){
    const added=profiles().filter(p=>p.target===`device-${n.id}`&&p.session===n.session);
    if(added.length!==1)throw Error('unexpected Herdr registration result');
    owned[n.id]={profileId:added[0].id,node:n};saveOwned(file,owned); console.log(`${n.id}: registered`);
-  }catch(e){if(e instanceof IdentityMismatch && owned[n.id]?.profileId){try{run(['herdr','machine','disable',owned[n.id].profileId]);}catch(disableError){console.error(String(disableError));}}console.error(`${n.id}: ${String(e)}`);failed=true;}
+  }catch(e){
+   if(e instanceof IdentityMismatch && owned[n.id]?.profileId){try{run(['herdr','machine','disable',owned[n.id].profileId]);}catch(disableError){console.error(String(disableError));}}
+   const detail=`${n.id}: ${String(e)}`;
+   console.error(detail);
+   if(isTemporaryDeviceFailure(detail))temporary.push(detail);else permanent.push(detail);
+  }
  }
- return !failed;
+ return {temporary,permanent};
 }
 export async function main(args=process.argv.slice(2)){
  const [cmd,...rest]=args,home=homedir(),state=join(home,'.local/state/dotfiles/devices');
@@ -347,7 +370,13 @@ export async function main(args=process.argv.slice(2)){
    if(rest.length!==1||!nodes.some(n=>n.id===rest[0]))throw Error('unknown device');
    run(['infisical','secrets','delete',secretName(rest[0]),...providerArgs()]);console.log('removed from Infisical; run devices sync on clients');return;
   }
-  if(cmd==='sync'){if(rest.length)throw Error('sync takes no arguments');if(!sync(nodes,home,state))throw Error('some devices unavailable or rejected; no fallback');return;}
+  if(cmd==='sync'){
+   if(rest.length)throw Error('sync takes no arguments');
+   const result=sync(nodes,home,state);
+   if(result.permanent.length)throw Error(`devices rejected or misconfigured: ${[...result.permanent,...result.temporary].join('; ')}`);
+   if(result.temporary.length)throw new TemporaryDeviceError(`devices temporarily unreachable: ${result.temporary.join('; ')}; retry on the next run`);
+   return;
+  }
   if(rest.length!==1)throw Error(`usage: devices ${cmd} ID`);
   const n=nodes.find(n=>n.id===rest[0]);if(!n)throw Error('unknown device');
   // Connecting never mutates profiles or probes unrelated endpoints.
@@ -358,4 +387,7 @@ export async function main(args=process.argv.slice(2)){
   rmSync(join(lock,'pid'));rmdirSync(lock);held=false;const p=Bun.spawn(command,{stdin:'inherit',stdout:'inherit',stderr:'inherit'});process.exitCode=await p.exited;
  }finally{if(held&&existsSync(lock)){rmSync(join(lock,'pid'));rmdirSync(lock);}}
 }
-if(import.meta.main)main().catch(e=>{console.error(String(e));process.exitCode=1;});
+if(import.meta.main)main().catch(e=>{
+ console.error(String(e));
+ process.exitCode=e instanceof TemporaryDeviceError?TEMPORARY_DEVICE_EXIT_CODE:1;
+});
