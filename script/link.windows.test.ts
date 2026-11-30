@@ -229,4 +229,20 @@ describeWin("link.ps1 (Windows adoption adapter)", () => {
       expect(r.out).toContain("would-link .gitconfig");
     });
   });
+  test("an explicitly empty repository root is rejected", () => {
+    withTemp((root) => {
+      const repo = makeRepo(root, { initSubmodule: true });
+      const home = join(root, "home");
+      mkdirSync(home);
+      // An empty root is a caller mistake. The fallback to the script's parent
+      // directory applies only when the parameter was omitted, so a supplied
+      // but empty value has to fail instead of linking from an unintended
+      // repository.
+      const r = run(["pwsh", "-NoProfile", "-Command",
+        `& '${LINK_PS1}' -RepoRoot '' -HomeDir '${home}'`]);
+      expect(r.code).not.toBe(0);
+      expect(r.err).toContain("RepoRoot must not be empty");
+      expect(existsSync(join(home, ".gitconfig"))).toBe(false);
+    });
+  });
 });

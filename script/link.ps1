@@ -37,7 +37,16 @@ $ErrorActionPreference = 'Stop'
 # string". The repository root is resolved after the param block instead, which
 # works on both Windows PowerShell 5.1 and PowerShell 7. An explicit
 # -RepoRoot still wins (rebuildup/dotfiles#260).
-if (-not $RepoRoot) {
+#
+# A supplied but empty -RepoRoot is rejected rather than silently replaced by
+# the script's parent directory: an empty root is a caller mistake, and the
+# fallback must only apply when the parameter was omitted.
+if ($PSBoundParameters.ContainsKey('RepoRoot')) {
+    if (-not $RepoRoot) {
+        throw 'RepoRoot must not be empty'
+    }
+}
+else {
     $RepoRoot = Split-Path -Parent $PSScriptRoot
 }
 
