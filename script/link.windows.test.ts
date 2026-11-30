@@ -207,4 +207,26 @@ describeWin("link.ps1 (Windows adoption adapter)", () => {
       expect(readFileSync(target, "utf8")).toContain("managed");
     });
   });
+
+  test("runs under Windows PowerShell 5.1 without an explicit repository root", () => {
+    withTemp((root) => {
+      const repo = makeRepo(root, { initSubmodule: true });
+      const home = join(root, "home");
+      mkdirSync(home);
+      // Windows PowerShell 5.1 does not populate $PSScriptRoot while the param
+      // block is evaluated, so a default value that uses it fails there. The
+      // repository root has to be resolved in the script body instead
+      // (rebuildup/dotfiles#260). The script is copied into the fixture repo so
+      // that the resolved root is the fixture and nothing outside the temp
+      // directory is read.
+      const scriptDir = join(repo, "script");
+      mkdirSync(scriptDir, { recursive: true });
+      const script = join(scriptDir, "link.ps1");
+      writeFileSync(script, readFileSync(LINK_PS1));
+      const r = run(["powershell.exe", "-NoProfile", "-File", script, "-HomeDir", home]);
+      expect(r.err).not.toContain("Split-Path");
+      expect(r.code).toBe(0);
+      expect(r.out).toContain("would-link .gitconfig");
+    });
+  });
 });

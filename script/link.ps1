@@ -25,11 +25,21 @@
 param(
     [switch]$Apply,
     [string]$HomeDir = $HOME,
-    [string]$RepoRoot = (Split-Path -Parent $PSScriptRoot)
+    [string]$RepoRoot = ''
 )
 
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
+
+# Windows PowerShell 5.1 does not populate $PSScriptRoot while the param block
+# is evaluated, so a default value that uses it fails there with
+# "Split-Path: cannot bind argument to parameter 'Path' because it is an empty
+# string". The repository root is resolved after the param block instead, which
+# works on both Windows PowerShell 5.1 and PowerShell 7. An explicit
+# -RepoRoot still wins (rebuildup/dotfiles#260).
+if (-not $RepoRoot) {
+    $RepoRoot = Split-Path -Parent $PSScriptRoot
+}
 
 if ([System.Environment]::OSVersion.Platform -ne [System.PlatformID]::Win32NT) {
     [Console]::Error.WriteLine('link.ps1 targets Windows; use script/link on POSIX hosts.')
