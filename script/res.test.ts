@@ -32,6 +32,12 @@ describe('selectInventoryRoots', () => {
   test('returns empty when nothing exists', () => {
     expect(selectInventoryRoots(HOME, [{ path: '~/nope' }], () => false)).toEqual([]);
   });
+
+  test('canonical candidates never select the whole AppData bucket', () => {
+    const roots = selectInventoryRoots(HOME, undefined, () => true);
+    expect(roots.map((r) => r.path)).not.toContain('~/AppData');
+    expect(roots.map((r) => r.path)).toContain('~/AppData/Local/wsl');
+  });
 });
 
 describe('deviceHostsFromSshConfig', () => {

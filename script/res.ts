@@ -47,9 +47,21 @@ const INVENTORY_CANDIDATES: { path: string; label?: string }[] = [
   { path: '~/.pyenv', label: 'pyenv' },
   { path: '~/.local/share/pnpm', label: 'pnpm-store' },
   { path: '~/Library/Caches', label: 'library-caches' },
-  // per-OS broad buckets validated on real devices (res#60: AppData surfaces
-  // the multi-GiB WSL vhdx as the largest artifact on Windows)
-  { path: '~/AppData', label: 'appdata' },
+  // Windows AppData heavy subtrees. The whole ~/AppData bucket was dropped:
+  // a recursive scan of it (browser profiles, Packages, all app caches)
+  // cannot finish inside the inventory deadline on real devices, so the
+  // collector published nothing usable. Enumerate the dev-relevant heavy
+  // children instead; notable files (vhdx/img) under wsl stay visible.
+  { path: '~/AppData/Local/wsl', label: 'wsl-disks' },
+  { path: '~/AppData/Local/mise', label: 'mise-appdata' },
+  { path: '~/AppData/Local/Packages', label: 'store-packages' },
+  { path: '~/AppData/Local/Microsoft', label: 'ms-local' },
+  { path: '~/AppData/Roaming/Code', label: 'vscode' },
+  { path: '~/AppData/Roaming/devin', label: 'devin-appdata' },
+  // agent/tool data dirs outside the classic cache locations
+  { path: '~/.codex', label: 'codex' },
+  { path: '~/.claude', label: 'claude' },
+  { path: '~/.config', label: 'config' },
   // virtual disks / VM estates
   { path: '~/VirtualBox VMs', label: 'virtualbox' },
   { path: '~/Documents/Virtual Machines.localized', label: 'vmware' },
