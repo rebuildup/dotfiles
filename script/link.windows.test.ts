@@ -207,4 +207,42 @@ describeWin("link.ps1 (Windows adoption adapter)", () => {
       expect(readFileSync(target, "utf8")).toContain("managed");
     });
   });
+
+  test("runs under Windows PowerShell 5.1 without an explicit repository root", () => {
+    withTemp((root) => {
+      const repo = makeRepo(root, { initSubmodule: true });
+      const home = join(root, "home");
+      mkdirSync(home);
+      // Windows PowerShell 5.1 does not populate $PSScriptRoot while the param
+      // block is evaluated, so a default value that uses it fails there. The
+      // repository root has to be resolved in the script body instead
+      // (rebuildup/dotfiles#260). The script is copied into the fixture repo so
+      // that the resolved root is the fixture and nothing outside the temp
+      // directory is read.
+      const scriptDir = join(repo, "script");
+      mkdirSync(scriptDir, { recursive: true });
+      const script = join(scriptDir, "link.ps1");
+      writeFileSync(script, readFileSync(LINK_PS1));
+      const r = run(["powershell.exe", "-NoProfile", "-File", script, "-HomeDir", home]);
+      expect(r.err).not.toContain("Split-Path");
+      expect(r.code).toBe(0);
+      expect(r.out).toContain("would-link .gitconfig");
+    });
+  });
+  test("an explicitly empty repository root is rejected", () => {
+    withTemp((root) => {
+      const repo = makeRepo(root, { initSubmodule: true });
+      const home = join(root, "home");
+      mkdirSync(home);
+      // An empty root is a caller mistake. The fallback to the script's parent
+      // directory applies only when the parameter was omitted, so a supplied
+      // but empty value has to fail instead of linking from an unintended
+      // repository.
+      const r = run(["pwsh", "-NoProfile", "-Command",
+        `& '${LINK_PS1}' -RepoRoot '' -HomeDir '${home}'`]);
+      expect(r.code).not.toBe(0);
+      expect(r.err).toContain("RepoRoot must not be empty");
+      expect(existsSync(join(home, ".gitconfig"))).toBe(false);
+    });
+  });
 });
