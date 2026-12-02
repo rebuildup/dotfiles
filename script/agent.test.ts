@@ -2352,6 +2352,14 @@ test(
     // the pane environment on the worker path.
     check(modelsYaml.includes('apiKey: "!'), modelsYaml);
     check(modelsYaml.includes("infisical-key.sh LOGFARE_API_KEY"), modelsYaml);
+    // The persisted apiKey command must reference the canonical ~/.dotfiles
+    // checkout, never the launching worktree/checkout path: models.yml
+    // outlives the launcher and a deleted worktree would leave a dangling
+    // secret-resolution path (#289).
+    check(
+      modelsYaml.includes("/.dotfiles/script/agent/infisical-key.sh LOGFARE_API_KEY"),
+      modelsYaml,
+    );
     check(modelsYaml.includes('api: "openai-completions"'), modelsYaml);
     check(!modelsYaml.includes("secret-logfare"), "secret value leaked into models.yml");
     check(modelsYaml.includes('id: "glm-5.3"'), modelsYaml);

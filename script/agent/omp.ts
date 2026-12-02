@@ -75,12 +75,14 @@ function ompCustomBaseUrl(provider: Provider): string {
 /**
  * The `apiKey: "!…"` command rendered into a managed models.yml: the
  * repo-shipped helper resolves the named Infisical secret with the canonical
- * self-host flags (never Infisical Cloud).
+ * self-host flags (never Infisical Cloud). The persisted command must point
+ * at the canonical `~/.dotfiles` checkout — never `import.meta.dir` — because
+ * models.yml outlives the launching checkout and a temporary worktree path
+ * would dangle after the worktree is removed.
  */
 function ompInfisicalKeyCommand(secretName: string, remoteHome?: string): string {
-  const script = remoteHome !== undefined
-    ? join(remoteHome, ".dotfiles", "script", "agent", "infisical-key.sh")
-    : join(import.meta.dir, "infisical-key.sh");
+  const home = remoteHome ?? homedir();
+  const script = join(home, ".dotfiles", "script", "agent", "infisical-key.sh");
   return `${script} ${secretName}`;
 }
 
