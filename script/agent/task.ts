@@ -15,7 +15,7 @@
  */
 
 import { ContractError, isOneOf, isPlainObject, parseRouteId, formatRouteId, formatAttemptKey, parseTomlTable, requireStr, stringList, type RouteRef } from "./contract.ts";
-import { adoptTaskSession, isLogicalSessionId, observeTaskExecution } from "./sessions.ts";
+import { adoptTaskSession, bindTaskNativeSession, continuePlanSession, isLogicalSessionId, nativeResumeArgv, observeTaskExecution } from "./sessions.ts";
 import { type FallbackCandidate, parseFallbackProfile, validateBilling, validateCredential, validateScope } from "./fallback.ts";
 import {
   executeWithFallback,
@@ -74,6 +74,7 @@ import {
   remoteExec,
   remoteWriteFile,
 } from "./rex.ts";
+import { getAgent } from "./herdr.ts";
 import { randomUUID } from "node:crypto";
 
 // ---------------------------------------------------------------------------
@@ -935,6 +936,14 @@ export async function dispatchTask(
   });
   const workerNameFinal = handle.id;
 
+  // Record the worker's native session on the logical session so a later
+  // worker-loss resume can restart it (dotfiles#279). Best-effort: herdr
+  // reports agent_session via the agent's official integration; absent or
+  // failed reads simply leave the session without a resumable binding.
+  if (sessionId !== null && runtime === "herdr") {
+    void recordWorkerNativeSession(sessionId, workerNameFinal);
+  }
+
   // Split pane for output (right side)
   const pane = await adapter.createPane(surfaceId, { cwd, split: "right", noFocus: true, server: rexHost });
   const paneId = pane.paneId;
@@ -1140,6 +1149,84 @@ async function startCandidateWorker(
     { workerName, kind: "omp", options: spec.options, argv: spec.argv, env: spec.env, server: attempt.rexHost },
   );
   return { ...handle, workerName: handle.id };
+}
+
+/**
+ * Bind the worker's herdr-reported native session (`agent_session`) to the
+ * task's logical session under the `omp` namespace — the only namespace
+ * `nativeResumeArgv` can map back to argv. Best-effort, never throws.
+ */
+async function recordWorkerNativeSession(sessionId: string, workerName: string): Promise<void> {
+  try {
+    const agent = await getAgent(workerName);
+    const ref = agent?.agentSession;
+    if (ref === undefined || ref.value === "") return;
+    bindTaskNativeSession(sessionId, agent?.kind || "omp", ref.value);
+  } catch {
+    // Session recording is auxiliary; dispatch must not depend on it.
+  }
+}
+
+/**
+ * Native session resume (dotfiles#279 / hoxay-plugins#491): when the
+ * attempt's worker is gone but its logical session carries a resumable
+ * native binding, restart an omp worker with `--resume <ref>` on the SAME
+ * runtime surface, then let the caller's normal prompt/collect flow run.
+ * Returns null when the session has no resumable binding or any step
+ * fails — the caller keeps its fail-closed "worker not present" error.
+ * Never guesses a resume spelling: only `omp`-namespaced bindings map to
+ * argv (see sessions.ts `nativeResumeArgv`).
+ */
+async function tryNativeSessionResume(
+  attempt: TaskAttempt,
+  config: Config,
+  ctx: { attemptKey: string; cwd?: string },
+): Promise<(WorkerHandle & { workerName: string }) | null> {
+  const sessionId = attempt.sessionId;
+  if (!sessionId) return null;
+  const bindings = continuePlanSession(sessionId);
+  if (bindings === null) return null;
+  let resumeArgv: string[] | null = null;
+  for (const binding of bindings) {
+    resumeArgv = nativeResumeArgv(binding);
+    if (resumeArgv !== null) break;
+  }
+  if (resumeArgv === null) return null;
+  const provider = config.providers[attempt.route.provider];
+  if (!provider) return null;
+  const runtime = attemptRuntime(attempt);
+  const prepared = prepareOmpWorker(provider);
+  await verifyOmpManagedCredential(provider);
+  const options = [
+    ...buildAgentStartOptions(provider, attempt.model, prepared, {
+      rexStatus: runtime === "rex",
+      herdrStatus: runtime === "herdr",
+      remoteHome: attempt.rexHome,
+    }),
+    ...resumeArgv,
+  ];
+  const argv = [
+    config.harnesses[attempt.route.harness]?.command ?? "omp",
+    ...(options[0] === "--" ? options.slice(1) : options),
+  ];
+  const workerName = `worker-${attempt.taskId.slice(0, 8)}-${attempt.route.harness}-resume-${randomUUID().slice(0, 8)}`;
+  const handle = await startCandidateWorker(attempt, workerName, {
+    options,
+    argv,
+    env: { ...taskWorkerEnv(provider), OMP_SKIP_SETUP: "1" },
+  });
+  // The new worker is a new execution on the SAME logical session.
+  observeTaskExecution({
+    sessionId,
+    taskId: attempt.taskId,
+    attemptKey: ctx.attemptKey,
+    runtime,
+    route: formatRouteId(attempt.route),
+    ...(ctx.cwd !== undefined ? { cwd: ctx.cwd } : {}),
+    ...(attempt.rexHost !== undefined ? { host: attempt.rexHost } : {}),
+    note: `native resume of task ${attempt.taskId}`,
+  });
+  return handle;
 }
 
 /** Close a candidate's worker pane so a failed candidate leaves nothing behind. */
@@ -2127,7 +2214,7 @@ export async function resumeTaskAttempt(
   }
   const runtime = attemptRuntime(attempt);
   const adapter = runtimeAdapter(runtime);
-  const resumeHandle = workerHandleOf(attempt);
+  let resumeHandle = workerHandleOf(attempt);
   if (!resumeHandle) {
     throw new ContractError("state", `task '${taskId}' attempt has no ${runtime} worker to resume`);
   }
@@ -2148,12 +2235,34 @@ export async function resumeTaskAttempt(
         "restore runtime connectivity before resume",
     );
   }
+  let nativeWorker: (WorkerHandle & { workerName: string }) | null = null;
   if (worker === null) {
-    throw new ContractError(
-      "state",
-      `task '${taskId}' worker '${attemptWorkerId(attempt)}' is not present in ${runtime}; ` +
-        "re-dispatch with agent task run",
-    );
+    // Native session resume (dotfiles#279): the worker is gone, but the
+    // logical session may carry a resumable native binding — restart an
+    // omp worker with `--resume` on the same surface and continue the
+    // normal prompt/collect flow on the SAME ses_ id. Any failure keeps
+    // the fail-closed error below; a wrong-session resume is impossible
+    // because the binding comes from continue-plan on THIS session.
+    nativeWorker = await tryNativeSessionResume(attempt, config, {
+      attemptKey: taskAttemptKey(state.descriptor),
+      ...(state.descriptor.cwd !== undefined ? { cwd: state.descriptor.cwd } : {}),
+    }).catch(() => null);
+    if (nativeWorker === null) {
+      throw new ContractError(
+        "state",
+        `task '${taskId}' worker '${attemptWorkerId(attempt)}' is not present in ${runtime}; ` +
+          "re-dispatch with agent task run",
+      );
+    }
+    resumeHandle = {
+      runtime,
+      id: nativeWorker.id,
+      surfaceId: nativeWorker.surfaceId,
+      paneId: nativeWorker.paneId,
+      windowId: nativeWorker.windowId,
+      server: attempt.rexHost,
+      label: nativeWorker.workerName,
+    };
   }
   // Resume NEVER re-enters startTaskAttempt/executeWithFallback: that path
   // would re-dispatch the primary or spin up duplicate candidate workers —
@@ -2165,7 +2274,21 @@ export async function resumeTaskAttempt(
   const promptTimeoutMs = opts?.timeoutMs ?? 300000;
   // Resume is a new generation of the same attempt: fencing then refuses
   // any outcome write still holding the pre-resume generation.
-  const resumed = { ...attempt, generation: attempt.generation + 1 };
+  const resumed = {
+    ...attempt,
+    generation: attempt.generation + 1,
+    // A native-resume restart replaces the worker/pane refs on the SAME
+    // surface; the attempt record must point at the live worker so later
+    // probes and outcome writes do not resurrect the dead handle.
+    ...(nativeWorker !== null
+      ? attemptRuntimeFields(runtime, {
+          paneId: nativeWorker.paneId,
+          windowId: nativeWorker.windowId,
+          workerId: nativeWorker.id,
+          workerLabel: runtime === "rex" ? nativeWorker.workerName : undefined,
+        })
+      : {}),
+  };
 
   // Exclusive lease BEFORE the prompt leaves this process: two concurrent
   // resumes must not both reach the worker. The attempts.ts generation

@@ -11,7 +11,10 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
   adoptTaskSession,
+  bindTaskNativeSession,
+  continuePlanSession,
   isLogicalSessionId,
+  nativeResumeArgv,
   observeTaskExecution,
   resolveSessionsCli,
 } from "./agent/sessions.ts";
@@ -132,6 +135,21 @@ describe("adoptTaskSession", () => {
     expect(() => adoptTaskSession({ ...ref, sessionId: "not-a-session" })).toThrow(ContractError);
     expect(calls()).toEqual([]);
   });
+
+  it("fails closed when adopt --into fails or returns a different session", () => {
+    // show resolves, but the adopt itself fails → ContractError (the old
+    // code returned the pinned id anyway — the dotfiles#279 defect).
+    stubCli(`if [ "$1" = "show" ]; then ${OK_SESSION}; else exit 1; fi`);
+    expect(() => adoptTaskSession({ ...ref, sessionId: SES_ID })).toThrow(ContractError);
+
+    // adopt reports ok but a DIFFERENT session id → ContractError.
+    stubCli(`if [ "$1" = "show" ]; then ${OK_SESSION}; else echo '{"ok":true,"session":{"id":"ses_01ARZ3NDEKTSV4RRFFQ69G5FAJ","revision":8}}'; fi`);
+    expect(() => adoptTaskSession({ ...ref, sessionId: SES_ID })).toThrow(ContractError);
+
+    // adopt reports ok:false → ContractError.
+    stubCli(`if [ "$1" = "show" ]; then ${OK_SESSION}; else echo '{"ok":false,"error":{"kind":"binding_conflict"}}'; fi`);
+    expect(() => adoptTaskSession({ ...ref, sessionId: SES_ID })).toThrow(ContractError);
+  });
 });
 
 describe("observeTaskExecution", () => {
@@ -154,5 +172,53 @@ describe("observeTaskExecution", () => {
     expect(observe).toContain("--surface agent_router");
     expect(observe).toContain("--external agent_router_attempt=omp.zen##task-x");
     expect(observe).toContain("--expected-revision 7");
+  });
+});
+
+describe("native resume helpers (#279)", () => {
+  const PLAN = `echo '{"ok":true,"session_id":"${SES_ID}","resume":[
+    {"binding_id":"bnb_1","kind":"provider_session","session_namespace":"omp","session_ref":"/x/omp/sess-1.jsonl","resume_hint":{"strategy":"native_resume","argv_hint":null}},
+    {"binding_id":"bnb_2","kind":"provider_session","session_namespace":"conversations:claude","session_ref":"abc","resume_hint":{"strategy":"native_resume","argv_hint":null}},
+    {"binding_id":"bnb_3","kind":"native_run","session_namespace":"omp","session_ref":"run-9","resume_hint":{"strategy":"none"}}
+  ]}'`;
+
+  it("continuePlanSession parses only native_resume bindings", () => {
+    stubCli(PLAN);
+    const bindings = continuePlanSession(SES_ID);
+    expect(bindings).toHaveLength(2);
+    expect(bindings?.[0]?.sessionNamespace).toBe("omp");
+    expect(bindings?.[0]?.sessionRef).toBe("/x/omp/sess-1.jsonl");
+    expect(calls()[0]).toBe(`continue-plan ${SES_ID}`);
+  });
+
+  it("continuePlanSession returns null on CLI failure or bad payload", () => {
+    stubCli("exit 1");
+    expect(continuePlanSession(SES_ID)).toBeNull();
+    stubCli(`echo '{"ok":true,"resume":"nope"}'`);
+    expect(continuePlanSession(SES_ID)).toBeNull();
+  });
+
+  it("nativeResumeArgv maps only the omp namespace to --resume", () => {
+    expect(nativeResumeArgv({ bindingId: "b", kind: "k", sessionNamespace: "omp", sessionRef: "sess-1" }))
+      .toEqual(["--resume", "sess-1"]);
+    expect(nativeResumeArgv({ bindingId: "b", kind: "k", sessionNamespace: "conversations:claude", sessionRef: "abc" }))
+      .toBeNull();
+    expect(nativeResumeArgv({ bindingId: "b", kind: "k", sessionNamespace: "herdr.agent_session:h p", sessionRef: "a:id:v" }))
+      .toBeNull();
+  });
+
+  it("bindTaskNativeSession binds with CAS revision and observed source", () => {
+    stubCli(`if [ "$1" = "show" ]; then ${OK_SESSION}; else echo '{"ok":true}'; fi`);
+    expect(bindTaskNativeSession(SES_ID, "omp", "sess-1")).toBe(true);
+    const [show, bind] = calls();
+    expect(show).toBe(`show ${SES_ID}`);
+    expect(bind).toContain(`bind ${SES_ID}`);
+    expect(bind).toContain("--native omp=sess-1");
+    expect(bind).toContain("--source observed");
+    expect(bind).toContain("--expected-revision 7");
+
+    stubCli("exit 1");
+    expect(bindTaskNativeSession(SES_ID, "omp", "sess-1")).toBe(false);
+    expect(bindTaskNativeSession("not-a-session", "omp", "x")).toBe(false);
   });
 });

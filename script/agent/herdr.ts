@@ -570,6 +570,9 @@ export async function getAgent(workerName: string): Promise<{
   workspaceId?: string;
   cwd?: string;
   interactiveReady?: boolean;
+  /** Native session reference reported by the agent's official integration
+   *  (`agent_session` in the agent.get payload; kind "id"|"path"). */
+  agentSession?: { kind: string; value: string };
 } | null> {
   const result = await herdrSpawn(["agent", "get", workerName]);
   if (result === null || result.code !== 0) return null;
@@ -588,11 +591,21 @@ export async function getAgent(workerName: string): Promise<{
   const interactiveReady = agent["interactive_ready"] === true ? true
     : agent["interactive_ready"] === false ? false
     : undefined;
+  const agentSessionRaw = agent["agent_session"];
+  const agentSession = isPlainObject(agentSessionRaw)
+    && typeof agentSessionRaw["value"] === "string"
+    && agentSessionRaw["value"] !== ""
+    ? {
+        kind: typeof agentSessionRaw["kind"] === "string" ? agentSessionRaw["kind"] : "id",
+        value: agentSessionRaw["value"],
+      }
+    : undefined;
   return {
     name, kind, paneId, status,
     ...(workspaceId !== undefined ? { workspaceId } : {}),
     ...(cwd !== undefined ? { cwd } : {}),
     ...(interactiveReady !== undefined ? { interactiveReady } : {}),
+    ...(agentSession !== undefined ? { agentSession } : {}),
   };
 }
 

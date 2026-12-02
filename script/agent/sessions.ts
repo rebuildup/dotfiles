@@ -150,7 +150,24 @@ export function adoptTaskSession(ref: TaskSessionRef): string | null {
       "--expected-revision",
       String(revision),
     ]);
-    return sessionIdOf(adopted) ?? ref.sessionId;
+    // FAIL CLOSED (dotfiles#279 / hoxay-plugins#491): the pinned path must
+    // never fall back to the pinned id on failure. `runSessions` returns
+    // null on any CLI failure; `ok:false` or a session id that differs
+    // from the pin means the contract could not attach the refs to THAT
+    // session — substituting it would break the operator's explicit
+    // binding, so every failure mode throws.
+    const adoptedId = sessionIdOf(adopted);
+    if (adopted === null || adopted["ok"] !== true || adoptedId !== ref.sessionId) {
+      const kind = typeof adopted?.["error"] === "object" && adopted.error !== null
+        ? (adopted.error as Record<string, unknown>)["kind"]
+        : undefined;
+      throw new ContractError(
+        "state",
+        `pinned logical session '${ref.sessionId}' for task '${ref.taskId}' ` +
+          `could not be adopted into (${kind ?? "unavailable"})`,
+      );
+    }
+    return ref.sessionId;
   }
 
   return sessionIdOf(runSessions(cli, args));
@@ -201,4 +218,85 @@ export function observeTaskExecution(ref: TaskExecutionRef): boolean {
     String(revision),
   ]);
   return observed !== null && observed["ok"] === true;
+}
+
+// ---------------------------------------------------------------------------
+// Native resume (dotfiles#279 / hoxay-plugins#491)
+// ---------------------------------------------------------------------------
+//
+// `continue-plan` returns `resume[]` NativeBindings; the caller owns argv
+// construction. The Agent Router only ever launches `omp` workers, so the
+// only resume spelling it may emit is omp's own `--resume <ref>` — every
+// other namespace is reported as not resumable rather than guessed.
+
+export interface NativeResumeBinding {
+  bindingId: string;
+  kind: string;
+  sessionNamespace: string;
+  sessionRef: string;
+}
+
+/**
+ * Read the resume bindings of a logical session. Returns null when the CLI
+ * is absent or the call fails — resume planning is best-effort; the caller
+ * keeps its own fail-closed policy.
+ */
+export function continuePlanSession(sessionId: string): NativeResumeBinding[] | null {
+  const cli = resolveSessionsCli();
+  if (cli === null) return null;
+  const plan = runSessions(cli, ["continue-plan", sessionId]);
+  if (plan === null || plan["ok"] !== true) return null;
+  const resume = plan["resume"];
+  if (!Array.isArray(resume)) return null;
+  const bindings: NativeResumeBinding[] = [];
+  for (const raw of resume) {
+    if (typeof raw !== "object" || raw === null || Array.isArray(raw)) continue;
+    const entry = raw as Record<string, unknown>;
+    const hint = entry["resume_hint"];
+    const strategy = typeof hint === "object" && hint !== null
+      ? (hint as Record<string, unknown>)["strategy"]
+      : undefined;
+    if (strategy !== "native_resume") continue;
+    const bindingId = entry["binding_id"];
+    const kind = entry["kind"];
+    const ns = entry["session_namespace"];
+    const ref = entry["session_ref"];
+    if (typeof bindingId !== "string" || typeof kind !== "string"
+      || typeof ns !== "string" || typeof ref !== "string" || ref === "") continue;
+    bindings.push({ bindingId, kind, sessionNamespace: ns, sessionRef: ref });
+  }
+  return bindings;
+}
+
+/**
+ * Map a native binding to worker argv flags, or null when this router
+ * cannot resume it. Only `omp`-namespaced sessions are resumable: the
+ * router's workers are omp agents and `omp --resume <ref>` accepts a
+ * session id prefix, path, or picker. Never guess another harness's
+ * spelling.
+ */
+export function nativeResumeArgv(binding: NativeResumeBinding): string[] | null {
+  if (binding.sessionNamespace !== "omp") return null;
+  return ["--resume", binding.sessionRef];
+}
+
+/**
+ * Bind a provider/harness-native session id to a logical session
+ * (`sessions bind --native`, source `observed`). Used when the runtime
+ * reports the worker's native session (e.g. herdr `agent_session` for an
+ * omp agent). Best-effort: returns false on any failure.
+ */
+export function bindTaskNativeSession(sessionId: string, namespace: string, ref: string): boolean {
+  if (!isLogicalSessionId(sessionId) || namespace === "" || ref === "") return false;
+  const cli = resolveSessionsCli();
+  if (cli === null) return false;
+  const revision = sessionRevisionOf(runSessions(cli, ["show", sessionId]));
+  if (revision === null) return false;
+  const bound = runSessions(cli, [
+    "bind", sessionId,
+    "--native", `${namespace}=${ref}`,
+    "--source", "observed",
+    "--expected-revision", String(revision),
+  ]);
+  return bound !== null && bound["ok"] === true;
 }
