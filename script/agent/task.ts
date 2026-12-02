@@ -1152,6 +1152,15 @@ async function startCandidateWorker(
   return { ...handle, workerName: handle.id };
 }
 
+/** Herdr agent names are capped at 32 chars (lowercase/digits/-/_). Task
+ *  ids are `task-<timestamp>-<uuid8>` — the uuid TAIL is the unique part
+ *  (`slice(0,8)` is the constant "task-202…" prefix shared by every task).
+ *  Budget with the longest harness id ("opencode", 8):
+ *  "worker-"(7) + tail8 + "-" + harness(8) + "-" + kind(1) + rand5 = 31. */
+export function taskWorkerName(taskId: string, harness: string, kind: string): string {
+  return `worker-${taskId.slice(-8)}-${harness}-${kind}${randomUUID().slice(0, 5)}`;
+}
+
 /**
  * Bind the worker's herdr-reported native session (`agent_session`) to the
  * task's logical session under the `omp` namespace — the only namespace
@@ -1210,7 +1219,7 @@ async function tryNativeSessionResume(
     config.harnesses[attempt.route.harness]?.command ?? "omp",
     ...(options[0] === "--" ? options.slice(1) : options),
   ];
-  const workerName = `worker-${attempt.taskId.slice(0, 8)}-${attempt.route.harness}-resume-${randomUUID().slice(0, 8)}`;
+  const workerName = taskWorkerName(attempt.taskId, attempt.route.harness, "r");
   const handle = await startCandidateWorker(attempt, workerName, {
     options,
     argv,
@@ -1275,7 +1284,7 @@ async function tryPortableContextResume(
   // native session; portable refs carry the context across. Any failure
   // before the prompt leaves settles the record `failed` — the context
   // was never delivered, so a terminal failed state is honest.
-  const workerName = `worker-${attempt.taskId.slice(0, 8)}-${attempt.route.harness}-transfer-${randomUUID().slice(0, 8)}`;
+  const workerName = taskWorkerName(attempt.taskId, attempt.route.harness, "t");
   let handle: WorkerHandle & { workerName: string };
   try {
     const prepared = prepareOmpWorker(provider);
