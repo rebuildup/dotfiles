@@ -66,10 +66,10 @@
     },
     "onboarding": {
       "source": "rebuildup/aude-skills",
-      "commit": "bb2e80b90256015dd021cd2abb4f6a6b90415760",
+      "commit": "9f34eb405d9116ebd7b2e939d2f6ef6d8fa23f19",
       "sourceType": "github",
       "skillPath": "skills/onboarding/SKILL.md",
-      "computedHash": "361182e403501d4e905c5455824fac0d2812b850749f2e2088e58945f48b89aa"
+      "computedHash": "4084f491e74451a285266c7f9c69298091791e825ffe8894ba27d11526b447b7"
     },
     "parallel-orchestration": {
       "source": "rebuildup/aude-skills",
@@ -87,10 +87,10 @@
     },
     "quality-gate": {
       "source": "rebuildup/aude-skills",
-      "commit": "388d6e3e01757a4aede3efd69d7171cbc0bf9435",
+      "commit": "9f34eb405d9116ebd7b2e939d2f6ef6d8fa23f19",
       "sourceType": "github",
       "skillPath": "skills/quality-gate/SKILL.md",
-      "computedHash": "9f474c3dc2d127b052d18f15f8fa48927d105475ec9081ae09c6f7289c8894ed"
+      "computedHash": "4f8b34eff8e9e03ced36f2063e0dc2854247b5d7d5b0031fdedc4369ea4c8186"
     },
     "resource-efficiency": {
       "source": "rebuildup/aude-skills",
