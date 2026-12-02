@@ -108,9 +108,43 @@ function parseTaskArgs(argv: string[]): Action {
     }
     return ["task", "resume", taskId, opts];
   }
+  if (sub === "transfer") {
+    const taskId = argv[1];
+    if (!taskId || taskId.startsWith("-")) {
+      throw new AgentError(
+        "usage: agent task transfer <task-id> --harness <key> [--prompt <text>] [--cwd <path>] [--observe <ms>]"
+      );
+    }
+    const opts: TaskTransferOptions = { harness: "", prompt: null, cwd: null, observeMs: null };
+    const rest = argv.slice(2);
+    for (let i = 0; i < rest.length; i++) {
+      const token = rest[i];
+      const take = (): string => {
+        const value = rest[++i];
+        if (value === undefined) throw new AgentError(`${token} requires a value`);
+        return value;
+      };
+      if (token === "--harness") opts.harness = take();
+      else if (token === "--prompt") opts.prompt = take();
+      else if (token === "--cwd") opts.cwd = take();
+      else if (token === "--observe") {
+        const ms = Number(take());
+        if (!Number.isFinite(ms) || ms <= 0) {
+          throw new AgentError("--observe must be a positive number of milliseconds");
+        }
+        opts.observeMs = ms;
+      } else {
+        throw new AgentError(`unexpected argument '${token}' for task transfer`);
+      }
+    }
+    if (opts.harness === "") {
+      throw new AgentError("task transfer requires --harness <key>");
+    }
+    return ["task", "transfer", taskId, opts];
+  }
   if (sub !== "run") {
     throw new AgentError(
-      `unknown task action '${sub ?? ""}'; usage: agent task run|resume|status|reconcile ...`
+      `unknown task action '${sub ?? ""}'; usage: agent task run|resume|status|reconcile|transfer ...`
     );
   }
   const route = argv[1];
@@ -192,11 +226,19 @@ export interface TaskResumeOptions {
   timeoutMs: number | null;
 }
 
+export interface TaskTransferOptions {
+  harness: string;
+  prompt: string | null;
+  cwd: string | null;
+  observeMs: number | null;
+}
+
 export type TaskAction =
   | ["task", "run", string, TaskRunOptions]
   | ["task", "status", string]
   | ["task", "resume", string, TaskResumeOptions]
-  | ["task", "reconcile", string];
+  | ["task", "reconcile", string]
+  | ["task", "transfer", string, TaskTransferOptions];
 
 export type Action =
   | ["help", boolean]

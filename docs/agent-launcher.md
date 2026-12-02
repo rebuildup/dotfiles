@@ -18,6 +18,8 @@ agent fallback <profile-id> [--json]
 agent task run <route> [--model <id>] [--fallback <profile-id>]
     [--prompt <text>] [--accept <criteria>]... [--timeout <ms>]
 agent task resume <task-id> [--prompt <text>] [--timeout <ms>]
+agent task transfer <task-id> --harness <key>
+    [--prompt <text>] [--cwd <path>] [--observe <ms>]
 agent task status <task-id>
 agent task reconcile <task-id>        # resolve journal UNKNOWNs vs evidence
 ```
@@ -293,6 +295,24 @@ must be re-dispatched. Acceptance criteria are re-verified on resume and
 the durable status follows the same worker-success AND
 acceptance-verified rule as dispatch: a completed worker with failing
 criteria is recorded `failed`, never `completed`.
+
+**`agent task transfer`.** Moves the task's *logical session* onto a
+different harness (dotfiles#291, hoxay-plugins session/v1). Where
+`resume` continues the recorded worker in place, `transfer` is the
+cross-harness path: it resolves `portable_context_refs` via
+`sessions continue-plan`, creates a `portable_context` handoff record
+against the attempt's recorded source pane, materializes the prompt via
+`handoff execute --dry-run`, spawns a fresh herdr worker on the target
+harness kind, delivers the materialized preamble plus the optional
+`--prompt`, then settles the handoff `delivered`/`failed` and binds the
+observed native session under the target harness namespace. Pinned
+harness isolation env (`CODEX_HOME`, `CLAUDE_CONFIG_DIR`,
+`PI_CODING_AGENT_DIR`, `PI_CONFIG_DIR`) is forwarded onto the new
+surface; `--observe <ms>` reads the worker's status afterwards. Every
+prerequisite fails closed — herdr runtime attempt, recorded `sessionId`,
+live source pane, non-empty portable refs, transferable harness kind —
+and a blocked or stalled prompt settles `failed`, never a fabricated
+`delivered`.
 
 **Provider failure evidence.** Herdr lifecycle states never produce an
 HTTP status. When a prompt fails, the task path additionally scans the

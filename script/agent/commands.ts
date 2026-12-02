@@ -630,6 +630,29 @@ export async function cmdTask(config: Config, action: TaskAction): Promise<numbe
     const accepted = result.acceptance === undefined || result.acceptance.verified;
     return result.success && accepted ? 0 : EXIT_RUNTIME;
   }
+  if (sub === "transfer") {
+    const taskId = arg;
+    if (!TASK_ID_PATTERN.test(taskId)) {
+      throw new AgentError(`invalid task id '${taskId}'`, EXIT_USAGE);
+    }
+    const ro = action[3];
+    // Cross-harness portable transfer (dotfiles#291): the task's logical
+    // session continues on a DIFFERENT harness via handoff-materialized
+    // portable context — the omp-only task loop is not involved.
+    const harness = requireHarness(config, ro.harness);
+    const { transferTaskSession } = await import("./transfer.ts");
+    let result;
+    try {
+      result = await transferTaskSession(taskId, harness, ro);
+    } catch (error) {
+      if (error instanceof ContractError) {
+        throw new AgentError(error.message, EXIT_RUNTIME);
+      }
+      throw error;
+    }
+    console.log(redactJson(result));
+    return result.delivery === "delivered" ? 0 : EXIT_RUNTIME;
+  }
   // sub === "run"
   const route = arg;
   const o = action[3];
