@@ -252,6 +252,26 @@ export interface ContinuePlan {
   portableRefs: PortableContextRef[];
 }
 
+function collectPortableRefs(
+  raw: unknown,
+  seen: Set<string>,
+  out: PortableContextRef[],
+): void {
+  if (!Array.isArray(raw)) return;
+  for (const rawRef of raw) {
+    if (typeof rawRef !== "object" || rawRef === null || Array.isArray(rawRef)) continue;
+    const refEntry = rawRef as Record<string, unknown>;
+    const refKind = refEntry["kind"];
+    const refValue = refEntry["value"];
+    if (refKind !== "handoff_record" && refKind !== "conversation_session") continue;
+    if (typeof refValue !== "string" || refValue === "") continue;
+    const dedupKey = `${refKind}\u0000${refValue}`;
+    if (seen.has(dedupKey)) continue;
+    seen.add(dedupKey);
+    out.push({ kind: refKind, value: refValue });
+  }
+}
+
 /**
  * Read the full continue-plan for a logical session: native resume
  * bindings plus portable context refs. Returns null when the CLI is
@@ -283,22 +303,12 @@ export function continuePlanDetail(sessionId: string): ContinuePlan | null {
     if (typeof bindingId !== "string" || typeof kind !== "string"
       || typeof ns !== "string" || typeof ref !== "string" || ref === "") continue;
     bindings.push({ bindingId, kind, sessionNamespace: ns, sessionRef: ref });
-    const portable = entry["portable_context_refs"];
-    if (Array.isArray(portable)) {
-      for (const rawRef of portable) {
-        if (typeof rawRef !== "object" || rawRef === null || Array.isArray(rawRef)) continue;
-        const refEntry = rawRef as Record<string, unknown>;
-        const refKind = refEntry["kind"];
-        const refValue = refEntry["value"];
-        if (refKind !== "handoff_record" && refKind !== "conversation_session") continue;
-        if (typeof refValue !== "string" || refValue === "") continue;
-        const dedupKey = `${refKind}${refValue}`;
-        if (seenPortable.has(dedupKey)) continue;
-        seenPortable.add(dedupKey);
-        portableRefs.push({ kind: refKind, value: refValue });
-      }
-    }
+    collectPortableRefs(entry["portable_context_refs"], seenPortable, portableRefs);
   }
+  // Top-level portable_context_refs (session-v1 additive field): a
+  // binding-less session emits resume: [] but must still surface its
+  // portable refs — exactly the cross-harness transfer case.
+  collectPortableRefs(plan["portable_context_refs"], seenPortable, portableRefs);
   return { bindings, portableRefs };
 }
 
