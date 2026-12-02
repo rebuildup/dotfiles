@@ -390,7 +390,7 @@ Windowsの非管理SSH configや秘密鍵のACLは同期で変更しない。不
 ### res (Device Resource Utility) の導入
 
 `res` はデバイスのリソース観測 CLI（rebuildup/res）。バイナリ導入は
-`pc-setup` の machine-global mise baseline（`cargo:device-resource-utility`）が所有し、
+[`pc-setup` の machine-global mise 宣言](https://github.com/rebuildup/pc-setup/blob/main/mise.global.toml) と [ADR-0031](https://github.com/rebuildup/pc-setup/blob/main/docs/adr/ADR-0031.md) が所有し、
 dotfiles は `res` が PATH にあるデバイスだけを対象に収束させる。
 
 ```sh
