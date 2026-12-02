@@ -3,32 +3,26 @@
  * Tests for cross-harness portable session transfer (dotfiles#291 /
  * hoxay-plugins#503): `agent task transfer <task-id> --harness <key>`.
  *
- * Stubs the three external boundaries — the sessions CLI
+ * Each case spawns the real `script/agent.ts` CLI as a subprocess with a
+ * private AGENT_STATE_DIR and stubbed boundaries — the sessions CLI
  * (AGENT_SESSIONS_CLI), the handoff CLI (AGENT_HANDOFF_CLI), and the
- * herdr binary (HERDR_CLI) — plus real task-state files. No live herdr,
- * no real plugin state.
+ * herdr binary (HERDR_CLI). Subprocess env isolation keeps fixtures out
+ * of the developer's real agent state and herdr session (CodeRabbit
+ * #292); no live herdr, no real plugin state.
  */
 
-import { describe, it, expect, beforeAll, afterAll, beforeEach, afterEach } from "bun:test";
-import { mkdtempSync, writeFileSync, chmodSync, readFileSync, rmSync } from "node:fs";
+import { describe, it, expect, beforeEach, afterEach } from "bun:test";
+import { mkdtempSync, writeFileSync, chmodSync, readFileSync, rmSync, mkdirSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { Harness } from "./agent/config.ts";
 
-// task.ts binds TASK_STATE_DIR from agentStateDir() at module load, so the
-// state root must be pinned BEFORE the modules are imported. Dynamic
-// imports keep this file's fixtures out of the developer's real
-// ~/.local/state/agent (CodeRabbit #292).
-let saveTaskState: (typeof import("./agent/task.ts"))["saveTaskState"];
-let transferTaskSession: (typeof import("./agent/transfer.ts"))["transferTaskSession"];
-let stateRoot = "";
-const savedAgentStateDir = process.env.AGENT_STATE_DIR;
-
+const REPO = join(import.meta.dir, "..");
+const AGENT_CLI = join(REPO, "script", "agent.ts");
 const SES_ID = "ses_01ARZ3NDEKTSV4RRFFQ69G5FAV";
 const TASK_ID = "task-transfer-test-1";
 
-let dir: string;
-let saved: Record<string, string | undefined>;
+let dir = "";
+let saved: Record<string, string | undefined> = {};
 
 const ENV_KEYS = [
   "AGENT_SESSIONS_CLI",
@@ -59,22 +53,14 @@ function calls(name: string): string[] {
   }
 }
 
-const harness = (key: string): Harness => ({
-  key,
-  label: key,
-  command: key,
-  adapter: key === "omp" ? "omp" : key === "opencode" ? "opencode" : "anthropic",
-  env: {},
-});
-
-function taskState(sessionId: string | undefined) {
+function taskFixture(sessionId: string | undefined, paneId: string | null = "w-src:p9") {
   return {
     descriptor: {
       id: TASK_ID,
       route: "omp.mistral",
       model: "zai-glm-5-3-flash",
       prompt: "do the thing",
-      class: "simple" as const,
+      class: "simple",
     },
     history: [],
     currentAttempt: {
@@ -84,9 +70,9 @@ function taskState(sessionId: string | undefined) {
       model: "zai-glm-5-3-flash",
       attemptNumber: 1,
       startedAt: new Date().toISOString(),
-      status: "failed" as const,
-      runtime: "herdr" as const,
-      herdrPaneId: "w-src:p9",
+      status: "failed",
+      runtime: "herdr",
+      ...(paneId !== null ? { herdrPaneId: paneId } : {}),
       herdrWorkspaceId: "w-src",
       generation: 1,
       ...(sessionId !== undefined ? { sessionId } : {}),
@@ -94,37 +80,42 @@ function taskState(sessionId: string | undefined) {
   };
 }
 
-beforeAll(async () => {
-  stateRoot = mkdtempSync(join(tmpdir(), "transfer-state-"));
-  process.env.AGENT_STATE_DIR = stateRoot;
-  ({ saveTaskState } = await import("./agent/task.ts"));
-  ({ transferTaskSession } = await import("./agent/transfer.ts"));
-});
+function writeTaskState(stateDir: string, fixture: unknown): void {
+  const tasksDir = join(stateDir, "tasks");
+  mkdirSync(tasksDir, { recursive: true });
+  writeFileSync(join(tasksDir, `${TASK_ID}.json`), JSON.stringify(fixture, null, 2));
+}
 
-afterAll(() => {
-  if (savedAgentStateDir === undefined) delete process.env.AGENT_STATE_DIR;
-  else process.env.AGENT_STATE_DIR = savedAgentStateDir;
-  rmSync(stateRoot, { recursive: true, force: true });
-});
+interface RunResult {
+  exitCode: number;
+  stdout: string;
+  stderr: string;
+}
 
-beforeEach(() => {
-  dir = mkdtempSync(join(tmpdir(), "transfer-test-"));
-  saved = {};
-  for (const key of ENV_KEYS) {
-    saved[key] = process.env[key];
-    delete process.env[key];
-  }
-});
+function runTransfer(
+  stateDir: string,
+  args: string[] = [],
+  extraEnv: Record<string, string> = {},
+  harness = "claude",
+): RunResult {
+  const proc = Bun.spawnSync(
+    [process.execPath, AGENT_CLI, "task", "transfer", TASK_ID, "--harness", harness, ...args],
+    {
+      cwd: REPO,
+      stdout: "pipe",
+      stderr: "pipe",
+      timeout: 30000,
+      env: { ...process.env, AGENT_STATE_DIR: stateDir, ...extraEnv },
+    },
+  );
+  return {
+    exitCode: proc.exitCode ?? -1,
+    stdout: proc.stdout.toString(),
+    stderr: proc.stderr.toString(),
+  };
+}
 
-afterEach(() => {
-  for (const key of ENV_KEYS) {
-    if (saved[key] === undefined) delete process.env[key];
-    else process.env[key] = saved[key];
-  }
-  rmSync(dir, { recursive: true, force: true });
-});
-
-function stubAll(opts: { portableRefs?: unknown[]; promptText?: string | null; agentSession?: boolean } = {}) {
+function stubAll(opts: { portableRefs?: unknown[]; promptText?: string | null } = {}) {
   const portableRefs = opts.portableRefs ?? [{ kind: "handoff_record", value: "ho-src" }];
   process.env.AGENT_SESSIONS_CLI = stub("sessions-stub", `
     echo "$@" >> ${JSON.stringify(logFile("sessions.log"))}
@@ -150,7 +141,7 @@ function stubAll(opts: { portableRefs?: unknown[]; promptText?: string | null; a
       agent)
         case "$2" in
           start) echo '{"agent":{"name":"'"$3"'"}}';;
-          get) echo '{"result":{"agent":{"name":"x","kind":"claude","pane_id":"p","status":"idle","interactive_ready":true${opts.agentSession ? ',"agent_session":{"kind":"id","value":"native-1"}' : ""}}}}';;
+          get) echo '{"result":{"agent":{"name":"x","kind":"claude","pane_id":"p","status":"idle","interactive_ready":true}}}';;
           prompt) echo '{"result":{}}';;
           wait) echo '{"result":{"agent":{"agent_status":"done"}}}';;
           read) echo '{"result":{"output":"tail output"}}';;
@@ -158,21 +149,37 @@ function stubAll(opts: { portableRefs?: unknown[]; promptText?: string | null; a
     esac`);
 }
 
-describe("transferTaskSession (#291)", () => {
-  it("delivers materialized portable context to a fresh target-harness worker", async () => {
+beforeEach(() => {
+  dir = mkdtempSync(join(tmpdir(), "transfer-test-"));
+  saved = {};
+  for (const key of ENV_KEYS) {
+    saved[key] = process.env[key];
+    delete process.env[key];
+  }
+});
+
+afterEach(() => {
+  for (const key of ENV_KEYS) {
+    if (saved[key] === undefined) delete process.env[key];
+    else process.env[key] = saved[key];
+  }
+  rmSync(dir, { recursive: true, force: true });
+});
+
+describe("agent task transfer (#291)", () => {
+  it("delivers materialized portable context to a fresh target-harness worker", () => {
     stubAll();
-    saveTaskState(TASK_ID, taskState(SES_ID));
-    const result = await transferTaskSession(TASK_ID, harness("claude"), {
-      harness: "claude",
-      prompt: "continue please",
-      cwd: "/tmp",
-      observeMs: null,
-    });
-    expect(result.delivery).toBe("delivered");
-    expect(result.sessionId).toBe(SES_ID);
-    expect(result.handoffId).toBe("ho-new");
-    expect(result.kind).toBe("claude");
-    expect(result.workerName).toMatch(/^continue-task-tra-claude-/);
+    const stateDir = join(dir, "state");
+    writeTaskState(stateDir, taskFixture(SES_ID));
+    const result = runTransfer(stateDir, ["--prompt", "continue please", "--cwd", "/tmp"]);
+    expect(result.stderr).toBe("");
+    expect(result.exitCode).toBe(0);
+    const out = JSON.parse(result.stdout);
+    expect(out.delivery).toBe("delivered");
+    expect(out.sessionId).toBe(SES_ID);
+    expect(out.handoffId).toBe("ho-new");
+    expect(out.kind).toBe("claude");
+    expect(out.workerName).toMatch(new RegExp(`^continue-${TASK_ID.slice(0, 8)}-claude-`));
 
     // handoff: create with portable refs → dry-run materialize → settle delivered
     const h = calls("handoff.log");
@@ -199,22 +206,22 @@ describe("transferTaskSession (#291)", () => {
     expect(s.some((c) => c.startsWith(`observe ${SES_ID}`))).toBe(true);
   });
 
-  it("forwards harness isolation env onto the new surface when pinned", async () => {
+  it("forwards harness isolation env onto the new surface when pinned", () => {
     stubAll();
-    process.env.CODEX_HOME = "/tmp/iso-codex";
-    process.env.PI_CONFIG_DIR = "/tmp/iso-pi";
-    saveTaskState(TASK_ID, taskState(SES_ID));
-    await transferTaskSession(TASK_ID, harness("claude"), {
-      harness: "claude", prompt: null, cwd: "/tmp", observeMs: null,
+    const stateDir = join(dir, "state");
+    writeTaskState(stateDir, taskFixture(SES_ID));
+    const result = runTransfer(stateDir, [], {
+      CODEX_HOME: "/tmp/iso-codex",
+      PI_CONFIG_DIR: "/tmp/iso-pi",
     });
+    expect(result.exitCode).toBe(0);
     const ws = calls("herdr.log").find((c) => c.startsWith("workspace create"));
     expect(ws).toContain("--env CODEX_HOME=/tmp/iso-codex");
     expect(ws).toContain("--env PI_CONFIG_DIR=/tmp/iso-pi");
   });
 
-  it("settles failed and reports honestly when the prompt is blocked", async () => {
+  it("settles failed and reports honestly when the prompt is blocked", () => {
     stubAll();
-    // herdr prompt reports agent_blocked
     process.env.HERDR_CLI = stub("herdr-blocked", `
       echo "$@" >> ${JSON.stringify(logFile("herdr.log"))}
       case "$1" in
@@ -227,49 +234,39 @@ describe("transferTaskSession (#291)", () => {
             prompt) echo '{"error":{"code":"agent_blocked","message":"blocked"}}' >&2; exit 1;;
           esac;;
       esac`);
-    saveTaskState(TASK_ID, taskState(SES_ID));
-    const result = await transferTaskSession(TASK_ID, harness("claude"), {
-      harness: "claude", prompt: null, cwd: "/tmp", observeMs: null,
-    });
-    expect(result.delivery).toBe("failed");
+    const stateDir = join(dir, "state");
+    writeTaskState(stateDir, taskFixture(SES_ID));
+    const result = runTransfer(stateDir);
+    expect(result.exitCode).not.toBe(0);
     expect(calls("handoff.log").some((c) => c.includes("--outcome failed"))).toBe(true);
   });
 
-  it("fails closed without portable refs, session, or source pane", async () => {
+  it("fails closed without portable refs, session, or source pane", () => {
     stubAll({ portableRefs: [] });
-    saveTaskState(TASK_ID, taskState(SES_ID));
-    await expect(
-      transferTaskSession(TASK_ID, harness("claude"), {
-        harness: "claude", prompt: null, cwd: "/tmp", observeMs: null,
-      }),
-    ).rejects.toThrow(/no portable context refs/);
+    const stateDir = join(dir, "state");
+    writeTaskState(stateDir, taskFixture(SES_ID));
+    let result = runTransfer(stateDir);
+    expect(result.exitCode).not.toBe(0);
+    expect(result.stderr).toContain("no portable context refs");
 
     stubAll();
-    saveTaskState(TASK_ID, taskState(undefined));
-    await expect(
-      transferTaskSession(TASK_ID, harness("claude"), {
-        harness: "claude", prompt: null, cwd: "/tmp", observeMs: null,
-      }),
-    ).rejects.toThrow(/no logical session/);
+    writeTaskState(stateDir, taskFixture(undefined));
+    result = runTransfer(stateDir);
+    expect(result.exitCode).not.toBe(0);
+    expect(result.stderr).toContain("no logical session");
 
-    saveTaskState(TASK_ID, {
-      ...taskState(SES_ID),
-      currentAttempt: { ...taskState(SES_ID).currentAttempt!, herdrPaneId: undefined },
-    });
-    await expect(
-      transferTaskSession(TASK_ID, harness("claude"), {
-        harness: "claude", prompt: null, cwd: "/tmp", observeMs: null,
-      }),
-    ).rejects.toThrow(/no recorded source pane/);
+    writeTaskState(stateDir, taskFixture(SES_ID, null));
+    result = runTransfer(stateDir);
+    expect(result.exitCode).not.toBe(0);
+    expect(result.stderr).toContain("no recorded source pane");
   });
 
-  it("rejects harnesses without a herdr agent kind", async () => {
+  it("rejects harnesses without a herdr agent kind", () => {
     stubAll();
-    saveTaskState(TASK_ID, taskState(SES_ID));
-    await expect(
-      transferTaskSession(TASK_ID, harness("agy"), {
-        harness: "agy", prompt: null, cwd: "/tmp", observeMs: null,
-      }),
-    ).rejects.toThrow(/no herdr agent kind/);
+    const stateDir = join(dir, "state");
+    writeTaskState(stateDir, taskFixture(SES_ID));
+    const result = runTransfer(stateDir, [], {}, "agy");
+    expect(result.exitCode).not.toBe(0);
+    expect(result.stderr).toContain("no herdr agent kind");
   });
 });
