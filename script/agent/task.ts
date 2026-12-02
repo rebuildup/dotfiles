@@ -1128,7 +1128,7 @@ async function verifyOmpManagedCredential(provider: Provider): Promise<void> {
 async function startCandidateWorker(
   attempt: TaskAttempt,
   workerName: string,
-  spec: { options: string[]; argv: string[]; env: Record<string, string> },
+  spec: { options: string[]; argv: string[]; env: Record<string, string>; cwd?: string },
 ): Promise<WorkerHandle & { workerName: string }> {
   const runtime = attemptRuntime(attempt);
   const adapter = runtimeAdapter(runtime);
@@ -1137,7 +1137,7 @@ async function startCandidateWorker(
     throw new ContractError("state", `No ${runtime} surface in attempt`);
   }
   const pane = await adapter.createPane(surfaceId, {
-    cwd: attempt.rexCwd ?? process.cwd(),
+    cwd: spec.cwd ?? attempt.rexCwd ?? process.cwd(),
     split: "right",
     noFocus: true,
     server: attempt.rexHost,
@@ -1215,6 +1215,7 @@ async function tryNativeSessionResume(
     options,
     argv,
     env: { ...taskWorkerEnv(provider), OMP_SKIP_SETUP: "1" },
+    ...(ctx.cwd !== undefined ? { cwd: ctx.cwd } : {}),
   });
   // The new worker is a new execution on the SAME logical session.
   observeTaskExecution({
@@ -1271,24 +1272,33 @@ async function tryPortableContextResume(
     return null;
   }
   // Fresh worker with NO --resume argv: the target harness starts its own
-  // native session; portable refs carry the context across.
-  const prepared = prepareOmpWorker(provider);
-  await verifyOmpManagedCredential(provider);
-  const options = buildAgentStartOptions(provider, attempt.model, prepared, {
-    rexStatus: false,
-    herdrStatus: true,
-    remoteHome: attempt.rexHost,
-  });
-  const argv = [
-    config.harnesses[attempt.route.harness]?.command ?? "omp",
-    ...(options[0] === "--" ? options.slice(1) : options),
-  ];
+  // native session; portable refs carry the context across. Any failure
+  // before the prompt leaves settles the record `failed` — the context
+  // was never delivered, so a terminal failed state is honest.
   const workerName = `worker-${attempt.taskId.slice(0, 8)}-${attempt.route.harness}-transfer-${randomUUID().slice(0, 8)}`;
-  const handle = await startCandidateWorker(attempt, workerName, {
-    options,
-    argv,
-    env: { ...taskWorkerEnv(provider), OMP_SKIP_SETUP: "1" },
-  });
+  let handle: WorkerHandle & { workerName: string };
+  try {
+    const prepared = prepareOmpWorker(provider);
+    await verifyOmpManagedCredential(provider);
+    const options = buildAgentStartOptions(provider, attempt.model, prepared, {
+      rexStatus: false,
+      herdrStatus: true,
+      remoteHome: attempt.rexHost,
+    });
+    const argv = [
+      config.harnesses[attempt.route.harness]?.command ?? "omp",
+      ...(options[0] === "--" ? options.slice(1) : options),
+    ];
+    handle = await startCandidateWorker(attempt, workerName, {
+      options,
+      argv,
+      env: { ...taskWorkerEnv(provider), OMP_SKIP_SETUP: "1" },
+      ...(ctx.cwd !== undefined ? { cwd: ctx.cwd } : {}),
+    });
+  } catch (error) {
+    settlePortableHandoff(handoffId, "failed", "worker preparation or start failed");
+    throw error;
+  }
   observeTaskExecution({
     sessionId,
     taskId: attempt.taskId,
@@ -2308,6 +2318,21 @@ export async function resumeTaskAttempt(
         "restore runtime connectivity before resume",
     );
   }
+  // Replay gates BEFORE any resume side effect: a native restart or
+  // portable transfer spawns workers and handoff records, so an
+  // unreconciled journal or in-flight git operation must refuse first —
+  // otherwise a rejected replay would leak an orphaned worker.
+  const attemptKey = taskAttemptKey(state.descriptor);
+  assertNoPendingEffects(attemptKey, taskId);
+  // Workspace must not be mid-git-operation: a continue prompt into an
+  // unresolved merge/rebase would race half-finished external state.
+  if (gitOperationInProgress()) {
+    throw new ContractError(
+      "state",
+      `task '${taskId}' workspace has a git operation in progress ` +
+        "(merge/rebase/cherry-pick/revert); resolve it externally before resume",
+    );
+  }
   let nativeWorker: (WorkerHandle & { workerName: string }) | null = null;
   let transfer: { handoffId: string; preamble: string } | null = null;
   if (worker === null) {
@@ -2380,19 +2405,8 @@ export async function resumeTaskAttempt(
 
   // Exclusive lease BEFORE the prompt leaves this process: two concurrent
   // resumes must not both reach the worker. The attempts.ts generation
-  // advance fences any stale lease holder; pending journal effects block
-  // replay until externally reconciled.
-  const attemptKey = taskAttemptKey(state.descriptor);
-  assertNoPendingEffects(attemptKey, taskId);
-  // Workspace must not be mid-git-operation: a continue prompt into an
-  // unresolved merge/rebase would race half-finished external state.
-  if (gitOperationInProgress()) {
-    throw new ContractError(
-      "state",
-      `task '${taskId}' workspace has a git operation in progress ` +
-        "(merge/rebase/cherry-pick/revert); resolve it externally before resume",
-    );
-  }
+  // advance fences any stale lease holder; pending journal effects and
+  // git-operation gates already ran before the worker was resolved.
   const lease = acquireTaskLease(state.descriptor, `resume-${process.pid}`);
   // The lease covers the WHOLE resume — prompt, evidence scan, collect,
   // acceptance verification and the durable outcome write — so a concurrent
@@ -2406,7 +2420,10 @@ export async function resumeTaskAttempt(
       adapter.promptWorker(resumeHandle, effectivePrompt, { wait: true, timeoutMs: promptTimeoutMs }), promptSendVerdict, effectivePrompt);
   const signal = promptFailureSignal(promptResult);
   if (signal) {
-    if (transfer !== null) {
+    // A stall means delivery is UNKNOWN (the prompt may have landed) —
+    // leaving the record unsettled is honest; only a confirmed rejection
+    // (blocked / errorCode) settles `failed`.
+    if (transfer !== null && promptResult.stalled !== true) {
       settlePortableHandoff(transfer.handoffId, "failed", "prompt delivery failed");
     }
     // Same evidence contract as dispatch: real provider errorStatus from
