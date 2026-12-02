@@ -128,6 +128,7 @@ git submodule status --recursive
 │   ├── test-workflow     # bootstrap / Infisical regression test
 │   ├── secrets-doctor    # validate Infisical project access
 │   ├── with-secrets      # process-scoped Infisical runtime injection
+│   ├── res.ts            # res observation config + agent plugin convergence
 │   └── check-secrets     # reject secret material / legacy SOPS state in Git
 ├── docs/
 │   ├── adr/
@@ -385,3 +386,30 @@ SSH公開鍵の失効ではない。失効は接続先のSSH認可を別途変�
 旧lockは稼働中devicesプロセスがないことを手動確認してからlockディレクトリだけを整理する。
 Windowsの非管理SSH configや秘密鍵のACLは同期で変更しない。不適合は事前に
 エラーとし、所有者が必要な権限修正を別途行う。
+
+### res (Device Resource Utility) の導入
+
+`res` はデバイスのリソース観測 CLI（rebuildup/res）。バイナリ導入は
+`pc-setup` の machine-global mise baseline（`cargo:device-resource-utility`）が所有し、
+dotfiles は `res` が PATH にあるデバイスだけを対象に収束させる。
+
+```sh
+bun script/res.ts sync        # 手動同期（mise run res-sync でも同じ）
+res doctor                    # 導入・scheduler・観測の健全性確認
+```
+
+`script/bootstrap` 末尾でも自動実行される。`res` 非搭載のデバイスでは何もせず終了する。
+実行内容（すべて冪等）:
+
+- `res doctor` が config / scheduler / DB の欠落を報告した場合のみ `res setup` を実行
+- `config.toml` の `[[inventory.roots]]` に、実在する canonical 候補
+  （`~/src`、`~/Desktop`、`~/work`、各種 toolchain/cache、`~/AppData`、VM 領域）を追加。
+  既存 entry とユーザー追加分は保持し、存在しない path と他 root に包含される path は追加しない
+- `[[ssh.hosts]]` に `~/.ssh/devices.conf`（devices sync 管理）の `device-*` alias を追加。
+  `rex-*` は同一 endpoint のため対象外。probe は `echo ok`（cmd/PowerShell/sh 共通）
+- 検出された agent runtime（claude / codex / opencode / pi）へ res plugin を install
+
+res の `config.toml` は device identity を含む per-device ファイルであり `home/` では配布しない。
+デバイス固有の追加 roots / hosts は machine-local overlay
+`~/.config/dotfiles/res/observe.local.toml`（commit しない、`[[inventory.roots]]` /
+`[[ssh.hosts]]` と同じブロック形式）へ記述する。
