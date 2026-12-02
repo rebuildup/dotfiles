@@ -118,12 +118,14 @@ function parseTaskArgs(argv: string[]): Action {
     throw new AgentError(
       "usage: agent task run <harness.provider> [--model <id>] [--fallback <profile-id>] " +
         "[--runtime herdr|rex] [--rex-host <label>] [--cwd <path>] " +
+        "[--session-id <ses_…>] " +
         "[--prompt <text>] [--accept <criteria>]..."
     );
   }
   const opts: TaskRunOptions = {
     model: null, fallback: null, prompt: null, accept: [], timeoutMs: null,
     allowUnobservedEffects: false, runtime: null, rexHost: null, cwd: null,
+    sessionId: null,
   };
   const rest = argv.slice(2);
   for (let i = 0; i < rest.length; i++) {
@@ -146,6 +148,7 @@ function parseTaskArgs(argv: string[]): Action {
     }
     else if (token === "--rex-host") opts.rexHost = take();
     else if (token === "--cwd") opts.cwd = take();
+    else if (token === "--session-id") opts.sessionId = take();
     else if (token === "--allow-unobserved-effects") opts.allowUnobservedEffects = true;
     else if (token === "--timeout") {
       const raw = take();
@@ -158,7 +161,8 @@ function parseTaskArgs(argv: string[]): Action {
       throw new AgentError(
         `unexpected argument '${token}'; usage: agent task run <route> ` +
           "[--model <id>] [--fallback <profile-id>] [--runtime herdr|rex] " +
-          "[--rex-host <label>] [--cwd <path>] [--prompt <text>] " +
+          "[--rex-host <label>] [--cwd <path>] [--session-id <ses_…>] " +
+          "[--prompt <text>] " +
           "[--accept <criteria>]... [--timeout <ms>]"
       );
     }
@@ -179,6 +183,8 @@ export interface TaskRunOptions {
   rexHost: string | null;
   /** Worker working directory; remote hosts require an absolute remote path. */
   cwd: string | null;
+  /** Pinned logical session id (`ses_…`); null = resolve via sessions CLI. */
+  sessionId: string | null;
 }
 
 export interface TaskResumeOptions {
