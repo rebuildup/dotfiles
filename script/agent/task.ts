@@ -1140,6 +1140,11 @@ async function startCandidateWorker(
     cwd: spec.cwd ?? attempt.rexCwd ?? process.cwd(),
     split: "right",
     noFocus: true,
+    // Herdr `agent start` cannot inject env: the pane's shell env is the
+    // only channel, so worker env (OMP_SKIP_SETUP, route credential policy)
+    // must be set at split time. The rex adapter intentionally ignores it —
+    // its env belongs on the worker block (startWorker spec.env).
+    env: spec.env,
     server: attempt.rexHost,
   });
   // The pane must be at an interactive shell prompt before an agent can start.
