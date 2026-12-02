@@ -673,6 +673,7 @@ usage:
   agent routes [--json]
   agent fallback <profile-id> [--json]
   agent task run <route> --model <id> [--fallback <profile-id>]
+      [--session-id <ses_…>]
       [--prompt <text>] [--accept <criteria>]...
   agent task resume <task-id> [--prompt <text>] [--timeout <ms>]
   agent task status|reconcile <task-id>
@@ -712,6 +713,9 @@ subcommands:
                              text (stdin when omitted); --accept verifies
                              criteria post-collect; --runtime herdr|rex (default
                              herdr); --rex-host <label> runs on a remote rex host;
+                             --session-id <ses_…> pins the hoxay-plugins
+                             logical session (default: resolved via the
+                             sessions CLI when installed);
                              --fallback needs --accept, git cwd, or --allow-unobserved-effects
   agent task resume <task-id>          continue an attempt in place
   agent task status|reconcile <task-id> durable state / resolve journal UNKNOWNs

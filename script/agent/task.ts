@@ -15,6 +15,7 @@
  */
 
 import { ContractError, isOneOf, isPlainObject, parseRouteId, formatRouteId, formatAttemptKey, parseTomlTable, requireStr, stringList, type RouteRef } from "./contract.ts";
+import { adoptTaskSession, isLogicalSessionId, observeTaskExecution } from "./sessions.ts";
 import { type FallbackCandidate, parseFallbackProfile, validateBilling, validateCredential, validateScope } from "./fallback.ts";
 import {
   executeWithFallback,
@@ -103,6 +104,10 @@ export interface TaskDescriptor {
   /** Explicit operator acknowledgement that fallback may run with side
    *  effects outside observable scope (no --accept, non-git cwd). */
   allowUnobservedEffects?: boolean;
+  /** Pinned logical session id (`ses_…`, hoxay-plugins session/v1).
+   *  When set, dispatch attaches this task's refs to THAT session and fails
+   *  closed if it does not resolve — never substitutes another session. */
+  sessionId?: string;
 }
 
 export interface TaskAttempt {
@@ -133,6 +138,10 @@ export interface TaskAttempt {
   fallbackCandidate?: FallbackCandidate;
   /** Credential scope used (env name or infisical:<secret>), never a value. */
   credentialScope?: string;
+  /** Logical session id (`ses_…`) resolved at dispatch; inherited by
+   *  fallback serving attempts of the same task. Absent = session
+   *  recording unavailable or predates #275. */
+  sessionId?: string;
   error?: ClassifiedError;
   result?: unknown;
 }
@@ -501,6 +510,10 @@ function parseStoredAttempt(raw: unknown, where: string): TaskAttempt {
   const rexCwd = optStr(raw, "rexCwd");
   const rexHome = optStr(raw, "rexHome");
   const credentialScope = optStr(raw, "credentialScope");
+  const sessionId = optStr(raw, "sessionId");
+  if (sessionId !== undefined && !isLogicalSessionId(sessionId)) {
+    throw new ContractError("schema", `${where}: invalid sessionId '${sessionId}'`);
+  }
   return {
     id: requireStr(raw, "id", where),
     taskId: requireStr(raw, "taskId", where),
@@ -523,6 +536,7 @@ function parseStoredAttempt(raw: unknown, where: string): TaskAttempt {
     ...(rexCwd !== undefined ? { rexCwd } : {}),
     ...(rexHome !== undefined ? { rexHome } : {}),
     ...(credentialScope !== undefined ? { credentialScope } : {}),
+    ...(sessionId !== undefined ? { sessionId } : {}),
     ...(candidate != null ? { fallbackCandidate: parseStoredCandidate(candidate, `${where}.fallbackCandidate`) } : {}),
     ...(error != null ? { error: parseStoredError(error, `${where}.error`) } : {}),
     ...(raw["result"] !== undefined ? { result: raw["result"] } : {}),
@@ -552,12 +566,17 @@ function parseStoredDescriptor(raw: unknown, where: string): TaskDescriptor {
   if (allowUnobservedEffects !== undefined && typeof allowUnobservedEffects !== "boolean") {
     throw new ContractError("schema", `${where}: allowUnobservedEffects must be a boolean`);
   }
+  const sessionId = optStr(raw, "sessionId");
+  if (sessionId !== undefined && !isLogicalSessionId(sessionId)) {
+    throw new ContractError("schema", `${where}: invalid sessionId '${sessionId}'`);
+  }
   return {
     id: requireStr(raw, "id", where),
     route: requireStr(raw, "route", where),
     model: requireStr(raw, "model", where),
     prompt: requireStr(raw, "prompt", where),
     ...(profileId !== undefined ? { profileId } : {}),
+    ...(sessionId !== undefined ? { sessionId } : {}),
     ...(cls !== undefined ? { class: cls } : {}),
     ...(maxAttempts !== undefined ? { maxAttempts } : {}),
     ...(acceptanceCriteria !== undefined ? { acceptanceCriteria: stringList(acceptanceCriteria, where, "acceptanceCriteria") } : {}),
@@ -854,6 +873,21 @@ export async function dispatchTask(
     }
   }
 
+  // Logical session identity (hoxay-plugins#476 / dotfiles#275): resolve the
+  // harness-independent session for this task BEFORE any worker exists, so a
+  // pinned --session-id that cannot resolve fails dispatch rather than
+  // stranding a worker under the wrong session. Absent CLI = recording off.
+  const sessionId = adoptTaskSession({
+    taskId: descriptor.id,
+    attemptKey: taskAttemptKey(descriptor),
+    runtime,
+    route: descriptor.route,
+    cwd,
+    ...(rexHost !== undefined ? { host: rexHost } : {}),
+    ...(descriptor.sessionId !== undefined ? { sessionId: descriptor.sessionId } : {}),
+    note: `agent task ${descriptor.id}`,
+  });
+
   // Create the runtime surface for the task (Herdr workspace / Rex session).
   const surface = await adapter.createSurface(cwd, `task-${descriptor.id.slice(0, 8)}`, launchEnv,
     remote ? { server: rexHost } : undefined);
@@ -941,6 +975,7 @@ export async function dispatchTask(
       workerLabel: runtime === "rex" ? workerName : undefined,
     }),
     generation: 1,
+    ...(sessionId !== null ? { sessionId } : {}),
   };
 
   // Save initial state under the same per-task lock as outcome writes, so a
@@ -1201,6 +1236,37 @@ function recordCandidateAttempt(
   }
   const served = servedWorker(record.result);
   const runtime = attemptRuntime(parent);
+  // Logical session (dotfiles#275): every serving attempt of a task shares
+  // ONE session. The dispatch-time adopt already recorded the primary
+  // route; a different serving route appends an execution via observe.
+  // Tasks dispatched before the sessions CLI existed resolve lazily here —
+  // adopt is idempotent on the task/attempt external refs.
+  const servingRouteId = formatRouteId(record.route);
+  let sessionId = parent.sessionId;
+  if (sessionId === undefined) {
+    sessionId =
+      adoptTaskSession({
+        taskId: parent.taskId,
+        attemptKey: taskAttemptKey(state.descriptor),
+        runtime,
+        route: servingRouteId,
+        ...(state.descriptor.cwd !== undefined ? { cwd: state.descriptor.cwd } : {}),
+        ...(parent.rexHost !== undefined ? { host: parent.rexHost } : {}),
+        ...(state.descriptor.sessionId !== undefined ? { sessionId: state.descriptor.sessionId } : {}),
+        note: `agent task ${parent.taskId}`,
+      }) ?? undefined;
+  } else if (servingRouteId !== formatRouteId(parent.route)) {
+    observeTaskExecution({
+      sessionId,
+      taskId: parent.taskId,
+      attemptKey: taskAttemptKey(state.descriptor),
+      runtime,
+      route: servingRouteId,
+      ...(state.descriptor.cwd !== undefined ? { cwd: state.descriptor.cwd } : {}),
+      ...(parent.rexHost !== undefined ? { host: parent.rexHost } : {}),
+      note: `agent task ${parent.taskId}`,
+    });
+  }
   const attempt: TaskAttempt = {
     id: randomUUID(),
     taskId: parent.taskId,
@@ -1220,6 +1286,7 @@ function recordCandidateAttempt(
     }),
     generation: parent.generation,
     fallbackCandidate: record.candidate ?? undefined,
+    ...(sessionId !== undefined ? { sessionId } : {}),
     error: record.classified ?? undefined,
     credentialScope,
     result: record.success ? { output: served?.output } : undefined,

@@ -686,6 +686,7 @@ export async function cmdTask(config: Config, action: TaskAction): Promise<numbe
       ...(o.runtime ? { runtime: o.runtime } : {}),
       ...(o.rexHost ? { rexHost: o.rexHost } : {}),
       ...(o.cwd ? { cwd: o.cwd } : {}),
+      ...(o.sessionId ? { sessionId: o.sessionId } : {}),
     });
   } catch (error) {
     // ContractError carries the classified reason (bad route/model/profile,
