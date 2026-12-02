@@ -223,6 +223,16 @@ describe("native resume helpers (#279)", () => {
     ]);
   });
 
+  it("continuePlanDetail reads top-level portable_context_refs with empty resume (#285)", () => {
+    stubCli(`echo '{"ok":true,"resume":[],"portable_context_refs":[{"kind":"handoff_record","value":"ho-top"},{"kind":"conversation_session","value":"claude:s9"},{"kind":"external","value":"skip"}]}'`);
+    const plan = continuePlanDetail(SES_ID);
+    expect(plan?.bindings).toHaveLength(0);
+    expect(plan?.portableRefs).toEqual([
+      { kind: "handoff_record", value: "ho-top" },
+      { kind: "conversation_session", value: "claude:s9" },
+    ]);
+  });
+
   it("bindTaskNativeSession binds with CAS revision and observed source", () => {
     stubCli(`if [ "$1" = "show" ]; then ${OK_SESSION}; else echo '{"ok":true}'; fi`);
     expect(bindTaskNativeSession(SES_ID, "omp", "sess-1")).toBe(true);
