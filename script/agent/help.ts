@@ -676,6 +676,8 @@ usage:
       [--session-id <ses_…>]
       [--prompt <text>] [--accept <criteria>]...
   agent task resume <task-id> [--prompt <text>] [--timeout <ms>]
+  agent task transfer <task-id> --harness <key>
+      [--prompt <text>] [--cwd <path>] [--observe <ms>]
   agent task status|reconcile <task-id>
   agent review run --image <p>... --spec <t>|--spec-file <f>
       [--protect <dir>] [--executor local|herdr] [--out <dir>] [--no-quota]
@@ -718,6 +720,10 @@ subcommands:
                              sessions CLI when installed);
                              --fallback needs --accept, git cwd, or --allow-unobserved-effects
   agent task resume <task-id>          continue an attempt in place
+  agent task transfer <task-id>        move the task's logical session to
+                             another harness via portable context
+                             (handoff preamble + settle; --observe <ms>
+                             reads the worker's status afterwards)
   agent task status|reconcile <task-id> durable state / resolve journal UNKNOWNs
   agent review run                     single-shot agy visual review in an
                              isolated, read-only-verified workdir; prints a

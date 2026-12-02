@@ -485,9 +485,10 @@ describe("launcher integration", () => {
     expect(result.exitCode).toBe(0);
     expect(result.stdout).toContain("usage:");
     // Progressive disclosure: the entry stays bounded and names the doors.
-    // 120 leaves headroom for one new subcommand entry (#219 `agent review`)
-    // while still failing if help degenerates into an unbounded dump.
-    expect(result.stdout.split("\n").length).toBeLessThanOrEqual(120);
+    // 130 leaves headroom for new subcommand entries (#219 `agent review`,
+    // #291 `agent task transfer`) while still failing if help degenerates
+    // into an unbounded dump.
+    expect(result.stdout.split("\n").length).toBeLessThanOrEqual(130);
     expect(result.stdout).toContain("agent guide [topic]");
     expect(result.stdout).toContain("agent routes [--json]");
   }, 60000);
