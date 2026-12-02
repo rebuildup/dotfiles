@@ -9,14 +9,20 @@
  * no real plugin state.
  */
 
-import { describe, it, expect, beforeEach, afterEach } from "bun:test";
-import { mkdtempSync, writeFileSync, chmodSync, readFileSync, rmSync, existsSync } from "node:fs";
+import { describe, it, expect, beforeAll, afterAll, beforeEach, afterEach } from "bun:test";
+import { mkdtempSync, writeFileSync, chmodSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { saveTaskState } from "./agent/task.ts";
-import { agentStateDir } from "./agent/contract.ts";
 import type { Harness } from "./agent/config.ts";
-import { transferTaskSession } from "./agent/transfer.ts";
+
+// task.ts binds TASK_STATE_DIR from agentStateDir() at module load, so the
+// state root must be pinned BEFORE the modules are imported. Dynamic
+// imports keep this file's fixtures out of the developer's real
+// ~/.local/state/agent (CodeRabbit #292).
+let saveTaskState: (typeof import("./agent/task.ts"))["saveTaskState"];
+let transferTaskSession: (typeof import("./agent/transfer.ts"))["transferTaskSession"];
+let stateRoot = "";
+const savedAgentStateDir = process.env.AGENT_STATE_DIR;
 
 const SES_ID = "ses_01ARZ3NDEKTSV4RRFFQ69G5FAV";
 const TASK_ID = "task-transfer-test-1";
@@ -88,6 +94,19 @@ function taskState(sessionId: string | undefined) {
   };
 }
 
+beforeAll(async () => {
+  stateRoot = mkdtempSync(join(tmpdir(), "transfer-state-"));
+  process.env.AGENT_STATE_DIR = stateRoot;
+  ({ saveTaskState } = await import("./agent/task.ts"));
+  ({ transferTaskSession } = await import("./agent/transfer.ts"));
+});
+
+afterAll(() => {
+  if (savedAgentStateDir === undefined) delete process.env.AGENT_STATE_DIR;
+  else process.env.AGENT_STATE_DIR = savedAgentStateDir;
+  rmSync(stateRoot, { recursive: true, force: true });
+});
+
 beforeEach(() => {
   dir = mkdtempSync(join(tmpdir(), "transfer-test-"));
   saved = {};
@@ -95,8 +114,6 @@ beforeEach(() => {
     saved[key] = process.env[key];
     delete process.env[key];
   }
-  const taskFile = join(agentStateDir(), "tasks", `${TASK_ID}.json`);
-  if (existsSync(taskFile)) rmSync(taskFile);
 });
 
 afterEach(() => {
@@ -104,8 +121,6 @@ afterEach(() => {
     if (saved[key] === undefined) delete process.env[key];
     else process.env[key] = saved[key];
   }
-  const taskFile = join(agentStateDir(), "tasks", `${TASK_ID}.json`);
-  if (existsSync(taskFile)) rmSync(taskFile);
   rmSync(dir, { recursive: true, force: true });
 });
 
