@@ -155,7 +155,7 @@ See [agent launcher](docs/agent-launcher.md). For example `agent list`, `agent c
 
 ## Workspace placement
 
-Personal placement defaults are maintained in [workspace-policy.md](home/.config/dotfiles/workspace-policy.md) and intended to be linked into `~/.config/dotfiles/workspace-policy.md`. These are flexible preferences, not a sandbox or path allowlist. Agent-specific instruction entrypoints should reference this shared policy rather than duplicate its content (ADR-0005).
+Personal placement defaults are maintained in [workspace-policy.md](home/.config/dotfiles/workspace-policy.md) and linked into `~/.config/dotfiles/workspace-policy.md`. These are flexible preferences, not a sandbox or path allowlist. Agent-specific instruction entrypoints reference this shared policy rather than duplicate its content (ADR-0005); they are managed under `home/` as `~/.claude/CLAUDE.md`, `~/.codex/AGENTS.md`, `~/.config/opencode/AGENTS.md`, and `~/.pi/agent/AGENTS.md`.
 
 ## Agent configuration
 
