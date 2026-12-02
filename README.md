@@ -153,6 +153,10 @@ The native `claude` command keeps the official Claude Code login and is never wr
 
 See [agent launcher](docs/agent-launcher.md). For example `agent list`, `agent claude deepseek -- -p 'say ok'`, `agent opencode zen`, `agent opencode logfare -- run 'say ok'` or plain `agent claude` (native mode: no provider, no injection).
 
+## Workspace placement
+
+Personal placement defaults are maintained in [workspace-policy.md](home/.config/dotfiles/workspace-policy.md) and linked into `~/.config/dotfiles/workspace-policy.md`. These are flexible preferences, not a sandbox or path allowlist. Agent-specific instruction entrypoints reference this shared policy rather than duplicate its content (ADR-0005); they are managed under `home/` as `~/.claude/CLAUDE.md`, `~/.codex/AGENTS.md`, `~/.config/opencode/AGENTS.md`, and `~/.pi/agent/AGENTS.md`.
+
 ## Agent configuration
 
 Global Claude Code, Codex, and OpenCode repositories are pinned as sibling submodules under `agents/`. A fresh clone does not need `--recurse-submodules`: `script/bootstrap` authenticates GitHub, stores the GitHub credential helper in machine-local `~/.gitconfig.local`, links the stable global Git config, then initializes the exact commits recorded by the parent repository.

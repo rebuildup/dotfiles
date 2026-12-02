@@ -14,6 +14,7 @@ This repository manages personal CLI configuration. Preserve these project-local
 - Environment-shaped secrets should use process-scoped `infisical run` injection rather than global shell exports or persistent plaintext files.
 - Do not manage Infisical credential/cache directories, SSH private keys, `.env` files, SOPS payloads, or private key material through `home/`.
 - SSH private keys are device-local by default. Do not silently convert a device identity into a portable shared key.
+- For file placement, follow the personal [workspace policy](home/.config/dotfiles/workspace-policy.md); do not infer authority from generic directory names.
 - Keep configuration minimal. Do not add dependencies or abstractions without an observed need.
 - Durable architecture/workflow decisions belong in `docs/adr/`; supporting external research belongs in `docs/research/`.
 - Before presenting a change as ready, run `./script/test`, `./script/test-workflow`, `./script/check-secrets`, and relevant `./script/check` / `./script/secrets-doctor` validation.
