@@ -15,7 +15,8 @@
  */
 
 import { ContractError, isOneOf, isPlainObject, parseRouteId, formatRouteId, formatAttemptKey, parseTomlTable, requireStr, stringList, type RouteRef } from "./contract.ts";
-import { adoptTaskSession, bindTaskNativeSession, continuePlanSession, isLogicalSessionId, nativeResumeArgv, observeTaskExecution } from "./sessions.ts";
+import { adoptTaskSession, bindTaskNativeSession, continuePlanDetail, continuePlanSession, isLogicalSessionId, nativeResumeArgv, observeTaskExecution } from "./sessions.ts";
+import { createPortableHandoff, portableHandoffPromptText, settlePortableHandoff } from "./handoff.ts";
 import { type FallbackCandidate, parseFallbackProfile, validateBilling, validateCredential, validateScope } from "./fallback.ts";
 import {
   executeWithFallback,
@@ -1229,6 +1230,78 @@ async function tryNativeSessionResume(
   return handle;
 }
 
+/**
+ * Portable context transfer resume (dotfiles#281 / hoxay-plugins#494):
+ * when the logical session has no natively resumable binding, materialize
+ * its portable context refs through the handoff plugin and deliver them
+ * as a prompt preamble to a FRESH worker (new native session — context
+ * crosses harnesses as references, never transcript copies). The record
+ * is settled `delivered`/`failed` by the caller once the prompt lands.
+ *
+ * Returns null on ANY missing prerequisite (no session, no portable refs,
+ * handoff CLI absent, source pane gone, materialization failure) — the
+ * caller keeps its fail-closed "worker not present" error. Herdr runtime
+ * only: `handoff create` reads the source identity from a live pane
+ * snapshot and rex blocks are not herdr panes.
+ */
+async function tryPortableContextResume(
+  attempt: TaskAttempt,
+  config: Config,
+  ctx: { attemptKey: string; cwd?: string },
+): Promise<{ worker: WorkerHandle & { workerName: string }; preamble: string; handoffId: string } | null> {
+  const sessionId = attempt.sessionId;
+  if (!sessionId) return null;
+  const runtime = attemptRuntime(attempt);
+  if (runtime !== "herdr" || !attempt.herdrPaneId) return null;
+  const plan = continuePlanDetail(sessionId);
+  if (plan === null || plan.portableRefs.length === 0) return null;
+  const provider = config.providers[attempt.route.provider];
+  if (!provider) return null;
+  const handoffId = createPortableHandoff({
+    paneId: attempt.herdrPaneId,
+    sessionId,
+    providerHint: formatRouteId(attempt.route),
+    portableRefs: plan.portableRefs,
+    note: `Agent Router portable context transfer for task ${attempt.taskId}`,
+  });
+  if (handoffId === null) return null;
+  const preamble = portableHandoffPromptText(handoffId);
+  if (preamble === null) {
+    settlePortableHandoff(handoffId, "failed", "prompt materialization failed");
+    return null;
+  }
+  // Fresh worker with NO --resume argv: the target harness starts its own
+  // native session; portable refs carry the context across.
+  const prepared = prepareOmpWorker(provider);
+  await verifyOmpManagedCredential(provider);
+  const options = buildAgentStartOptions(provider, attempt.model, prepared, {
+    rexStatus: false,
+    herdrStatus: true,
+    remoteHome: attempt.rexHost,
+  });
+  const argv = [
+    config.harnesses[attempt.route.harness]?.command ?? "omp",
+    ...(options[0] === "--" ? options.slice(1) : options),
+  ];
+  const workerName = `worker-${attempt.taskId.slice(0, 8)}-${attempt.route.harness}-transfer-${randomUUID().slice(0, 8)}`;
+  const handle = await startCandidateWorker(attempt, workerName, {
+    options,
+    argv,
+    env: { ...taskWorkerEnv(provider), OMP_SKIP_SETUP: "1" },
+  });
+  observeTaskExecution({
+    sessionId,
+    taskId: attempt.taskId,
+    attemptKey: ctx.attemptKey,
+    runtime,
+    route: formatRouteId(attempt.route),
+    ...(ctx.cwd !== undefined ? { cwd: ctx.cwd } : {}),
+    ...(attempt.rexHost !== undefined ? { host: attempt.rexHost } : {}),
+    note: `portable context transfer of task ${attempt.taskId}`,
+  });
+  return { worker: handle, preamble, handoffId };
+}
+
 /** Close a candidate's worker pane so a failed candidate leaves nothing behind. */
 async function closeCandidateWorker(candidate: WorkerHandle & { workerName: string }, attempt: TaskAttempt): Promise<void> {
   try {
@@ -2236,6 +2309,7 @@ export async function resumeTaskAttempt(
     );
   }
   let nativeWorker: (WorkerHandle & { workerName: string }) | null = null;
+  let transfer: { handoffId: string; preamble: string } | null = null;
   if (worker === null) {
     // Native session resume (dotfiles#279): the worker is gone, but the
     // logical session may carry a resumable native binding — restart an
@@ -2247,6 +2321,20 @@ export async function resumeTaskAttempt(
       attemptKey: taskAttemptKey(state.descriptor),
       ...(state.descriptor.cwd !== undefined ? { cwd: state.descriptor.cwd } : {}),
     }).catch(() => null);
+    if (nativeWorker === null) {
+      // Portable context transfer (dotfiles#281): no native binding, but
+      // the session's portable refs can cross to a fresh worker through
+      // the handoff plugin — the prompt preamble carries the materialized
+      // refs and the record settles delivered/failed with the prompt.
+      const portable = await tryPortableContextResume(attempt, config, {
+        attemptKey: taskAttemptKey(state.descriptor),
+        ...(state.descriptor.cwd !== undefined ? { cwd: state.descriptor.cwd } : {}),
+      }).catch(() => null);
+      if (portable !== null) {
+        nativeWorker = portable.worker;
+        transfer = { handoffId: portable.handoffId, preamble: portable.preamble };
+      }
+    }
     if (nativeWorker === null) {
       throw new ContractError(
         "state",
@@ -2309,28 +2397,45 @@ export async function resumeTaskAttempt(
   // The lease covers the WHOLE resume — prompt, evidence scan, collect,
   // acceptance verification and the durable outcome write — so a concurrent
   // resume or stale writer is fenced until the new state is committed.
+  // A portable transfer prepends the materialized handoff prompt so the
+  // fresh worker receives the carried context with the continue prompt.
+  const effectivePrompt = transfer !== null ? `${transfer.preamble}\n\n${prompt}` : prompt;
   let promptResult;
   try {
     promptResult = await journaledEffect(lease, uniqueEffectId("prompt", resumeHandle.id), "prompt-send", resumeHandle.id, () =>
-      adapter.promptWorker(resumeHandle, prompt, { wait: true, timeoutMs: promptTimeoutMs }), promptSendVerdict, prompt);
+      adapter.promptWorker(resumeHandle, effectivePrompt, { wait: true, timeoutMs: promptTimeoutMs }), promptSendVerdict, effectivePrompt);
   const signal = promptFailureSignal(promptResult);
   if (signal) {
+    if (transfer !== null) {
+      settlePortableHandoff(transfer.handoffId, "failed", "prompt delivery failed");
+    }
     // Same evidence contract as dispatch: real provider errorStatus from
     // the worker's OMP session, else the lifecycle signal stays unknown.
     const provider = config.providers[resumed.route.provider];
     const enriched = provider
-      ? (extractProviderFailureEvidence({ provider, cwd: process.cwd(), sinceMs: evidenceSinceMs, prompt }) ?? signal)
+      ? (extractProviderFailureEvidence({ provider, cwd: process.cwd(), sinceMs: evidenceSinceMs, prompt: effectivePrompt }) ?? signal)
       : signal;
     const error = classifyFailure(enriched, new Date().toISOString());
     recordAttemptOutcome(taskId, resumed, { status: "failed", error }, { lease });
     return { taskId, attempt: resumed, success: false, error };
+  }
+  // The prompt (incl. any transfer preamble) reached the worker — settle
+  // the handoff record as externally delivered. A later provider/task
+  // failure does not un-deliver the context; the record stays honest.
+  if (transfer !== null) {
+    settlePortableHandoff(transfer.handoffId, "delivered");
+    // The fresh worker owns a NEW native session — bind it so a later
+    // resume can take the native path instead of transferring again.
+    if (attempt.sessionId && nativeWorker !== null) {
+      void recordWorkerNativeSession(attempt.sessionId, nativeWorker.workerName);
+    }
   }
   // Same late-error contract as dispatch: Herdr "delivered" is not proof the
   // provider's last turn succeeded — a qualifying final error outcome in
   // the session fails the resume, it does not pass silently.
   const resumeProvider = config.providers[resumed.route.provider];
   const late = resumeProvider
-    ? extractProviderFailureEvidence({ provider: resumeProvider, cwd: process.cwd(), sinceMs: evidenceSinceMs, prompt })
+    ? extractProviderFailureEvidence({ provider: resumeProvider, cwd: process.cwd(), sinceMs: evidenceSinceMs, prompt: effectivePrompt })
     : null;
   if (late) {
     const error = classifyFailure(late, new Date().toISOString());

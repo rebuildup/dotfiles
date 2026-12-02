@@ -12,6 +12,7 @@ import { join } from "node:path";
 import {
   adoptTaskSession,
   bindTaskNativeSession,
+  continuePlanDetail,
   continuePlanSession,
   isLogicalSessionId,
   nativeResumeArgv,
@@ -205,6 +206,21 @@ describe("native resume helpers (#279)", () => {
       .toBeNull();
     expect(nativeResumeArgv({ bindingId: "b", kind: "k", sessionNamespace: "herdr.agent_session:h p", sessionRef: "a:id:v" }))
       .toBeNull();
+  });
+
+  it("continuePlanDetail returns deduped portable context refs (#281)", () => {
+    stubCli(`echo '{"ok":true,"resume":[
+      {"binding_id":"b1","kind":"provider_session","session_namespace":"conversations:claude","session_ref":"abc","resume_hint":{"strategy":"native_resume"},
+       "portable_context_refs":[{"kind":"handoff_record","value":"ho-1"},{"kind":"conversation_session","value":"claude:s1"}]},
+      {"binding_id":"b2","kind":"provider_session","session_namespace":"omp","session_ref":"s2","resume_hint":{"strategy":"native_resume"},
+       "portable_context_refs":[{"kind":"handoff_record","value":"ho-1"},{"kind":"external","value":"skip-me"}]}
+    ]}'`);
+    const plan = continuePlanDetail(SES_ID);
+    expect(plan?.bindings).toHaveLength(2);
+    expect(plan?.portableRefs).toEqual([
+      { kind: "handoff_record", value: "ho-1" },
+      { kind: "conversation_session", value: "claude:s1" },
+    ]);
   });
 
   it("bindTaskNativeSession binds with CAS revision and observed source", () => {

@@ -237,18 +237,37 @@ export interface NativeResumeBinding {
 }
 
 /**
- * Read the resume bindings of a logical session. Returns null when the CLI
- * is absent or the call fails — resume planning is best-effort; the caller
+ * A portable context reference a caller may hand to `handoff` for
+ * cross-harness transfer (dotfiles#281). `kind` is the sessions external
+ * ref kind — only `handoff_record`/`conversation_session` are portable;
+ * `value` is passed opaquely to the handoff payload flag.
+ */
+export interface PortableContextRef {
+  kind: string;
+  value: string;
+}
+
+export interface ContinuePlan {
+  bindings: NativeResumeBinding[];
+  portableRefs: PortableContextRef[];
+}
+
+/**
+ * Read the full continue-plan for a logical session: native resume
+ * bindings plus portable context refs. Returns null when the CLI is
+ * absent or the call fails — resume planning is best-effort; the caller
  * keeps its own fail-closed policy.
  */
-export function continuePlanSession(sessionId: string): NativeResumeBinding[] | null {
+export function continuePlanDetail(sessionId: string): ContinuePlan | null {
   const cli = resolveSessionsCli();
   if (cli === null) return null;
   const plan = runSessions(cli, ["continue-plan", sessionId]);
   if (plan === null || plan["ok"] !== true) return null;
+  const bindings: NativeResumeBinding[] = [];
+  const portableRefs: PortableContextRef[] = [];
+  const seenPortable = new Set<string>();
   const resume = plan["resume"];
   if (!Array.isArray(resume)) return null;
-  const bindings: NativeResumeBinding[] = [];
   for (const raw of resume) {
     if (typeof raw !== "object" || raw === null || Array.isArray(raw)) continue;
     const entry = raw as Record<string, unknown>;
@@ -264,8 +283,32 @@ export function continuePlanSession(sessionId: string): NativeResumeBinding[] | 
     if (typeof bindingId !== "string" || typeof kind !== "string"
       || typeof ns !== "string" || typeof ref !== "string" || ref === "") continue;
     bindings.push({ bindingId, kind, sessionNamespace: ns, sessionRef: ref });
+    const portable = entry["portable_context_refs"];
+    if (Array.isArray(portable)) {
+      for (const rawRef of portable) {
+        if (typeof rawRef !== "object" || rawRef === null || Array.isArray(rawRef)) continue;
+        const refEntry = rawRef as Record<string, unknown>;
+        const refKind = refEntry["kind"];
+        const refValue = refEntry["value"];
+        if (refKind !== "handoff_record" && refKind !== "conversation_session") continue;
+        if (typeof refValue !== "string" || refValue === "") continue;
+        const dedupKey = `${refKind}${refValue}`;
+        if (seenPortable.has(dedupKey)) continue;
+        seenPortable.add(dedupKey);
+        portableRefs.push({ kind: refKind, value: refValue });
+      }
+    }
   }
-  return bindings;
+  return { bindings, portableRefs };
+}
+
+/**
+ * Read the resume bindings of a logical session. Returns null when the CLI
+ * is absent or the call fails — resume planning is best-effort; the caller
+ * keeps its own fail-closed policy.
+ */
+export function continuePlanSession(sessionId: string): NativeResumeBinding[] | null {
+  return continuePlanDetail(sessionId)?.bindings ?? null;
 }
 
 /**
