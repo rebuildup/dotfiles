@@ -6,6 +6,13 @@ keywords:
   - checks
   - repeatable checks
   - clean machine
+  - test suite
+  - ci
+  - quality gate
+  - verification
+  - lint
+  - test
+  - quality checks
 metadata:
   requires-skills: system-quality
 ---
