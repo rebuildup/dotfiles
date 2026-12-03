@@ -28,6 +28,7 @@ let stubPath: string;
 let logPath: string;
 let savedCli: string | undefined;
 let savedPath: string | undefined;
+let savedHerdr: string | undefined;
 
 function stubCli(body: string): void {
   // The log path is baked in: Bun.spawnSync children do not reliably see
@@ -44,13 +45,19 @@ beforeEach(() => {
   logPath = join(dir, "calls.log");
   savedCli = process.env.AGENT_SESSIONS_CLI;
   savedPath = process.env.PATH;
+  savedHerdr = process.env.HERDR_CLI;
   process.env.AGENT_SESSIONS_CLI = stubPath;
+  // The plugin_root fallback must stay inert unless a test opts in via
+  // HERDR_CLI — an inherited value could resolve a real plugin install.
+  delete process.env.HERDR_CLI;
 });
 
 afterEach(() => {
   if (savedCli === undefined) delete process.env.AGENT_SESSIONS_CLI;
   else process.env.AGENT_SESSIONS_CLI = savedCli;
   if (savedPath !== undefined) process.env.PATH = savedPath;
+  if (savedHerdr === undefined) delete process.env.HERDR_CLI;
+  else process.env.HERDR_CLI = savedHerdr;
   rmSync(dir, { recursive: true, force: true });
 });
 

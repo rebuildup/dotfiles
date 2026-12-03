@@ -13,19 +13,25 @@
  * failure returns null/false so the caller keeps its fail-closed policy.
  */
 
+import { resolvePluginBin } from "./plugin-cli.ts";
 import { which } from "./util.ts";
 import type { PortableContextRef } from "./sessions.ts";
 
 /**
  * Resolve the handoff CLI: `AGENT_HANDOFF_CLI` (explicit path) first, then
- * `handoff` on PATH. Returns null when the plugin is not installed.
+ * `handoff` on PATH, then the `rebuildup.handoff` plugin's
+ * `plugin_root/bin/handoff` via `herdr plugin list --json` (dotfiles#293).
+ * Returns null when the plugin is not installed.
  */
 export function resolveHandoffCli(env: NodeJS.ProcessEnv = process.env): string | null {
   const explicit = env["AGENT_HANDOFF_CLI"];
   if (explicit !== undefined && explicit !== "") {
     return which(explicit, env["PATH"]);
   }
-  return which("handoff", env["PATH"]);
+  return (
+    which("handoff", env["PATH"]) ??
+    resolvePluginBin({ pluginId: "rebuildup.handoff", binName: "handoff" }, env)
+  );
 }
 
 /** Run the handoff CLI; null on ANY failure (missing binary, non-zero exit, non-JSON). */

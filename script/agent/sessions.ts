@@ -21,6 +21,7 @@
  */
 
 import { ContractError } from "./contract.ts";
+import { resolvePluginBin } from "./plugin-cli.ts";
 import { which } from "./util.ts";
 
 /** Persisted logical session id shape (`ses_` + 26-char ULID). */
@@ -32,15 +33,21 @@ export function isLogicalSessionId(value: string): boolean {
 
 /**
  * Resolve the sessions CLI: `AGENT_SESSIONS_CLI` (explicit path) first, then
- * `sessions` on PATH. Returns null when the plugin is not installed — the
- * caller treats that as "session recording unavailable", not an error.
+ * `sessions` on PATH, then the `rebuildup.sessions` plugin's
+ * `plugin_root/bin/sessions` via `herdr plugin list --json` (dotfiles#293 —
+ * normal `herdr plugin install` never touches PATH). Returns null when the
+ * plugin is not installed — the caller treats that as "session recording
+ * unavailable", not an error.
  */
 export function resolveSessionsCli(env: NodeJS.ProcessEnv = process.env): string | null {
   const explicit = env["AGENT_SESSIONS_CLI"];
   if (explicit !== undefined && explicit !== "") {
     return which(explicit, env["PATH"]);
   }
-  return which("sessions", env["PATH"]);
+  return (
+    which("sessions", env["PATH"]) ??
+    resolvePluginBin({ pluginId: "rebuildup.sessions", binName: "sessions" }, env)
+  );
 }
 
 /**
