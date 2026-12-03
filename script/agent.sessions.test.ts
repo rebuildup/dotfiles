@@ -158,6 +158,19 @@ describe("adoptTaskSession", () => {
     stubCli(`if [ "$1" = "show" ]; then ${OK_SESSION}; else echo '{"ok":false,"error":{"kind":"binding_conflict"}}'; fi`);
     expect(() => adoptTaskSession({ ...ref, sessionId: SES_ID })).toThrow(ContractError);
   });
+
+  it("fails closed when a pinned sessionId cannot resolve the CLI at all (#295)", () => {
+    // No AGENT_SESSIONS_CLI, no `sessions` on PATH, no herdr for the
+    // plugin_root fallback — resolution returns null. Unpinned refs keep
+    // the auxiliary "recording unavailable" contract; a PINNED session
+    // must throw rather than silently dispatch without the binding.
+    delete process.env.AGENT_SESSIONS_CLI;
+    process.env.PATH = dir;
+    expect(adoptTaskSession(ref)).toBeNull();
+    expect(() => adoptTaskSession({ ...ref, sessionId: SES_ID })).toThrow(ContractError);
+    // Malformed pin is still an identity error even with no CLI.
+    expect(() => adoptTaskSession({ ...ref, sessionId: "not-a-session" })).toThrow(ContractError);
+  });
 });
 
 describe("observeTaskExecution", () => {

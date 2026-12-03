@@ -116,8 +116,25 @@ export interface TaskSessionRef {
  * binding.
  */
 export function adoptTaskSession(ref: TaskSessionRef): string | null {
+  // Validate the pin before touching the CLI: an invalid id is an
+  // identity error regardless of whether the plugin is installed.
+  if (ref.sessionId !== undefined && !isLogicalSessionId(ref.sessionId)) {
+    throw new ContractError("identity", `invalid logical session id '${ref.sessionId}'`);
+  }
   const cli = resolveSessionsCli();
-  if (cli === null) return null;
+  if (cli === null) {
+    // FAIL CLOSED (dotfiles#295): a pinned session must never be silently
+    // dropped just because the CLI cannot be resolved — the operator's
+    // explicit binding would be broken without any signal.
+    if (ref.sessionId !== undefined) {
+      throw new ContractError(
+        "state",
+        `pinned logical session '${ref.sessionId}' for task '${ref.taskId}' ` +
+          "cannot be verified: sessions CLI is not resolvable",
+      );
+    }
+    return null;
+  }
 
   const args = [
     "adopt",
@@ -137,9 +154,6 @@ export function adoptTaskSession(ref: TaskSessionRef): string | null {
   ];
 
   if (ref.sessionId !== undefined) {
-    if (!isLogicalSessionId(ref.sessionId)) {
-      throw new ContractError("identity", `invalid logical session id '${ref.sessionId}'`);
-    }
     // Pinned session: attach the task/attempt refs to THAT session. `show`
     // failing means the pinned session does not exist (or the store is
     // unreadable) — fail closed rather than adopting a different session.
