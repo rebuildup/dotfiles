@@ -9,6 +9,14 @@ keywords:
   - repo
   - repository
   - runbook
+  - project setup
+  - getting started
+  - developer onboarding
+  - codebase overview
+  - how to run
+  - project documentation
+  - new developer
+  - setup guide
 ---
 
 # Onboarding

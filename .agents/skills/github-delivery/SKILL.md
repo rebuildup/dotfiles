@@ -1,6 +1,10 @@
 ---
 name: github-delivery
 description: current release-driven Operating ModelをGitHub Issues / Pull Requestsへmaterializeし、release sprint / dependency / review / durable delivery stateを扱う時に使用する。
+keywords:
+  - pull request
+  - merge
+  - release
 ---
 
 # GitHub Delivery

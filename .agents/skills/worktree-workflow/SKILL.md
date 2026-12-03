@@ -208,6 +208,10 @@ full `cargo clean` はcache corruption、toolchain/profile regime change、activ
 
 Cargo global cache auto-GCはregistry/git等のglobal cache用であり、current Cargoのtarget build artifact lifecycleの代替として扱わない。
 
+### Environment-provided retention
+
+環境が成果物の定期 hygiene・容量予算を提供する場合の判断は `resource-efficiency` の build-artifacts reference に従う。
+
 ### Reduce what gets built
 
 target footprintが継続的に問題になるprojectでは、cleanupだけでなくartifact production自体を調べる。
