@@ -96,7 +96,7 @@ updated_at
 
 checkpointはmachine-specific absolute pathやsecretへ依存させない。
 
-README / ADR /通常のIssue・PR本文等のreader-facing proseをrecovery journalとして使用しない。Issue / PRをcheckpoint carrierにする場合も、通常本文へ作業履歴を混在させず、recovery用途として明示されたstructured record / handoff surfaceへ分離する。reader-facing prose側は `writing-discipline` に従う。
+README / ADR /通常のIssue・PR本文等のreader-facing proseをrecovery journalとして使用しない。Issue / PRをcheckpoint carrierにする場合も、通常本文へ作業履歴を混在させず、recovery用途として明示されたstructured record / handoff surfaceへ分離する。reader-facing prose側は [`writing-discipline`](https://github.com/rebuildup/writing-skills/blob/a11bb3b/skills/writing-discipline/SKILL.md) に従う。
 
 ## 4. Soft checkpoint / hard checkpoint
 
@@ -233,7 +233,7 @@ side effect前にintent、後にresult/remote identifierをdurable journalへ記
 
 `command returned no response = operation did not happen` と推測してはいけない。
 
-irreversible/destructive operationはengineering-decisionsのuser escalation policyも適用する。
+irreversible/destructive operationは[engineering-decisions](https://github.com/rebuildup/aude-skills/blob/main/skills/engineering-decisions/SKILL.md)のuser escalation policyも適用する。
 
 ## 10. Validation recovery
 

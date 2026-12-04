@@ -9,9 +9,9 @@ metadata:
 
 ## 成果物に対する評価
 
-[system-quality](../system-quality/SKILL.md) の排除能力と改善能力を、回答形式とは別に評価する。文言・record検査はその形式だけを保証する。既知違反を含む実コードを実際のgateへ投入し、正当ケースも通ることを確認する。さらに禁止事項を満たすが改善可能な実プロジェクトで、要求保存と改善関係を実行証拠へ対応付ける。cold reviewは補助であり、最適性や強制の代替ではない。
+[system-quality](https://github.com/rebuildup/aude-skills/blob/main/skills/system-quality/SKILL.md) の排除能力と改善能力を、回答形式とは別に評価する。文言・record検査はその形式だけを保証する。既知違反を含む実コードを実際のgateへ投入し、正当ケースも通ることを確認する。さらに禁止事項を満たすが改善可能な実プロジェクトで、要求保存と改善関係を実行証拠へ対応付ける。cold reviewは補助であり、最適性や強制の代替ではない。
 
-検査器の既知ケース識別、違反クラスの完全性、要求充足、Optimalは別の主張である。suiteやoracleを候補に合わせて弱めず、信頼されたrevisionとの差を審査する。portableな実コードchallengeはsystem-qualityに同梱する。
+検査器の既知ケース識別、違反クラスの完全性、要求充足、Optimalは別の主張である。suiteやoracleを候補に合わせて弱めず、信頼されたrevisionとの差を審査する。portableな実コードchallengeは[system-quality](https://github.com/rebuildup/aude-skills/blob/main/skills/system-quality/SKILL.md)に同梱する。
 
 Organization policyは文章が存在するだけでは完成しない。Constitutional property、current Operating Model、replaceable Practice、Skill judgmentを区別して評価する。
 
@@ -218,7 +218,7 @@ default:
 
 execution profileはquality taxonomyの代替ではない。
 
-`quality-gate` が「何を検証するか」を決め、execution profileは「どの程度のorchestration / reviewを使うか」を決める。
+[`quality-gate`](https://github.com/rebuildup/aude-skills/blob/main/skills/quality-gate/SKILL.md) が「何を検証するか」を決め、execution profileは「どの程度のorchestration / reviewを使うか」を決める。
 
 ## 7. Cold artifact review
 
@@ -246,7 +246,7 @@ reviewerはartifactをfreshに読み、実際に存在する結果から評価�
 
 progressive disclosureは構造だけでなく、always-loaded context量でも監視する。
 
-このrepositoryでは `bun evals/policy-evaluation/context-budget.mts` をdeterministic regression checkとして実行する。checked-in `evals/policy-evaluation/context-budget-baseline.tsv` とroot instruction files / total always-on instructions / 各conditional `skills/*/SKILL.md` を比較し、各surfaceのbyte growthがbaselineの10%または512 bytesの大きい方を超えた場合はFAILする。outputはmachine-readable TSVとし、intentionalなbaseline更新はreview対象にする。
+このrepositoryでは `bun evals/policy-evaluation/context-budget.mts` をdeterministic regression checkとして実行する。checked-in [`evals/policy-evaluation/context-budget-baseline.tsv`](https://github.com/rebuildup/aude-skills/blob/main/evals/policy-evaluation/context-budget-baseline.tsv) とroot instruction files / total always-on instructions / 各conditional `skills/*/SKILL.md` を比較し、各surfaceのbyte growthがbaselineの10%または512 bytesの大きい方を超えた場合はFAILする。outputはmachine-readable TSVとし、intentionalなbaseline更新はreview対象にする。
 
 初期化・policy再構成・root agent fileの大幅変更時に最低限確認する:
 

@@ -1,6 +1,6 @@
 # New Python Introduction Guard (ADR-0001 §11)
 
-`docs/adr/ADR-0001.md` §11（`new Python scripts: prohibited`）の下流 PR での再導入を検出する軽量 PR gate 契約。
+[`docs/adr/ADR-0001.md`](https://github.com/rebuildup/aude-skills/blob/main/docs/adr/ADR-0001.md) §11（`new Python scripts: prohibited`）の下流 PR での再導入を検出する軽量 PR gate 契約。
 
 ## 対象と境界
 
