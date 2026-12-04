@@ -40,7 +40,7 @@ PR landing前にcurrent PRを再取得し、actual head/baseから **ticket-clas
 
 ticket-class PRはper-PR user merge authorizationを要求しない。acceptance criteria、current-SHA validation、blocking review/conversation、staleness等のapplicable readiness/quality gateを満たしreal blockerがなければ、Agent/Coordinatorはready-to-mergeで停止せずlandingまで進める。ただしrelease candidate freeze中は同じrelease trunkへの候補外ticketの自律landingを保留し、実装・reviewは継続できる（ADR-0032）。
 
-standaloneではAgent / subagent / Coordinator / Supervisorがticket landingを実行できる。parallel-orchestration下でshared durable integration stateへのordered landingが必要な場合はCoordinator / Supervisorがlandingを実行し、worker/subagentはvalidated candidateをhandoffする。
+standaloneではAgent / subagent / Coordinator / Supervisorがticket landingを実行できる。[parallel-orchestration](https://github.com/rebuildup/aude-skills/blob/main/skills/parallel-orchestration/SKILL.md)下でshared durable integration stateへのordered landingが必要な場合はCoordinator / Supervisorがlandingを実行し、worker/subagentはvalidated candidateをhandoffする。
 
 ### Release-class
 
@@ -62,7 +62,7 @@ current release-driven profileでは、GitHub PR landingは **merge commit (`mer
 squash merge / rebase mergeは使用しない。branch-local `git rebase` はstack maintenance / conflict解消のbranch mechanicsとして許可する。stack landingがmerge commit semanticsを保証できない場合はordered merge-commit landingへfallbackする。method固定からauthorizationを導出しない。
 #### Orchestrated workflow landing boundary
 
-`parallel-orchestration` の execution model 下では、Agent / subagent / worker は **target release integration branch (`release-x-y-z`) や `main` への shared durable integration state への ordered landing を直接実行しない**。landing は Coordinator / Supervisor が durable integration の責務として行う。
+[`parallel-orchestration`](https://github.com/rebuildup/aude-skills/blob/main/skills/parallel-orchestration/SKILL.md) の execution model 下では、Agent / subagent / worker は **target release integration branch (`release-x-y-z`) や `main` への shared durable integration state への ordered landing を直接実行しない**。landing は Coordinator / Supervisor が durable integration の責務として行う。
 
 - ticket-class candidateはreadiness/quality gate通過後、追加authorizationなしでCoordinator / Supervisorへlanding handoffする。
 - release-class candidateはexplicit user authorization scopeもhandoff artifactへ含め、Coordinator / Supervisorはcurrent refs/SHAとauthorization applicabilityを再検証してからlandingする。
@@ -106,7 +106,7 @@ release train開始時に`main`からbranchを切る。緊急patchもrelease PR�
 
 ### Delivery forecast / capacity
 
-1週間はplanning cadenceであり、完了時期のestimateではない。release/milestoneの完了時期・capacity・carry-over・agent数変更効果の判断には `agent-delivery-estimation` Skillを使う。
+1週間はplanning cadenceであり、完了時期のestimateではない。release/milestoneの完了時期・capacity・carry-over・agent数変更効果の判断には [`agent-delivery-estimation`](https://github.com/rebuildup/aude-skills/blob/main/skills/agent-delivery-estimation/SKILL.md) Skillを使う。
 
 - Issue Sizeをcalendar durationにせず、AIの主観estimateも根拠にしない
 - Work Unit、dependency、実測throughput、human/CI/external wait、usage limitを使う
@@ -146,17 +146,17 @@ release planning / health / portfolio はLinearへ統一する。GitHub Projects
 - Linear Project / Initiative: release goal / target date / health / portfolio
 - Linear Issue: cross-repository blockerやexternal dependencyなどrelease-level coordinationに限定
 
-GitHub IssueをLinear Issueへ全面mirrorしない。詳細は `linear-release-control` Skillに従う。
+GitHub IssueをLinear Issueへ全面mirrorしない。詳細は [`linear-release-control`](https://github.com/rebuildup/aude-skills/blob/main/skills/linear-release-control/SKILL.md) Skillに従う。
 
 Dependency execution上は必要に応じて `blocked` / `stack-ready` / `integrated` を区別するが、GitHub ProjectsのStatus fieldを前提にしない。
 
 ## Sprint / release cycle
 
-1. 週次planning windowを置き、release intent / scopeとtarget versionを決める。release dateは `agent-delivery-estimation` のevidence-backed forecastまたは外部deadlineと区別する。週次終了自体はpublication triggerにしない。
+1. 週次planning windowを置き、release intent / scopeとtarget versionを決める。release dateは [`agent-delivery-estimation`](https://github.com/rebuildup/aude-skills/blob/main/skills/agent-delivery-estimation/SKILL.md) のevidence-backed forecastまたは外部deadlineと区別する。週次終了自体はpublication triggerにしない。
 2. 新しいrelease trainの開始時に `release-x-y-z` branchを `main` から作成する。
 3. sprint goalを定義する。
 4. Ready ticketを選択する。
-5. dependency / stack候補 / capacityを確認する。中長期capacity判断では `agent-delivery-estimation` のcurrent evidence / bottleneck / forecast statusを参照する。
+5. dependency / stack候補 / capacityを確認する。中長期capacity判断では [`agent-delivery-estimation`](https://github.com/rebuildup/aude-skills/blob/main/skills/agent-delivery-estimation/SKILL.md) のcurrent evidence / bottleneck / forecast statusを参照する。
 6. ticketごとにnumber-only branchを作る。
 7. 最初のmeaningful commitをremoteへpublishし、remote head SHA一致を確認した直後にPRを必ず作成し、metadataとstateを設定する。active/incompleteならDraft、readiness条件を満たしていればReady for reviewとする。
 8. isolated workerをdependency/WIP制約内で並行起動する。
@@ -263,7 +263,7 @@ ownership、scope、stack position、review requirementが変わった場合はm
 
 存在しないlabelを勝手に作る、関係のないreviewerを形式的に指定する、PR author自身を自己reviewerとして埋める、という運用はしない。meaningful reviewer不在をPR bodyへ自動記録せず、それがreview/merge semanticsの理解に必要な場合だけ説明する。
 
-PR title/body/review discussionには `writing-discipline` を適用し、Select -> Compose -> Rereadを経てreader-oriented proseへ整える。
+PR title/body/review discussionには [`writing-discipline`](https://github.com/rebuildup/writing-skills/blob/a11bb3b/skills/writing-discipline/SKILL.md) を適用し、Select -> Compose -> Rereadを経てreader-oriented proseへ整える。
 
 Issue/PR title/body/review discussionは日本語を標準とする。
 

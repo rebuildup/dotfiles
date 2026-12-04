@@ -1,8 +1,8 @@
 # Upstream design reference
 
-`skills/security-audit` は、Cloudflare の `security-audit-skill` を重要なdesign referenceとして設計しています。
+[`security-audit`](SKILL.md) は、Cloudflare の `security-audit-skill` を重要なdesign referenceとして設計しています。
 
-- Upstream: https://github.com/cloudflare/security-audit-skill
+- Upstream: [Cloudflare security-audit-skill](https://github.com/cloudflare/security-audit-skill)
 - Copyright: 2025-2026 Cloudflare, Inc.
 - Upstream license: MIT
 
