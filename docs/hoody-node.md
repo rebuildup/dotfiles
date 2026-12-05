@@ -91,6 +91,19 @@ Unauthenticated probes before lockdown (all 200/410/302 open):
   thread-heavy workloads fail spawn with `EAGAIN` at the cap, no restart
   needed to recover once tasks exit.
 
+## Agent free routes on shared egress IPs (measured 2026-12-05)
+
+- `ovhcloud` anonymous route: HTTP 429 on this shared egress IP; the
+  retry-after value (~385 h) indicates the anonymous pool quota for the IP
+  is exhausted, not a transient limit.
+- `groq` route: OMP 19.4.x system prompt (~9,987 tokens) exceeds Groq's
+  8,000 TPM for `gpt-oss-120b`; every request returns 413 regardless of
+  retry timing. The route verifies only with OMP versions whose prompt fits
+  the TPM budget.
+- Infisical read on the node: `INFISICAL_TOKEN=<st.…>` + `--path /hoody`
+  resolves folder-scoped secrets; process-scoped injection keeps the value
+  out of argv, pane environment and disk.
+
 ## Reboot persistence (2026-12-05 measured)
 
 A `computers restart` returned the computer to `running` within ~2 min;
