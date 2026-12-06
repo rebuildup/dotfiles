@@ -1,0 +1,12 @@
+#!/usr/bin/env bash
+# `place` — execution placement helper for the device fleet.
+# Installed into ~/.local/bin by script/link; the implementation lives in the
+# dotfiles repository next to its declarative config.
+set -euo pipefail
+
+if ! command -v bun >/dev/null 2>&1; then
+  printf 'place: bun is required (install it via pc-setup / mise)\n' >&2
+  exit 1
+fi
+
+exec bun "${HOME}/.dotfiles/script/placement.ts" "$@"
