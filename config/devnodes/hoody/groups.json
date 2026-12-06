@@ -1,0 +1,27 @@
+{
+  "owner-ip": {
+    "type": "ip",
+    "range": "27.83.76.30/32",
+    "id": "01m94kd4ksaksgmg67zht8ys4j"
+  },
+  "owner-id": {
+    "type": "hoody-identity",
+    "audience": "dotfiles-hoody-node",
+    "allow_types": [
+      "user"
+    ],
+    "users": [
+      "06688697780a479c385315ef"
+    ],
+    "id": "01m94kd4kspac03zve2z4bc5ns"
+  },
+  "owner-jwt": {
+    "type": "jwt",
+    "algorithm": "HS256",
+    "sources": [
+      "header:Authorization"
+    ],
+    "id": "01m94kd4ksv356brhkd22tjdga",
+    "secret": ""
+  }
+}

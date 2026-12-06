@@ -1,0 +1,41 @@
+{
+  "owner-ip": {
+    "terminal": [
+      1,
+      2
+    ],
+    "files": true,
+    "browser": true,
+    "display": 1,
+    "exec": true,
+    "logs": true,
+    "http": "3000-8100",
+    "agent": true
+  },
+  "owner-id": {
+    "terminal": [
+      1,
+      2
+    ],
+    "files": true,
+    "browser": true,
+    "display": 1,
+    "exec": true,
+    "logs": true,
+    "http": "3000-8100",
+    "agent": true
+  },
+  "owner-jwt": {
+    "terminal": [
+      1,
+      2
+    ],
+    "files": true,
+    "browser": true,
+    "display": 1,
+    "exec": true,
+    "logs": true,
+    "http": "3000-8100",
+    "agent": true
+  }
+}
