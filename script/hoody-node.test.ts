@@ -34,9 +34,15 @@ function setup(live: unknown, post?: unknown) {
   writeFileSync(join(bin, 'hoody'), `#!/usr/bin/env bash
 set -u
 echo "hoody $*" >> "$STUB_DIR/argv.log"
-if [[ "$*" == *"permissions get"* ]]; then cat "$STUB_DIR/live-doc.json"; exit 0; fi
+if [[ "$*" == *"permissions get"* ]]; then
+  [[ "\${STUB_GET_FAIL:-}" == 1 ]] && { echo "S3NT1NEL-leak-marker" >&2; exit 1; }
+  [[ "\${STUB_GET_STDERR_LEAK:-}" == 1 ]] && echo "S3NT1NEL-leak-marker" >&2
+  cat "$STUB_DIR/live-doc.json"; exit 0
+fi
 if [[ "$*" == *"permissions set"* ]]; then
   echo "set" >> "$STUB_DIR/set-calls.log"
+  [[ "\${STUB_SET_STDOUT_LEAK:-}" == 1 ]] && echo "S3NT1NEL-leak-marker"
+  [[ "\${STUB_SET_STDERR_LEAK:-}" == 1 ]] && echo "S3NT1NEL-leak-marker" >&2
   prev=""
   for a in "$@"; do
     if [[ "$prev" == "--groups" && "$a" == @* ]]; then cp "\${a#@}" "$STUB_DIR/captured-groups.json"; fi
@@ -46,14 +52,38 @@ if [[ "$*" == *"permissions set"* ]]; then
   [[ -f "$STUB_DIR/post-doc.json" ]] && cp "$STUB_DIR/post-doc.json" "$STUB_DIR/live-doc.json"
   exit "\${SET_EXIT:-0}"
 fi
+if [[ "$*" == *"terminal commands run"* ]]; then
+  cmd=""
+  prev=""
+  for a in "$@"; do
+    if [[ "$prev" == "--command" ]]; then cmd="$a"; fi
+    prev="$a"
+  done
+  if [[ "$cmd" == *chown* ]]; then
+    echo "{\\"exit_code\\": \${CHOWN_RC:-0}}"
+  else
+    echo "{\\"exit_code\\": \${KIT_RC:-0}}"
+  fi
+  exit 0
+fi
 exit 0
 `);
   writeFileSync(join(bin, 'ssh'), `#!/usr/bin/env bash
 echo "ssh $*" >> "$STUB_DIR/argv.log"
 exit "\${SSH_EXIT:-0}"
 `);
+  writeFileSync(join(bin, 'env'), `#!/usr/bin/env bash
+echo "env $*" >> "$STUB_DIR/argv.log"
+exec /usr/bin/env "$@"
+`);
+  writeFileSync(join(bin, 'infisical'), `#!/usr/bin/env bash
+echo "infisical $*" >> "$STUB_DIR/argv.log"
+printf '%s\\n' "$STUB_DEVICE_JSON"
+`);
   chmodSync(join(bin, 'hoody'), 0o755);
   chmodSync(join(bin, 'ssh'), 0o755);
+  chmodSync(join(bin, 'env'), 0o755);
+  chmodSync(join(bin, 'infisical'), 0o755);
   return {dir, cleanup: () => rmSync(dir, {recursive: true, force: true})};
 }
 
@@ -200,5 +230,146 @@ test('resolve_ids derives project/computer ids from the device record host', () 
     expect(r.status).toBe(0);
     const argv = readFileSync(join(s.dir, 'argv.log'), 'utf8');
     expect(argv).toContain(`-c ${'b'.repeat(24)}`);
+  } finally { s.cleanup(); }
+});
+
+test('secret-bearing hoody output never reaches script stdout/stderr', () => {
+  const driftedDoc = {etag: 'file:v6', file_version: 6, default: 'allow', enable_proxy: true, groups: {}, permissions: {}};
+  const s = setup(driftedDoc, liveDoc());
+  try {
+    // GET leaks on stderr (success path) — must be captured, not forwarded.
+    const checkLeak = run(['permissions', 'check'], {STUB_GET_STDERR_LEAK: '1'}, s.dir);
+    expect(checkLeak.stderr + checkLeak.stdout).not.toContain('S3NT1NEL');
+
+    // SET leaks on both streams — apply must suppress them entirely.
+    const setLeak = run(['permissions', 'apply'], {
+      STUB_SET_STDOUT_LEAK: '1', STUB_SET_STDERR_LEAK: '1',
+    }, s.dir);
+    expect(setLeak.status).toBe(0);
+    expect(setLeak.stdout + setLeak.stderr).not.toContain('S3NT1NEL');
+
+    // GET hard-fails with a secret-bearing stderr — sanitized failure only.
+    const getFail = run(['permissions', 'check'], {STUB_GET_FAIL: '1'}, s.dir);
+    expect(getFail.status).not.toBe(0);
+    expect(getFail.stderr).toContain('raw output suppressed');
+    expect(getFail.stderr + getFail.stdout).not.toContain('S3NT1NEL');
+
+    // SET fails with secret-bearing streams — same boundary.
+    const s2 = setup(driftedDoc, liveDoc());
+    try {
+      const setFail = run(['permissions', 'apply'], {
+        STUB_SET_STDOUT_LEAK: '1', STUB_SET_STDERR_LEAK: '1', SET_EXIT: '1',
+      }, s2.dir);
+      expect(setFail.status).not.toBe(0);
+      expect(setFail.stderr).toContain('raw output suppressed');
+      expect(setFail.stderr + setFail.stdout).not.toContain('S3NT1NEL');
+    } finally { s2.cleanup(); }
+  } finally { s.cleanup(); }
+});
+
+test('kit exec passes credentials via environment only, never argv', () => {
+  const s = setup(liveDoc());
+  try {
+    const r = run(['agent', 'preflight', '/home/user/work', '--via', 'kit'], {}, s.dir);
+    expect(r.status).toBe(0);
+    const argv = readFileSync(join(s.dir, 'argv.log'), 'utf8');
+    // No `env VAR=secret cmd` style invocation may appear in any argv.
+    expect(argv).not.toContain('HOODY_KIT_TOKEN=');
+    expect(argv).not.toContain('HOODY_KIT_AUTH=');
+    expect(argv).not.toContain('S3NT1NEL');
+    expect(argv).toContain('terminal commands run');
+  } finally { s.cleanup(); }
+});
+
+test('kit --fix honors the remote chown exit_code', () => {
+  const s = setup(liveDoc());
+  try {
+    const r = run(['agent', 'preflight', '/home/user/work', '--fix', '--via', 'kit'],
+      {CHOWN_RC: '1', KIT_RC: '0'}, s.dir);
+    expect(r.status).toBe(1);
+    expect(r.stderr).toContain('failed to chown');
+  } finally { s.cleanup(); }
+});
+
+test('agent preflight is bounded to the agent workspace root', () => {
+  const s = setup(liveDoc());
+  try {
+    const outside = run(['agent', 'preflight', '/tmp/elsewhere'], {SSH_EXIT: '0'}, s.dir);
+    expect(outside.status).toBe(1);
+    expect(outside.stderr).toContain('must be under');
+    const lookalike = run(['agent', 'preflight', '/home/user-evil/x'], {SSH_EXIT: '0'}, s.dir);
+    expect(lookalike.status).toBe(1);
+    const custom = run(['agent', 'preflight', '/srv/ws'], {
+      SSH_EXIT: '0', HOODY_NODE_WORKSPACE_ROOT: '/srv',
+    }, s.dir);
+    expect(custom.status).toBe(0);
+  } finally { s.cleanup(); }
+});
+
+test('agent dispatch rejects passthrough target overrides before dispatching', () => {
+  const s = setup(liveDoc());
+  try {
+    for (const override of ['--cwd', '--cwd=/root', '-c', '--config-dir=/tmp/x']) {
+      const r = run(['agent', 'dispatch', '--cwd', '/home/user/work', '--via', 'kit',
+        '--', '--prompt', 'task', override, '/root'], {}, s.dir);
+      expect(r.status).toBe(2);
+      expect(r.stderr).toContain('refusing passthrough');
+    }
+    const argvPath = join(s.dir, 'argv.log');
+    if (existsSync(argvPath)) {
+      expect(readFileSync(argvPath, 'utf8')).not.toContain('headless start');
+    }
+    // A clean passthrough still dispatches with the checked cwd first.
+    const ok = run(['agent', 'dispatch', '--cwd', '/home/user/work', '--via', 'kit',
+      '--', '--prompt', 'task', '-o', 'json'], {}, s.dir);
+    expect(ok.status).toBe(0);
+    const argv = readFileSync(argvPath, 'utf8');
+    expect(argv).toContain('agent headless start');
+    expect(argv.indexOf('--cwd /home/user/work')).toBeLessThan(argv.indexOf('--prompt'));
+  } finally { s.cleanup(); }
+});
+
+test('token ttl is bounded to a short finite range', () => {
+  const s = setup(liveDoc());
+  try {
+    for (const bad of ['0', '3601', '99999', 'abc']) {
+      const r = run(['token', bad], {}, s.dir);
+      expect(r.status).not.toBe(0);
+    }
+    const ok = run(['token', '3600'], {}, s.dir);
+    expect(ok.status).toBe(0);
+  } finally { s.cleanup(); }
+});
+
+test('ssh target follows HOODY_NODE_DEVICE', () => {
+  const s = setup(liveDoc());
+  try {
+    const r = run(['agent', 'preflight', '/home/user/work'], {
+      SSH_EXIT: '0', HOODY_NODE_DEVICE: 'hoody-backup',
+    }, s.dir);
+    expect(r.status).toBe(0);
+    const argv = readFileSync(join(s.dir, 'argv.log'), 'utf8');
+    expect(argv).toContain('ssh device-hoody-backup');
+  } finally { s.cleanup(); }
+});
+
+test('device secret name maps hyphens to underscores like devices.ts', () => {
+  const s = setup(liveDoc());
+  try {
+    const device = JSON.stringify({
+      id: 'hoody-backup',
+      host: `${'a'.repeat(24)}-${'b'.repeat(24)}-ssh.test.computers.hoody.com`,
+    });
+    const r = run(['agent', 'preflight', '/home/user/work', '--via', 'kit'], {
+      HOODY_NODE_DEVICE: 'hoody-backup',
+      HOODY_NODE_DEVICE_JSON: null,
+      HOODY_NODE_PROJECT_ID: null,
+      HOODY_NODE_COMPUTER_ID: null,
+      STUB_DEVICE_JSON: device,
+    }, s.dir);
+    expect(r.status).toBe(0);
+    const argv = readFileSync(join(s.dir, 'argv.log'), 'utf8');
+    expect(argv).toContain('DEVICE_HOODY_BACKUP');
+    expect(argv).toContain('terminal commands run');
   } finally { s.cleanup(); }
 });

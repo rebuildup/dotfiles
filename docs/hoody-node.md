@@ -30,17 +30,24 @@ documented single-key semantics → `ssh_key_fingerprint` reflects one key.
 The registered key is currently the dotfiles devices shared key — see
 [SSH access](#ssh-access-canonical-scriptdevices).
 
-## CLI install (official channel)
+## CLI install (managed channel)
+
+`hoody` is declared in this repo's `mise.toml` as
+`npm:hoody-sdk` with an explicit `allow_low_downloads` exception (the
+package is below mise's default 1000-weekly-download npm threshold; the
+exception is the same supply-chain policy mechanism pc-setup tracks).
+Install/refresh with:
 
 ```bash
-# Any machine (macOS, Linux, WSL): npm global of the official package
-mise exec node@26 -- npm install -g hoody-sdk@latest   # provides `hoody`
+cd ~/.dotfiles   # or any dotfiles checkout
+mise install     # provides `hoody` via mise shims/exec
+mise exec -- hoody --version
 ```
 
-`mise use -g npm:hoody-sdk` fails the default npm supply-chain policy
-(<1000 weekly downloads); the plain `npm install -g` under mise's node is
-the working official path. Verified: hoody-sdk 1.0.4 on macOS arm64 and
-WSL2 (node 26.14.0).
+Verified: hoody-sdk 1.0.4 on macOS arm64 and WSL2 through this path.
+Machines that only need the CLI ad hoc can still use
+`mise exec node@26 -- npm i -g hoody-sdk`, but the mise.toml declaration
+is the reproducible channel.
 
 ## Authentication
 
@@ -55,12 +62,17 @@ WSL2 (node 26.14.0).
 
 The node is registered as a standard dotfiles device (`DEVICE_HOODY` in
 Infisical `/devices`, id `hoody`; schema:
-`config/devnodes/hoody/device.example.json`, republish with
-`script/hoody-node device register`), so `bun script/devices.ts sync` on
-any client generates `device-hoody` / `rex-hoody` aliases with strict
-host-key checking against `~/.ssh/devices_known_hosts`. The computer's single
-`ssh_public_key` slot holds the devices shared key
-(`~/.ssh/id_ed25519_devices.pub`, fingerprint
+`config/devnodes/hoody/device.example.json` is the schema — populate a
+copy with the real record and publish via
+`script/hoody-node device register <node.json>`), so `bun
+script/devices.ts sync` on a client generates `device-hoody` /
+`rex-hoody` aliases with strict host-key checking against
+`~/.ssh/devices_known_hosts`. Caveat: the computer's single
+`ssh_public_key` slot holds the devices shared key, so `sync` on a client
+whose device key is not the registered one still writes the alias but
+fails the live SSH check and exits non-zero — on such clients (e.g. WSL)
+use the Kit CLI path below instead. The registered key is the devices
+shared key (`~/.ssh/id_ed25519_devices.pub`, fingerprint
 `SHA256:ezqYr0QtogUx9Bs4g+rmhHxQ3Mn1QIQhPn7A9mXHp+A`); `devices check hoody`
 verified OS/user/`/etc/machine-id` and the pinned host key end to end.
 
@@ -84,6 +96,10 @@ The proxy permission document replaces the whole project/computer rule set;
 reach every service (verified: unauthenticated `terminal-0` exec returned
 `200` with root-adjacent sudo-capable `user` shell).
 
+The supported path is `script/hoody-node permissions check|apply`
+(`--project` selects the project-scoped document; without it only the
+computer document is reconciled — run both). Under the hood it is:
+
 ```bash
 hoody computers proxy permissions set -c "$COMPUTER_ID" \
   --project "$PROJECT_ID" --if-match 'file:v<N>' \
@@ -92,7 +108,12 @@ hoody computers proxy permissions set -c "$COMPUTER_ID" \
 ```
 
 `--groups`/`--permissions` accept a whole map as one JSON document via
-`@file.json`. The desired state is checked in under
+`@file.json`. `file:v<N>` comes from a prior GET — always redact group
+secrets first (`permissions get -o json | jq 'del(..|.secret?)'`); the
+raw response prints them. `hoody-node` performs this whole flow without
+disclosing secrets: it resolves `$env` markers into a 0600 temp file,
+skips the write when converged, fails closed on ETag conflict, and
+suppresses secret-bearing CLI output. The desired state is checked in under
 `config/devnodes/hoody/` (`groups.json` — JWT secret intentionally a
 `{"$env": ...}` placeholder resolved at apply time — and
 `permissions.json`); `script/hoody-node permissions check` diffs live vs.
@@ -182,13 +203,13 @@ added.
 
 | Concern | Implementation |
 |---|---|
-| Operator CLI (`hoody`) | Official `hoody-sdk` npm package under mise node (`mise exec node@26 -- npm i -g hoody-sdk`), verified on macOS arm64 and WSL2. Deliberately not in pc-setup `mise.global.toml`: single-node tool, installed on demand per this runbook. The node's own `/usr/bin/hoody` is the platform-injected CLI (1.0.3), not ours to manage. |
+| Operator CLI (`hoody`) | `npm:hoody-sdk` in this repo's `mise.toml` with explicit `allow_low_downloads` exception (below the 1000 weekly-download npm threshold); `mise install` in a dotfiles checkout provides `hoody` — verified on macOS arm64 and WSL2. The node's own `/usr/bin/hoody` is the platform-injected CLI (1.0.3), not ours to manage. |
 | Node bootstrap | Existing dotfiles path: clone repo to `~/.dotfiles`, run `script/bootstrap` (links `home/` into `$HOME`, Infisical wrappers). Verified live: `/home/user/.gitconfig -> .dotfiles/home/.gitconfig`, `.config/*` links applied. |
 | Device identity / SSH aliases | `script/devices.ts` + Infisical `/devices` (`DEVICE_HOODY`); `hoody-node device register` publishes schema-shaped records. |
-| Proxy desired state | `config/devnodes/hoody/` + `hoody-node permissions check|apply` (ETag-guarded, converged-no-write, fail-closed). |
+| Proxy desired state | `config/devnodes/hoody/` + `hoody-node permissions check\|apply` — run both scopes (`--project` for the project document, default for the computer document); ETag-guarded, converged-no-write, fail-closed. |
 | Kit credential | `hoody-node token` / `exec` — HS256 JWT minted locally, secret via `HOODY_PROXY_JWT_SECRET` env only. |
-| Agent dispatch safety | `hoody-node agent preflight|dispatch` — writable-workspace gate over SSH or Kit terminal. |
-| Resource guard | `hoody-node resources` + the limits table above; enforcement is the preflight gate, limits are operational guidance (no cgroup-level guard exists on the free slice). |
+| Agent dispatch safety | `hoody-node agent preflight\|dispatch` — writable-workspace gate bounded to `/home/<agent-user>` over SSH or Kit terminal; passthrough args cannot rebind cwd/computer. |
+| Resource guard | No cgroup-level guard exists on the free slice and none was added. Observation maps to the existing `res` device utility (`script/res.ts` convergence) — not installed on the node since it is not a mise-managed device. Enforcement evidence: measured limits above + the preflight refusal gate + `hoody-node resources` reporting. Constraint proof is behavioral (agent job evidence, EAGAIN/task-cap notes), not a new monitoring mechanism. |
 
 ## Agent free routes on shared egress IPs (measured 2026-12-05)
 
@@ -244,7 +265,8 @@ dotfiles clone with `home/` links applied (`.gitconfig`, `.config/*`).
   `hoody agent work stop --all`) spent ~15 min probing for local
   privilege-escalation paths (supervisor configs, root-run kit ports)
   because the cloned repo was root-owned and unwritable by the agent's
-  `user` account. Nothing was exposed (`/hoody/secrets` denied), but
+  `user` account. No escalation succeeded and `/hoody/secrets` stayed
+  denied to `user`, but
   agent workspaces must be user-writable before dispatch.
 
 ## WSL / Windows SSH path (verified 2026-12-06)
@@ -259,8 +281,8 @@ mesh already cross-authorizes each device's `id_ed25519_devices` on the
 other devices, so from WSL:
 
 ```bash
-ssh device-mac ssh device-hoody        # interactive
-ssh device-mac ssh device-hoody <cmd>  # one-shot
+ssh -t device-mac ssh device-hoody        # interactive (pty for job control)
+ssh device-mac ssh device-hoody <cmd>     # one-shot
 ```
 
 Verified 2026-12-06 from `device-wsl` (Ubuntu 26.04 WSL2): the nested
@@ -274,16 +296,17 @@ key.
 CLI path verified 2026-12-06 from `device-wsl` (Ubuntu WSL2), fully
 Mac-independent over Kit HTTPS + Infisical-injected secrets:
 
-- `hoody-sdk@1.0.4` via `mise exec node@26 -- npm i -g hoody-sdk`;
-  `infisical` 0.45.19 via pc-setup `mise.global.toml`.
-- `hoody-node agent preflight /home/user/github-delivery-work --via kit`
-  → writable (kit terminal 2); `/root` → REFUSED (kit exit 1).
-- `hoody-node exec -- hoody files stat -c <id> /etc/hostname` → `200`
+- `~/.dotfiles` checkout at this branch: `mise install` provides
+  `hoody` 1.0.4; `infisical` 0.45.19 via pc-setup `mise.global.toml`.
+- `script/hoody-node agent preflight /home/user/github-delivery-work --via kit`
+  → writable (kit terminal 2); `/root` → REFUSED (kit exit 1; also
+  outside the `/home/user` workspace root).
+- `script/hoody-node exec -- hoody files stat -c <id> /etc/hostname` → `200`
   JSON stat over the `files-1` Kit URL with the minted `owner-jwt`.
 - Secrets fetched per-process from Infisical `/hoody`
   (`HOODY_PROXY_JWT_SECRET`, `HOODY_CLI_TOKEN`) and `/devices`
   (`DEVICE_HOODY`); nothing persisted on WSL.
-- `permissions check|apply` still requires a first-party `hoody login`
+- `permissions check\|apply` still requires a first-party `hoody login`
   session (scoped `hdy_` tokens get `INSUFFICIENT_PERMISSIONS` on the
   management API) — that remains a Mac/operator-machine operation; the
   day-to-day Kit/agent path does not need it.
@@ -298,7 +321,8 @@ rotation on reboot).
 ## Incident notes
 
 - 2026-12-05: `HOODY_CLI_TOKEN` value was transiently printed to a session
-  transcript (secret hygiene violation, no third-party exposure).
+  transcript (secret hygiene violation; exposure limited to the session
+  transcript — rotated regardless).
   Resolved 2026-12-06: old scoped tokens deleted, new scoped token
   `dotfiles-cli-mac-3` (`hdy_…`, vault/event access only, no expiry)
   stored in Infisical `/hoody/HOODY_CLI_TOKEN` and verified; the exposed
