@@ -32,6 +32,10 @@ WORKSPACE_ROOT="${HOODY_NODE_WORKSPACE_ROOT:-/home/$AGENT_USER}"
 
 PROJECT_ID="${HOODY_NODE_PROJECT_ID:-}"
 COMPUTER_ID="${HOODY_NODE_COMPUTER_ID:-}"
+# Canonical workspace path verified by the last successful preflight;
+# dispatch must use it (not the raw --cwd) so `..`/symlink tricks cannot
+# rebind the target after the containment check.
+PREFLIGHT_WS=""
 
 # Secret-bearing render of groups.json; cleaned on any exit path.
 tmp_groups=""
@@ -297,6 +301,29 @@ kit_terminal_run() {
     --command "$1" --timeout "${2:-60}" -o json
 }
 
+resolve_remote_paths() {
+  # $1 = workspace, $2 = transport (ssh|kit). Prints two lines — the
+  # canonical workspace path and canonical workspace root — resolved by
+  # realpath ON the remote computer. Fails if either does not resolve
+  # (realpath requires existence, which preflight requires anyway) so
+  # `..` segments and symlinks cannot smuggle a path outside the root.
+  local ws="$1" via="$2" out json rc
+  case "$via" in
+    ssh)
+      # shellcheck disable=SC2029 # remote command: client-side expansion is intended
+      out="$(ssh "$SSH_TARGET" "realpath -- '$ws' && realpath -- '$WORKSPACE_ROOT'")" || return 1
+      ;;
+    kit)
+      json="$(kit_terminal_run "realpath -- '$ws' && realpath -- '$WORKSPACE_ROOT'" 30)" || return 1
+      rc="$(printf '%s' "$json" | jq -r '.exit_code // 1')"
+      [[ "$rc" == "0" ]] || return 1
+      out="$(printf '%s' "$json" | jq -r '.stdout // ""')"
+      ;;
+    *) return 1 ;;
+  esac
+  printf '%s\n' "$out" | tr -d '\r'
+}
+
 agent_preflight() {
   local ws="$1" fix="${2:-}" via="${3:-$PREFLIGHT_VIA}"
   validate_workspace "$ws" || return 1
@@ -307,6 +334,35 @@ agent_preflight() {
       return 1 ;;
   esac
   case "$via" in ssh|kit) ;; *) printf 'hoody-node: unknown preflight transport: %s\n' "$via" >&2; return 2 ;; esac
+
+  # Canonicalize both paths on the remote computer before trusting the
+  # lexical prefix: `..` segments and symlinks can escape the root, and
+  # --fix chowns recursively. Everything below uses the resolved path.
+  local resolved rws rroot
+  if [[ "$via" == kit ]]; then resolve_ids; fi
+  if ! resolved="$(resolve_remote_paths "$ws" "$via")"; then
+    printf 'hoody-node: cannot resolve workspace %s on remote (%s)\n' "$ws" "$via" >&2
+    return 1
+  fi
+  rws="$(printf '%s\n' "$resolved" | sed -n '1p')"
+  rroot="$(printf '%s\n' "$resolved" | sed -n '2p')"
+  if [[ -z "$rws" || -z "$rroot" ]]; then
+    printf 'hoody-node: remote path resolution returned no result for %s\n' "$ws" >&2
+    return 1
+  fi
+  case "$rws" in
+    *[\'\"\`\$\;\&\|\<\>\(\)\{\}\[\]\*\?]*)
+      printf 'hoody-node: resolved workspace path contains unsafe characters: %s\n' "$rws" >&2
+      return 1 ;;
+  esac
+  case "$rws" in
+    "$rroot"|"$rroot"/*) ;;
+    *)
+      printf 'hoody-node: REFUSING — resolved workspace %s escapes root %s\n' "$rws" "$rroot" >&2
+      return 1 ;;
+  esac
+  ws="$rws"
+  PREFLIGHT_WS="$ws"
 
   if [[ "$via" == kit ]]; then
     require_command jq
@@ -491,14 +547,14 @@ cmd_agent() {
       local a
       for a in "$@"; do
         case "$a" in
-          --cwd|--cwd=*|--config-dir|--config-dir=*|--tool-computer|--tool-computer=*|-c|-c=*|--computer|--computer=*)
+          --cwd|--cwd=*|--config-dir|--config-dir=*|--tool-computer|--tool-computer=*|-c*|--computer|--computer=*)
             printf 'hoody-node: refusing passthrough target override: %s\n' "$a" >&2
             return 2 ;;
         esac
       done
       agent_preflight "$ws" "$fix" "$via"
       resolve_ids
-      kit_exec agent headless start -c "$COMPUTER_ID" --cwd "$ws" "$@"
+      kit_exec agent headless start -c "$COMPUTER_ID" --cwd "${PREFLIGHT_WS:-$ws}" "$@"
       ;;
     *) usage ;;
   esac

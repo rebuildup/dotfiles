@@ -59,7 +59,16 @@ if [[ "$*" == *"terminal commands run"* ]]; then
     if [[ "$prev" == "--command" ]]; then cmd="$a"; fi
     prev="$a"
   done
-  if [[ "$cmd" == *chown* ]]; then
+  if [[ "$cmd" == *realpath* ]]; then
+    if [[ -n "\${KIT_RWS:-}" ]]; then
+      rws="\$KIT_RWS"; rroot="\${KIT_RROOT:-/home/user}"
+    else
+      paths="$(printf '%s' "$cmd" | grep -o "'[^']*'" | tr -d "'")"
+      rws="$(printf '%s\n' "$paths" | sed -n '1p')"
+      rroot="$(printf '%s\n' "$paths" | sed -n '2p')"
+    fi
+    printf '{"exit_code": %s, "stdout": "%s\\\\n%s\\\\n"}\n' "\${KIT_REALPATH_RC:-0}" "$rws" "$rroot"
+  elif [[ "$cmd" == *chown* ]]; then
     echo "{\\"exit_code\\": \${CHOWN_RC:-0}}"
   else
     echo "{\\"exit_code\\": \${KIT_RC:-0}}"
@@ -70,6 +79,13 @@ exit 0
 `);
   writeFileSync(join(bin, 'ssh'), `#!/usr/bin/env bash
 echo "ssh $*" >> "$STUB_DIR/argv.log"
+if [[ "$*" == *realpath* ]]; then
+  if [[ -n "\${SSH_RWS:-}" ]]; then
+    printf '%s\n%s\n' "$SSH_RWS" "\${SSH_RROOT:-/home/user}"
+  else
+    printf '%s' "$*" | grep -o "'[^']*'" | tr -d "'" | head -2
+  fi
+fi
 exit "\${SSH_EXIT:-0}"
 `);
   writeFileSync(join(bin, 'env'), `#!/usr/bin/env bash
@@ -309,7 +325,7 @@ test('agent preflight is bounded to the agent workspace root', () => {
 test('agent dispatch rejects passthrough target overrides before dispatching', () => {
   const s = setup(liveDoc());
   try {
-    for (const override of ['--cwd', '--cwd=/root', '-c', '--config-dir=/tmp/x']) {
+    for (const override of ['--cwd', '--cwd=/root', '-c', '-cOTHER', '-c=xyz', '--config-dir=/tmp/x']) {
       const r = run(['agent', 'dispatch', '--cwd', '/home/user/work', '--via', 'kit',
         '--', '--prompt', 'task', override, '/root'], {}, s.dir);
       expect(r.status).toBe(2);
@@ -326,6 +342,41 @@ test('agent dispatch rejects passthrough target overrides before dispatching', (
     const argv = readFileSync(argvPath, 'utf8');
     expect(argv).toContain('agent headless start');
     expect(argv.indexOf('--cwd /home/user/work')).toBeLessThan(argv.indexOf('--prompt'));
+  } finally { s.cleanup(); }
+});
+
+test('preflight canonicalizes remote paths and refuses escapes', () => {
+  const s = setup(liveDoc());
+  try {
+    // Lexically under the root but resolves outside via `..` or a symlink.
+    const dotdot = run(['agent', 'preflight', '/home/user/../../etc', '--via', 'ssh'],
+      {SSH_EXIT: '0', SSH_RWS: '/etc', SSH_RROOT: '/home/user'}, s.dir);
+    expect(dotdot.status).toBe(1);
+    expect(dotdot.stderr).toContain('escapes root');
+    const link = run(['agent', 'preflight', '/home/user/link', '--via', 'kit'],
+      {KIT_RWS: '/etc', KIT_RROOT: '/home/user'}, s.dir);
+    expect(link.status).toBe(1);
+    expect(link.stderr).toContain('escapes root');
+    // Resolved path still inside the root passes; --fix chowns the
+    // canonical path, not the raw input.
+    const ok = run(['agent', 'preflight', '/home/user/./work', '--fix', '--via', 'kit'],
+      {KIT_RWS: '/home/user/work', KIT_RROOT: '/home/user', CHOWN_RC: '0'}, s.dir);
+    expect(ok.status).toBe(0);
+    const argv = readFileSync(join(s.dir, 'argv.log'), 'utf8');
+    expect(argv).toContain("chown -R 'user':'user' '/home/user/work'");
+  } finally { s.cleanup(); }
+});
+
+test('dispatch uses the resolved workspace path, not the raw --cwd', () => {
+  const s = setup(liveDoc());
+  try {
+    const r = run(['agent', 'dispatch', '--cwd', '/home/user/./work', '--via', 'kit',
+      '--', '--prompt', 'task', '-o', 'json'],
+      {KIT_RWS: '/home/user/work', KIT_RROOT: '/home/user'}, s.dir);
+    expect(r.status).toBe(0);
+    const argv = readFileSync(join(s.dir, 'argv.log'), 'utf8');
+    expect(argv).toContain('--cwd /home/user/work');
+    expect(argv).not.toContain('--cwd /home/user/./work');
   } finally { s.cleanup(); }
 });
 
