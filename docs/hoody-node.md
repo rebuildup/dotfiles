@@ -271,10 +271,22 @@ requires the Mac online (bastion dependency). A `ProxyJump` alias does
 NOT work — the hoody-leg auth would still come from WSL's unregistered
 key.
 
-CLI path also ready: `hoody-sdk@1.0.4` installed on WSL via
-`mise exec node@26 -- npm i -g hoody-sdk`; auth via Infisical
-`/hoody/HOODY_CLI_TOKEN` injection per the Authentication section
-(`infisical` CLI not yet installed on WSL — pc-setup scope).
+CLI path verified 2026-12-06 from `device-wsl` (Ubuntu WSL2), fully
+Mac-independent over Kit HTTPS + Infisical-injected secrets:
+
+- `hoody-sdk@1.0.4` via `mise exec node@26 -- npm i -g hoody-sdk`;
+  `infisical` 0.45.19 via pc-setup `mise.global.toml`.
+- `hoody-node agent preflight /home/user/github-delivery-work --via kit`
+  → writable (kit terminal 2); `/root` → REFUSED (kit exit 1).
+- `hoody-node exec -- hoody files stat -c <id> /etc/hostname` → `200`
+  JSON stat over the `files-1` Kit URL with the minted `owner-jwt`.
+- Secrets fetched per-process from Infisical `/hoody`
+  (`HOODY_PROXY_JWT_SECRET`, `HOODY_CLI_TOKEN`) and `/devices`
+  (`DEVICE_HOODY`); nothing persisted on WSL.
+- `permissions check|apply` still requires a first-party `hoody login`
+  session (scoped `hdy_` tokens get `INSUFFICIENT_PERMISSIONS` on the
+  management API) — that remains a Mac/operator-machine operation; the
+  day-to-day Kit/agent path does not need it.
 
 ## Reboot persistence (2026-12-05 measured)
 
