@@ -224,13 +224,17 @@ added.
   resolves folder-scoped secrets; process-scoped injection keeps the value
   out of argv, pane environment and disk.
 
-## Post-restart re-verification (2026-12-06)
+## Post-restart re-verification
 
-After `hoody computers restart` (~90 s to `running`): permission document
-unchanged (`file:v11`, `default: deny`), unauthenticated `files-1`/`agent-1`
-→ `403` from the node, rotated `owner-jwt` credential → `200`, SSH host
-key unchanged (strict check passed), `/etc/machine-id` unchanged, and the
-agent's uncommitted diff in `~/github-delivery-work` persisted.
+2026-12-06 (owner-jwt-only policy, computer `file:v13` / project
+`file:v1`): after `hoody computers restart` (~100 s to `running`),
+unauthenticated `files-1` → `403` from an external client, minted
+`owner-jwt` → `200`, both permission documents still converged, strict
+SSH host-key check passed and `/etc/machine-id` unchanged. Earlier
+restart (2026-12-06, `file:v11`): permission document unchanged,
+unauthenticated `files-1`/`agent-1` → `403` from the node, rotated
+`owner-jwt` credential → `200`, agent's uncommitted diff in
+`~/github-delivery-work` persisted.
 
 ## Node credential / exposure audit (2026-12-06)
 
@@ -268,6 +272,12 @@ dotfiles clone with `home/` links applied (`.gitconfig`, `.config/*`).
   `user` account. No escalation succeeded and `/hoody/secrets` stayed
   denied to `user`, but
   agent workspaces must be user-writable before dispatch.
+- Dispatch safety is enforced by `script/hoody-node agent
+  preflight|dispatch`: the workspace must be absolute, under
+  `/home/user` (`HOODY_NODE_WORKSPACE_ROOT`), and writable by the agent
+  user — checked over SSH or the Kit terminal (`--via kit`) before
+  `agent headless start`. Passthrough args cannot rebind `--cwd`,
+  `--config-dir`, or the computer id.
 
 ## WSL / Windows SSH path (verified 2026-12-06)
 
@@ -303,6 +313,11 @@ Mac-independent over Kit HTTPS + Infisical-injected secrets:
   outside the `/home/user` workspace root).
 - `script/hoody-node exec -- hoody files stat -c <id> /etc/hostname` → `200`
   JSON stat over the `files-1` Kit URL with the minted `owner-jwt`.
+- Agent job over the same path: `script/hoody-node agent dispatch
+  --cwd /home/user/github-delivery-work --via kit -- --prompt "…" -o json`
+  → job `6e2dbb95-965d-4a75-8143-1a1fdd5ce65d`, `jobs get` →
+  `outcome: completed`, result `PONG` (~2 s). Dispatch, status, and
+  result fetch all ran on WSL with no Mac/bastion hop.
 - Secrets fetched per-process from Infisical `/hoody`
   (`HOODY_PROXY_JWT_SECRET`, `HOODY_CLI_TOKEN`) and `/devices`
   (`DEVICE_HOODY`); nothing persisted on WSL.
