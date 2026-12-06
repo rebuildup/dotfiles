@@ -278,6 +278,12 @@ fi
   bun run typecheck
 )
 
+# Bun contract tests — same file list as CI via script/bun-test-files.txt.
+(
+  cd "$repo_root"
+  bun test $(cat script/bun-test-files.txt)
+)
+
 # Static gates shared with CI (same file list, single owner:
 # script/shell-files.txt). These fail loudly when the tool is missing —
 # a skipped check is not a passed check.
