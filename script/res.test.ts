@@ -6,8 +6,10 @@ import {
   doctorProblems,
   existingKeys,
   mergeConfig,
+  mergeThresholds,
   parseOverlay,
   selectInventoryRoots,
+  thresholdsForDevice,
 } from './res.ts';
 
 const HOME = platform() === 'win32' ? 'C:\\home\\tester' : '/home/tester';
@@ -123,6 +125,59 @@ describe('parseOverlay', () => {
       { kind: 'inventory.roots', path: 'D:/extra/projects', label: 'extra' },
       { kind: 'ssh.hosts', host: 'xserver', probe_command: 'hostname' },
     ]);
+  });
+});
+
+describe('device margin thresholds', () => {
+  test('exposes a margin contract for every managed device', () => {
+    for (const os of ['win32', 'darwin', 'linux']) {
+      const t = thresholdsForDevice(os);
+      expect(t).not.toBeNull();
+      expect(t!.disk.warn_free_gib).toBeDefined();
+      expect(t!.memory.warn_available_mib).toBeDefined();
+    }
+    expect(thresholdsForDevice('freebsd')).toBeNull();
+  });
+
+  test('sets the managed keys and preserves the rest of the config', () => {
+    const base = [
+      '[thresholds.disk]',
+      'warn_free_gib = 20.0',
+      'warn_free_pct = 10.0',
+      '',
+      '[thresholds.memory]',
+      'warn_available_mib = 2048',
+      '',
+      '[notification]',
+      'min_check_interval_minutes = 15',
+      '',
+    ].join('\n');
+    const { text, changed } = mergeThresholds(base, thresholdsForDevice('darwin')!);
+    expect(changed).toBe(true);
+    expect(text).toContain('warn_free_gib = 30.0');
+    expect(text).toContain('warn_free_pct = 10.0');
+    expect(text).toContain('warn_available_mib = 4096');
+    expect(text).toContain('warn_available_pct = 20.0');
+    expect(text).toContain('min_check_interval_minutes = 15');
+  });
+
+  test('is idempotent and creates a missing section', () => {
+    const base = '[thresholds.disk]\nwarn_free_gib = 20.0\n';
+    const once = mergeThresholds(base, thresholdsForDevice('darwin')!);
+    expect(once.changed).toBe(true);
+    expect(once.text).toContain('[thresholds.memory]');
+    const twice = mergeThresholds(once.text, thresholdsForDevice('darwin')!);
+    expect(twice.changed).toBe(false);
+    expect(twice.text).toBe(once.text);
+  });
+
+  test('never lowers a threshold below the device margin', () => {
+    const win = thresholdsForDevice('win32')!;
+    const mac = thresholdsForDevice('darwin')!;
+    expect(Number(win.disk.warn_free_gib)).toBe(20);
+    expect(Number(mac.disk.warn_free_gib)).toBe(30);
+    expect(Number(win.memory.warn_available_mib)).toBe(4096);
+    expect(Number(mac.memory.warn_available_mib)).toBe(4096);
   });
 });
 

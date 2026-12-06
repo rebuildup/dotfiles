@@ -245,6 +245,118 @@ export function parseOverlay(fragment: string): DesiredEntry[] {
   return entries;
 }
 
+// Device operating margins (pc-setup ADR-0035) expressed as res thresholds.
+// The thresholds must reach the device's margin: a warning has to arrive when
+// the margin is touched, not far below it. A value is never set below the
+// margin, and the margin itself is never relaxed to make a check pass.
+//
+// Values are kept as literal TOML text so the rendered config matches the
+// canonical table exactly.
+export type ThresholdSections = {
+  disk: Record<string, string>;
+  memory: Record<string, string>;
+};
+
+const DEVICE_THRESHOLDS: Record<string, ThresholdSections> = {
+  win32: {
+    disk: { warn_free_gib: '20.0', crit_free_gib: '10.0' },
+    memory: { warn_available_mib: '4096', crit_available_mib: '2048' },
+  },
+  darwin: {
+    disk: { warn_free_gib: '30.0', crit_free_gib: '15.0' },
+    memory: {
+      warn_available_mib: '4096',
+      warn_available_pct: '20.0',
+      crit_available_mib: '2048',
+      crit_available_pct: '10.0',
+    },
+  },
+  linux: {
+    disk: {
+      warn_free_gib: '100.0',
+      warn_free_pct: '51.0',
+      crit_free_gib: '40.0',
+      crit_free_pct: '25.0',
+    },
+    memory: { warn_available_mib: '6144', crit_available_mib: '3072' },
+  },
+};
+
+// Thresholds for the running device. Linux hosts are treated as the WSL
+// device, which is the only Linux device in this environment.
+export function thresholdsForDevice(os: string = platform()): ThresholdSections | null {
+  return DEVICE_THRESHOLDS[os] ?? null;
+}
+
+// Sets the managed threshold keys in the res config. Keys the device table
+// does not mention are left untouched, as are unrelated sections.
+export function mergeThresholds(
+  configText: string,
+  sections: ThresholdSections,
+): { text: string; changed: boolean } {
+  const managed: Record<string, Record<string, string>> = {
+    disk: sections.disk ?? {},
+    memory: sections.memory ?? {},
+  };
+  const lines = configText.split(/\r?\n/);
+  const out: string[] = [];
+  let changed = false;
+  let current: string | null = null;
+  // Managed keys already written in the current section, so missing ones can
+  // be appended when the section exists but is incomplete.
+  const written: Record<string, Set<string>> = { disk: new Set(), memory: new Set() };
+
+  for (const line of lines) {
+    const trimmed = line.trim();
+    const section = trimmed.match(/^\[thresholds\.(\w+)\]$/);
+    if (section) {
+      current = managed[section[1]] ? section[1] : null;
+      out.push(line);
+      continue;
+    }
+    if (trimmed.startsWith('[')) {
+      current = null;
+      out.push(line);
+      continue;
+    }
+    const kv = trimmed.match(/^([a-z_]+)\s*=\s*(.+)$/);
+    if (current && kv && kv[1] in managed[current]) {
+      written[current].add(kv[1]);
+      const desired = `${kv[1]} = ${managed[current][kv[1]]}`;
+      if (desired !== trimmed) {
+        changed = true;
+        out.push(desired);
+        continue;
+      }
+    }
+    out.push(line);
+  }
+
+  // Every managed section must carry all of its keys: an existing section
+  // that lacks one would silently keep a value the device margin does not
+  // express.
+  for (const key of ['disk', 'memory'] as const) {
+    const entries = Object.entries(managed[key]);
+    if (entries.length === 0) continue;
+    if (!written[key].size && !out.some((l) => l.trim() === `[thresholds.${key}]`)) {
+      out.push('', `[thresholds.${key}]`);
+      for (const [k, v] of entries) out.push(`${k} = ${v}`);
+      changed = true;
+      continue;
+    }
+    const missing = entries.filter(([k]) => !written[key].has(k));
+    if (missing.length === 0) continue;
+    const at = out.lastIndexOf(`[thresholds.${key}]`);
+    if (at < 0) continue;
+    const insertAt = out.findIndex((l, i) => i > at && l.trim().startsWith('['));
+    const at2 = insertAt < 0 ? out.length : insertAt;
+    out.splice(at2, 0, ...missing.map(([k, v]) => `${k} = ${v}`));
+    changed = true;
+  }
+
+  return { text: out.join('\n'), changed };
+}
+
 function which(bin: string): boolean {
   const cmd = platform() === 'win32' ? 'where' : 'which';
   const p = Bun.spawnSync([cmd, bin], { stdout: 'pipe', stderr: 'pipe' });
@@ -317,14 +429,29 @@ export function sync(home: string = homedir(), log: (msg: string) => void = cons
     desired.push(...parseOverlay(readFileSync(overlayPath, 'utf8')));
   }
 
+  let configText = readFileSync(configPath, 'utf8');
   if (desired.length > 0) {
-    const current = readFileSync(configPath, 'utf8');
-    const { text, added } = mergeConfig(current, desired, home);
-    if (added.length > 0) {
-      writeFileSync(configPath, text);
-      log(`res: config merged +${added.length} entr${added.length === 1 ? 'y' : 'ies'} (${configPath})`);
+    const merged = mergeConfig(configText, desired, home);
+    configText = merged.text;
+    if (merged.added.length > 0) {
+      writeFileSync(configPath, configText);
+      log(`res: config merged +${merged.added.length} entr${merged.added.length === 1 ? 'y' : 'ies'} (${configPath})`);
     } else {
       log('res: observation config already converged');
+    }
+  }
+
+  // 3. device margin thresholds (pc-setup ADR-0035). The thresholds are the
+  // device's own contract, so they are converged as values rather than
+  // appended as entries.
+  const thresholds = thresholdsForDevice();
+  if (thresholds) {
+    const merged = mergeThresholds(configText, thresholds);
+    if (merged.changed) {
+      writeFileSync(configPath, merged.text);
+      log(`res: thresholds converged to the device margin (${configPath})`);
+    } else {
+      log('res: device margin thresholds already converged');
     }
   }
 
