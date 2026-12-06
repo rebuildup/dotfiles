@@ -121,8 +121,10 @@ repo (group secrets compared without disclosure) and `permissions apply`
 converges idempotently: no API write when already converged, ETag-guarded
 (`--if-match`), fails closed on conflict. Auth: first-party `hoody login`
 session — scoped `hdy_` tokens get `INSUFFICIENT_PERMISSIONS` by design;
-run under `infisical run --path /hoody` so `HOODY_PROXY_JWT_SECRET` is
-injected into the apply process only.
+run both `permissions check` and `permissions apply` under
+`infisical run --path /hoody -- ...` so `HOODY_PROXY_JWT_SECRET` is
+injected into each process (`check` refuses to run without it while
+`groups.json` contains a `$env` placeholder).
 
 Live documents (2026-12-06): **both** the project-level and computer-level
 documents are `default: deny` with a single credential group.
@@ -308,12 +310,15 @@ Mac-independent over Kit HTTPS + Infisical-injected secrets:
 
 - `~/.dotfiles` checkout at this branch: `mise install` provides
   `hoody` 1.0.4; `infisical` 0.45.19 via pc-setup `mise.global.toml`.
-- `script/hoody-node agent preflight /home/user/github-delivery-work --via kit`
+- `infisical run --path /hoody -- script/hoody-node agent preflight
+  /home/user/github-delivery-work --via kit`
   → writable (kit terminal 2); `/root` → REFUSED (kit exit 1; also
   outside the `/home/user` workspace root).
-- `script/hoody-node exec -- hoody files stat -c <id> /etc/hostname` → `200`
+- `infisical run --path /hoody -- script/hoody-node exec -- hoody files
+  stat -c <id> /etc/hostname` → `200`
   JSON stat over the `files-1` Kit URL with the minted `owner-jwt`.
-- Agent job over the same path: `script/hoody-node agent dispatch
+- Agent job over the same path: `infisical run --path /hoody --
+  script/hoody-node agent dispatch
   --cwd /home/user/github-delivery-work --via kit -- --prompt "…" -o json`
   → job `6e2dbb95-965d-4a75-8143-1a1fdd5ce65d`, `jobs get` →
   `outcome: completed`, result `PONG` (~2 s). Dispatch, status, and

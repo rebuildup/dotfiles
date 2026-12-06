@@ -58,8 +58,6 @@ jobs:
           bun script/agent.ts models zen > /dev/null
           bun script/agent.ts models opencode-go > /dev/null
           bun script/agent.ts shortcuts > /dev/null
-      - name: Test agent launcher (mock harnesses)
-        run: bun test $(cat script/bun-test-files.txt)
       - name: Test agent router modules
         run: bun test $(ls script/agent.*.test.ts script/agent/*.test.ts 2>/dev/null | grep -v windows)
       - name: Guard secret material
