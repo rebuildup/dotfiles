@@ -343,7 +343,7 @@ bun "$repo_root/script/claude-settings.ts" compose
 # Adopt guard rules and the global pre-commit hook once the pc-setup-provisioned
 # binary is on PATH. The sync is idempotent, keeps the last complete common
 # rules adoption on fetch/validation failure, and skips explicitly on unmanaged
-# environments (ADR-0025).
+# environments (ADR-0026).
 if command -v bun >/dev/null 2>&1; then
   bun "$repo_root/script/guard-sync.ts" sync
 fi

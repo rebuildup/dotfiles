@@ -2,7 +2,7 @@ import { afterEach, describe, expect, test } from "bun:test";
 import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { hashRulesDir, resolveConfigDir } from "./guard-sync.ts";
+import { hashRulesDir, readAdoptionState, resolveConfigDir } from "./guard-sync.ts";
 
 const cleanups: string[] = [];
 
@@ -56,5 +56,27 @@ describe("hashRulesDir", () => {
     const before = hashRulesDir(dir).sha256;
     writeFileSync(join(dir, "a.json"), '{"schema_version":1,"x":1}');
     expect(hashRulesDir(dir).sha256).not.toBe(before);
+  });
+});
+
+describe("readAdoptionState", () => {
+  test("missing state file defaults to pending", () => {
+    const dir = tmp();
+    expect(readAdoptionState(dir).adoption).toBe("pending");
+  });
+
+  test("managed state round-trips", () => {
+    const dir = tmp();
+    writeFileSync(
+      join(dir, "state.json"),
+      JSON.stringify({ schema_version: 1, adoption: "managed", reason: null, updated_at: "t" }),
+    );
+    expect(readAdoptionState(dir).adoption).toBe("managed");
+  });
+
+  test("invalid state file falls back to pending", () => {
+    const dir = tmp();
+    writeFileSync(join(dir, "state.json"), "not json");
+    expect(readAdoptionState(dir).adoption).toBe("pending");
   });
 });
