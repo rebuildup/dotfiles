@@ -82,7 +82,9 @@ export function parsePlatform(statusJson: string): string | null {
  *
  * The active assignment wins: a commented-out line is not a value, and a
  * config that carries both a commented default and an active override must
- * report the override. The last active assignment is the effective one.
+ * report the override. A trailing comment on the assignment itself is legal
+ * TOML and does not change the value. The last active assignment is the
+ * effective one.
  */
 export function parseMarginGib(configText: string): number | null {
   const disk = /\[thresholds\.disk\]([\s\S]*?)(\n\[|$)/.exec(configText);
@@ -91,7 +93,8 @@ export function parseMarginGib(configText: string): number | null {
   for (const line of disk[1].split(/\r?\n/)) {
     const trimmed = line.trim();
     if (trimmed === '' || trimmed.startsWith('#')) continue;
-    const m = /^warn_free_gib\s*=\s*([0-9.]+)\s*$/.exec(trimmed);
+    const assignment = trimmed.split('#')[0].trim();
+    const m = /^warn_free_gib\s*=\s*([0-9.]+)$/.exec(assignment);
     if (!m) continue;
     const parsed = Number(m[1]);
     if (Number.isFinite(parsed)) value = parsed;

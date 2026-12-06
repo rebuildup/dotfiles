@@ -65,6 +65,11 @@ describe('parseMarginGib', () => {
   test('returns null when the disk threshold is only commented out', () => {
     expect(parseMarginGib('[thresholds.disk]\n# warn_free_gib = 5\n')).toBeNull();
   });
+
+  test('reads an assignment that carries a trailing comment', () => {
+    const config = ['[thresholds.disk]', 'warn_free_gib = 30.0 # operating margin'].join('\n');
+    expect(parseMarginGib(config)).toBe(30);
+  });
 });
 
 describe('parsePlatform', () => {
