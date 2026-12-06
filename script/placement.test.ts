@@ -2,6 +2,7 @@ import { describe, expect, test } from 'bun:test';
 import {
   decidePlacement,
   parseMarginGib,
+  parsePlatform,
   parseVolumeFreeBytes,
   type DeviceState,
   GIB,
@@ -47,6 +48,31 @@ describe('parseMarginGib', () => {
   test('returns null when the config has no disk threshold', () => {
     expect(parseMarginGib('[thresholds.memory]\nwarn_available_mib = 4096\n')).toBeNull();
   });
+
+  test('ignores a commented-out threshold and reads the active one', () => {
+    const config = [
+      '[thresholds.disk]',
+      '# warn_free_gib = 5',
+      'warn_free_gib = 30',
+    ].join('\n');
+    expect(parseMarginGib(config)).toBe(30);
+  });
+
+  test('returns null when the disk threshold is only commented out', () => {
+    expect(parseMarginGib('[thresholds.disk]\n# warn_free_gib = 5\n')).toBeNull();
+  });
+});
+
+describe('parsePlatform', () => {
+  test('reads the platform a device reports', () => {
+    const json = JSON.stringify({ environment: { platform: 'macos' } });
+    expect(parsePlatform(json)).toBe('macos');
+  });
+
+  test('returns null for a document without a platform', () => {
+    expect(parsePlatform('{}')).toBeNull();
+    expect(parsePlatform('not json')).toBeNull();
+  });
 });
 
 describe('decidePlacement', () => {
@@ -81,6 +107,17 @@ describe('decidePlacement', () => {
     const decision = decidePlacement(
       [device('local', 10, 30), device('device-wsl', 150, 100, false), device('device-mac', 40, 0)],
       5 * GIB,
+    );
+    expect(decision.choice).toBe('blocked');
+  });
+
+  test('judges a remote by the margin the remote itself states', () => {
+    // The remote's own config states 160 GiB, not the canonical 100 GiB:
+    // a 10 GiB job must not qualify there, however much headroom the
+    // canonical table would suggest.
+    const decision = decidePlacement(
+      [device('local', 10, 30), device('device-wsl', 150, 160)],
+      10 * GIB,
     );
     expect(decision.choice).toBe('blocked');
   });

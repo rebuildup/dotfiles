@@ -10,9 +10,10 @@
 // remote host beyond running the caller's own command.
 //
 // The margin of a device is its own operating contract (pc-setup ADR-0035),
-// expressed as the res disk threshold of that device. The table below is the
-// same one `script/res.ts` converges into the local res config, so the margin
-// used here and the margin res warns about are the same number.
+// expressed as the res disk threshold of that device. The margin is therefore
+// read from each device's own res config — the same file `script/res.ts`
+// converges the ADR-0035 thresholds into — so the margin used here and the
+// margin res warns about are the same number on every device.
 import { spawnSync } from 'node:child_process';
 import { existsSync, readFileSync } from 'node:fs';
 import { homedir, platform } from 'node:os';
@@ -20,18 +21,20 @@ import { join } from 'node:path';
 
 export const GIB = 1024 * 1024 * 1024;
 
-/** Device margins, mirrored from pc-setup ADR-0035. */
-export const DEVICE_MARGIN_GIB: Record<string, number> = {
-  win32: 20,
-  darwin: 30,
-  linux: 100,
-};
-
-/** The fleet aliases are canonical and carry the device role. */
-export const DEVICE_ROLE_BY_ALIAS: Record<string, string> = {
-  'device-windows': 'win32',
-  'device-wsl': 'linux',
-  'device-mac': 'darwin',
+/**
+ * How to read a device's res config, by the platform that device reports.
+ *
+ * The keys are the platform names res itself reports (`windows`, `macos`,
+ * `linux`, and `wsl` for a WSL guest). The Windows device runs a Windows
+ * shell, so its config is read with `cmd /c type`; the POSIX devices read it
+ * with `cat`. The path mirrors the one res itself resolves (`%APPDATA%` on
+ * Windows, `$XDG_CONFIG_HOME` or `~/.config` elsewhere).
+ */
+const REMOTE_CONFIG_READ: Record<string, string> = {
+  windows: 'cmd /c type "%APPDATA%\\res\\config.toml"',
+  macos: 'cat "${XDG_CONFIG_HOME:-$HOME/.config}/res/config.toml"',
+  linux: 'cat "${XDG_CONFIG_HOME:-$HOME/.config}/res/config.toml"',
+  wsl: 'cat "${XDG_CONFIG_HOME:-$HOME/.config}/res/config.toml"',
 };
 
 export type DeviceState = {
@@ -63,13 +66,37 @@ export function parseVolumeFreeBytes(statusJson: string): number | null {
   }
 }
 
+/** The platform a device reports, used to pick how its config is read. */
+export function parsePlatform(statusJson: string): string | null {
+  try {
+    const doc = JSON.parse(statusJson);
+    const os = doc?.environment?.platform;
+    return typeof os === 'string' ? os : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Reads the disk margin from a res config.
+ *
+ * The active assignment wins: a commented-out line is not a value, and a
+ * config that carries both a commented default and an active override must
+ * report the override. The last active assignment is the effective one.
+ */
 export function parseMarginGib(configText: string): number | null {
   const disk = /\[thresholds\.disk\]([\s\S]*?)(\n\[|$)/.exec(configText);
   if (!disk) return null;
-  const m = /warn_free_gib\s*=\s*([0-9.]+)/.exec(disk[1]);
-  if (!m) return null;
-  const value = Number(m[1]);
-  return Number.isFinite(value) ? value : null;
+  let value: number | null = null;
+  for (const line of disk[1].split(/\r?\n/)) {
+    const trimmed = line.trim();
+    if (trimmed === '' || trimmed.startsWith('#')) continue;
+    const m = /^warn_free_gib\s*=\s*([0-9.]+)\s*$/.exec(trimmed);
+    if (!m) continue;
+    const parsed = Number(m[1]);
+    if (Number.isFinite(parsed)) value = parsed;
+  }
+  return value;
 }
 
 /**
@@ -188,11 +215,29 @@ export function fleetAliases(home: string): string[] {
   return hosts.sort();
 }
 
+/**
+ * Reads a remote device's own operating margin from its res config.
+ *
+ * The margin is the device's own contract, so it is read from the device
+ * rather than assumed from its role: a device whose config states a margin
+ * different from the canonical table must be judged by that margin. A device
+ * whose margin cannot be read is excluded from the decision (margin 0).
+ */
+export function probeRemoteMargin(host: string, os: string | null): number {
+  const read = os ? REMOTE_CONFIG_READ[os] : undefined;
+  if (!read) return 0;
+  const p = spawnSync(
+    'ssh',
+    ['-o', 'BatchMode=yes', '-o', 'ConnectTimeout=8', host, read],
+    { encoding: 'utf8', timeout: 25_000 },
+  );
+  if (p.error) return 0;
+  const gib = parseMarginGib(`${p.stdout ?? ''}`);
+  return gib ? gib * GIB : 0;
+}
+
 /** Probes one remote device. Read-only and bounded. */
 export function probeRemote(host: string): DeviceState {
-  const role = DEVICE_ROLE_BY_ALIAS[host];
-  const marginGib = role ? DEVICE_MARGIN_GIB[role] : 0;
-  const marginBytes = marginGib ? marginGib * GIB : 0;
   // A non-interactive ssh session does not load the login profile, so the
   // res binary may be missing from PATH. Try the shell-profile PATH first and
   // fall back to the plain command for hosts that resolve res directly.
@@ -208,13 +253,18 @@ export function probeRemote(host: string): DeviceState {
       { encoding: 'utf8', timeout: 25_000 },
     );
     if (p.error) {
-      return { host, freeBytes: 0, marginBytes, reachable: false, note: p.error.message };
+      return { host, freeBytes: 0, marginBytes: 0, reachable: false, note: p.error.message };
     }
-    const free = parseVolumeFreeBytes(`${p.stdout ?? ''}`);
-    if (free !== null) return { host, freeBytes: free, marginBytes, reachable: true };
-    last = `ssh exit ${p.status}`;
+    const out = `${p.stdout ?? ''}`;
+    const free = parseVolumeFreeBytes(out);
+    if (free === null) {
+      last = `ssh exit ${p.status}`;
+      continue;
+    }
+    const marginBytes = probeRemoteMargin(host, parsePlatform(out));
+    return { host, freeBytes: free, marginBytes, reachable: true };
   }
-  return { host, freeBytes: 0, marginBytes, reachable: false, note: last || 'no capacity in status' };
+  return { host, freeBytes: 0, marginBytes: 0, reachable: false, note: last || 'no capacity in status' };
 }
 
 /** Estimates how much disk a build in `repo` is going to produce. */
