@@ -1,0 +1,87 @@
+import { describe, expect, test } from 'bun:test';
+import {
+  decidePlacement,
+  parseMarginGib,
+  parseVolumeFreeBytes,
+  type DeviceState,
+  GIB,
+} from './placement.ts';
+
+const device = (
+  host: string,
+  freeGib: number,
+  marginGib: number,
+  reachable = true,
+): DeviceState => ({
+  host,
+  freeBytes: freeGib * GIB,
+  marginBytes: marginGib * GIB,
+  reachable,
+});
+
+describe('parseVolumeFreeBytes', () => {
+  test('reads the capacity of a res status document', () => {
+    const json = JSON.stringify({ data: { capacity: { volume_free_bytes: 42 * GIB } } });
+    expect(parseVolumeFreeBytes(json)).toBe(42 * GIB);
+  });
+
+  test('returns null for a document without capacity', () => {
+    expect(parseVolumeFreeBytes('{}')).toBeNull();
+    expect(parseVolumeFreeBytes('not json')).toBeNull();
+  });
+});
+
+describe('parseMarginGib', () => {
+  test('reads the disk margin from a res config', () => {
+    const config = [
+      '[thresholds.disk]',
+      'warn_free_gib = 30.0',
+      'warn_free_pct = 10.0',
+      '',
+      '[thresholds.memory]',
+      'warn_available_mib = 4096',
+    ].join('\n');
+    expect(parseMarginGib(config)).toBe(30);
+  });
+
+  test('returns null when the config has no disk threshold', () => {
+    expect(parseMarginGib('[thresholds.memory]\nwarn_available_mib = 4096\n')).toBeNull();
+  });
+});
+
+describe('decidePlacement', () => {
+  test('keeps the job local when the local device stays above its margin', () => {
+    const decision = decidePlacement([device('local', 40, 30), device('device-wsl', 150, 100)], 5 * GIB);
+    expect(decision.choice).toBe('local');
+    expect(decision.headroomBytes).toBe(5 * GIB);
+  });
+
+  test('moves the job when the local device would cross its margin', () => {
+    const decision = decidePlacement(
+      [device('local', 32, 30), device('device-wsl', 150, 100), device('device-windows', 50, 20)],
+      10 * GIB,
+    );
+    expect(decision.choice).toBe('remote');
+    expect(decision.host).toBe('device-wsl');
+  });
+
+  test('counts the job own consumption against the margin', () => {
+    // 40 free, 30 margin: a 5 GiB job fits, a 20 GiB job does not.
+    expect(decidePlacement([device('local', 40, 30)], 5 * GIB).choice).toBe('local');
+    expect(decidePlacement([device('local', 40, 30)], 20 * GIB).choice).toBe('blocked');
+  });
+
+  test('blocks when no device can hold the job', () => {
+    const decision = decidePlacement([device('local', 35, 30), device('device-wsl', 105, 100)], 20 * GIB);
+    expect(decision.choice).toBe('blocked');
+    expect(decision.reason).toContain('margin');
+  });
+
+  test('ignores unreachable and unknown-margin devices', () => {
+    const decision = decidePlacement(
+      [device('local', 10, 30), device('device-wsl', 150, 100, false), device('device-mac', 40, 0)],
+      5 * GIB,
+    );
+    expect(decision.choice).toBe('blocked');
+  });
+});
