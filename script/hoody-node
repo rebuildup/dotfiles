@@ -1,0 +1,108 @@
+#!/usr/bin/env bash
+# Hoody dev node (dotfiles #303): reproducible proxy lockdown and device
+# registration. Desired state lives in config/devnodes/hoody/; the JWT group
+# secret is never committed — inject it from Infisical (/hoody) per process.
+set -euo pipefail
+
+repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
+node_dir="$repo_root/config/devnodes/hoody"
+
+COMPUTER_ID="${HOODY_NODE_COMPUTER_ID:-2207406b5bb95c21e1318d1c}"
+PROJECT_ID="${HOODY_NODE_PROJECT_ID:-00988404a0a6e266585c91b6}"
+
+usage() {
+  cat >&2 <<'EOF'
+usage: hoody-node <command>
+
+  permissions check   Compare the live computer permission document with
+                      config/devnodes/hoody/{groups,permissions}.json
+                      (group secrets are excluded from comparison)
+  permissions apply   Replace the live document with the checked-in state.
+                      Requires HOODY_TOKEN and HOODY_PROXY_JWT_SECRET in the
+                      environment (e.g. `infisical run --path /hoody -- ...`).
+  device register     Publish config/devnodes/hoody/device.json to
+                      Infisical /devices via script/devices.ts
+EOF
+  exit 2
+}
+
+require_command() {
+  if ! command -v "$1" >/dev/null 2>&1; then
+    printf 'missing required command: %s\n' "$1" >&2
+    exit 1
+  fi
+}
+
+current_doc() {
+  hoody computers proxy permissions get -c "$COMPUTER_ID" -o json
+}
+
+doc_matches() {
+  local doc="$1"
+  jq -n -e --argjson cur "$doc" \
+    --slurpfile want_groups "$node_dir/groups.json" \
+    --slurpfile want_perms "$node_dir/permissions.json" '
+    ($cur.groups | map_values(del(.secret))) == ($want_groups[0] | map_values(del(.secret))) and
+    $cur.permissions == $want_perms[0] and
+    $cur.default == "deny" and
+    $cur.enable_proxy == true
+  ' >/dev/null
+}
+
+case "${1:-}" in
+  permissions)
+    require_command hoody
+    require_command jq
+    case "${2:-}" in
+      check)
+        doc="$(current_doc)"
+        if doc_matches "$doc"; then
+          printf 'hoody-node: permission document matches config/devnodes/hoody (file:%s)\n' \
+            "$(jq -r '.file_version' <<<"$doc")"
+        else
+          printf 'hoody-node: permission document DRIFTED from config/devnodes/hoody\n' >&2
+          exit 1
+        fi
+        ;;
+      apply)
+        require_command mktemp
+        # NOTE: a scoped hdy_ token cannot manage proxy permissions
+        # (INSUFFICIENT_PERMISSIONS by design); auth comes from the
+        # first-party `hoody login` session (~/.hoody). Do not export
+        # HOODY_TOKEN here.
+        : "${HOODY_PROXY_JWT_SECRET:?set HOODY_PROXY_JWT_SECRET or run under infisical run --path /hoody}"
+        doc="$(current_doc)"
+        etag="$(jq -r '.etag' <<<"$doc")"
+        tmp_groups="$(mktemp)"
+        trap 'rm -f "$tmp_groups"' EXIT
+        jq --arg secret "$HOODY_PROXY_JWT_SECRET" \
+          '.["owner-jwt"].secret = $secret' \
+          "$node_dir/groups.json" >"$tmp_groups"
+        hoody computers proxy permissions set \
+          -c "$COMPUTER_ID" --project "$PROJECT_ID" \
+          --if-match "$etag" \
+          --groups "@$tmp_groups" \
+          --permissions "@$node_dir/permissions.json" \
+          --default deny --enable-proxy
+        doc="$(current_doc)"
+        doc_matches "$doc" || {
+          printf 'hoody-node: apply completed but verification failed\n' >&2
+          exit 1
+        }
+        printf 'hoody-node: permission document applied and verified (file:%s)\n' \
+          "$(jq -r '.file_version' <<<"$doc")"
+        ;;
+      *) usage ;;
+    esac
+    ;;
+  device)
+    case "${2:-}" in
+      register)
+        require_command bun
+        exec bun "$repo_root/script/devices.ts" register "$node_dir/device.json"
+        ;;
+      *) usage ;;
+    esac
+    ;;
+  *) usage ;;
+esac

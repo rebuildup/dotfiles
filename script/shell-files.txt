@@ -20,3 +20,4 @@ script/secrets-doctor
 script/test
 script/test-workflow
 script/with-secrets
+script/hoody-node

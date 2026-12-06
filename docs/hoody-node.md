@@ -49,9 +49,11 @@ WSL2 (node 26.14.0).
 ## SSH access (canonical: `script/devices`)
 
 The node is registered as a standard dotfiles device (`DEVICE_HOODY` in
-Infisical `/devices`, id `hoody`), so `bun script/devices.ts sync` on any
-client generates `device-hoody` / `rex-hoody` aliases with strict host-key
-checking against `~/.ssh/devices_known_hosts`. The computer's single
+Infisical `/devices`, id `hoody`; canonical record:
+`config/devnodes/hoody/device.json`, republish with
+`script/hoody-node device register`), so `bun script/devices.ts sync` on
+any client generates `device-hoody` / `rex-hoody` aliases with strict
+host-key checking against `~/.ssh/devices_known_hosts`. The computer's single
 `ssh_public_key` slot holds the devices shared key
 (`~/.ssh/id_ed25519_devices.pub`, fingerprint
 `SHA256:ezqYr0QtogUx9Bs4g+rmhHxQ3Mn1QIQhPn7A9mXHp+A`); `devices check hoody`
@@ -85,7 +87,13 @@ hoody computers proxy permissions set -c "$COMPUTER_ID" \
 ```
 
 `--groups`/`--permissions` accept a whole map as one JSON document via
-`@file.json`. Live document (`file:v10`, 2026-12-06):
+`@file.json`. The desired state is checked in under
+`config/devnodes/hoody/` (`groups.json` — JWT secret intentionally empty —
+`permissions.json`); `script/hoody-node permissions check` diffs live vs.
+repo and `permissions apply` re-applies it idempotently (auth: first-party
+`hoody login` session — scoped `hdy_` tokens get `INSUFFICIENT_PERMISSIONS`
+by design; run under `infisical run --path /hoody` for the JWT secret).
+Live document (`file:v12`, 2026-12-06):
 
 | Group | Type | Credential | Grants |
 |---|---|---|---|
@@ -214,23 +222,34 @@ dotfiles clone with `home/` links applied (`.gitconfig`, `.config/*`).
   `user` account. Nothing was exposed (`/hoody/secrets` denied), but
   agent workspaces must be user-writable before dispatch.
 
-## WSL / Windows SSH path (status 2026-12-06)
+## WSL / Windows SSH path (verified 2026-12-06)
 
 The computer accepts exactly one `ssh_public_key`; the Mac's devices key
-currently holds the slot, so a second client cannot SSH directly without
-replacing it (breaks the Mac). Legitimate options, none yet live-verified
-from WSL this session (`devnode-wsl-worker-1` at `100.118.123.62:22224`
-timed out — worker offline):
+currently holds the slot, so WSL cannot SSH directly — its own devices key
+(`wsl-ubuntu-basic`) is rejected `publickey` (verified live). Key swap is
+rejected: it breaks the Mac and violates the no-key-copying rule.
 
-- `hoody` CLI + Kit HTTPS from WSL with the scoped Infisical token
-  (install verified on WSL2 earlier; this is the practical path).
-- `ProxyJump device-hoody` through the Mac when the Mac is online
-  (bastion dependency must be documented if adopted).
-- Key swap per session — rejected: breaks the Mac and violates the
-  no-key-copying rule.
+**Working path — authenticated bastion, no key copying:** the devices
+mesh already cross-authorizes each device's `id_ed25519_devices` on the
+other devices, so from WSL:
 
-Owner decision needed if direct WSL SSH is required; otherwise the CLI
-path satisfies remote operation.
+```bash
+ssh device-mac ssh device-hoody        # interactive
+ssh device-mac ssh device-hoody <cmd>  # one-shot
+```
+
+Verified 2026-12-06 from `device-wsl` (Ubuntu 26.04 WSL2): the nested
+command returned `hoody-54lpcq` from the node. The Mac holds the
+hoody-registered key; WSL
+only ever authenticates to the Mac with its own device key. Constraint:
+requires the Mac online (bastion dependency). A `ProxyJump` alias does
+NOT work — the hoody-leg auth would still come from WSL's unregistered
+key.
+
+CLI path also ready: `hoody-sdk@1.0.4` installed on WSL via
+`mise exec node@26 -- npm i -g hoody-sdk`; auth via Infisical
+`/hoody/HOODY_CLI_TOKEN` injection per the Authentication section
+(`infisical` CLI not yet installed on WSL — pc-setup scope).
 
 ## Reboot persistence (2026-12-05 measured)
 
