@@ -279,9 +279,13 @@ fi
 )
 
 # Bun contract tests — same file list as CI via script/bun-test-files.txt.
+bun_test_files=()
+while IFS= read -r f; do
+  [[ -n "$f" ]] && bun_test_files+=("$f")
+done < "$repo_root/script/bun-test-files.txt"
 (
   cd "$repo_root"
-  bun test $(cat script/bun-test-files.txt)
+  bun test "${bun_test_files[@]}"
 )
 
 # Static gates shared with CI (same file list, single owner:
