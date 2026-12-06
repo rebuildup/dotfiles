@@ -9,6 +9,10 @@
 #
 # IP-only (`ip`-type) permission groups are refused: every grant requires a
 # credential (jwt/password/token/hoody-identity).
+#
+# SC2030/SC2031: kit_exec deliberately exports credentials inside a subshell
+# so they never leak into this script's environment or argv.
+# shellcheck disable=SC2030,SC2031
 set -euo pipefail
 
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
