@@ -1,6 +1,10 @@
 import { describe, expect, test } from 'bun:test';
+import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import {
   decidePlacement,
+  estimateNeedBytes,
   parseMarginGib,
   parsePlatform,
   parseVolumeFreeBytes,
@@ -120,5 +124,29 @@ describe('decidePlacement', () => {
       10 * GIB,
     );
     expect(decision.choice).toBe('blocked');
+  });
+});
+
+describe('estimateNeedBytes', () => {
+  test('reports a repo without build output as no need', () => {
+    const repo = mkdtempSync(join(tmpdir(), 'place-empty-'));
+    expect(estimateNeedBytes(repo)).toBe(0);
+    rmSync(repo, { recursive: true, force: true });
+  });
+
+  test('reports a failed measurement as unknown rather than zero', () => {
+    const repo = mkdtempSync(join(tmpdir(), 'place-unmeasured-'));
+    mkdirSync(join(repo, 'target'));
+    // Zero would let the decision approve a job that does not fit.
+    expect(estimateNeedBytes(repo, () => ({ code: 1, out: 'du: cannot access' }))).toBeNull();
+    expect(estimateNeedBytes(repo, () => ({ code: 0, out: 'not-a-number' }))).toBeNull();
+    rmSync(repo, { recursive: true, force: true });
+  });
+
+  test('measures a target directory when the measurement succeeds', () => {
+    const repo = mkdtempSync(join(tmpdir(), 'place-measured-'));
+    mkdirSync(join(repo, 'target'));
+    expect(estimateNeedBytes(repo, () => ({ code: 0, out: '2048\t./target' }))).toBe(2048 * 1024);
+    rmSync(repo, { recursive: true, force: true });
   });
 });

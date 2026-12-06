@@ -239,11 +239,13 @@ export function probeRemoteMargin(host: string, os: string | null): number {
 /** Probes one remote device. Read-only and bounded. */
 export function probeRemote(host: string): DeviceState {
   // A non-interactive ssh session does not load the login profile, so the
-  // res binary may be missing from PATH. Try the shell-profile PATH first and
-  // fall back to the plain command for hosts that resolve res directly.
+  // res binary may be missing from PATH. The plain command resolves res on the
+  // devices that put it on PATH (Windows and macOS); only a POSIX device
+  // without it needs the shell-profile PATH, so the plain attempt comes
+  // first and the recovery only runs when it fails.
   const attempts = [
-    'export PATH="$HOME/.local/share/mise/shims:$HOME/.local/bin:$PATH"; res status --json',
     'res status --json',
+    'export PATH="$HOME/.local/share/mise/shims:$HOME/.local/bin:$PATH"; res status --json',
   ];
   let last = '';
   for (const command of attempts) {
@@ -267,13 +269,31 @@ export function probeRemote(host: string): DeviceState {
   return { host, freeBytes: 0, marginBytes: 0, reachable: false, note: last || 'no capacity in status' };
 }
 
-/** Estimates how much disk a build in `repo` is going to produce. */
-export function estimateNeedBytes(repo: string): number {
+/** The outcome of a size measurement: the tool exit code and its output. */
+export type SizeMeasurement = { code: number; out: string };
+
+/** Measures a directory size in KiB. */
+export function measureDirKib(target: string): SizeMeasurement {
+  return run(['du', '-sk', target], { timeout: 60_000 });
+}
+
+/**
+ * Estimates how much disk a build in `repo` is going to produce.
+ *
+ * `null` means the size could not be measured. A failed measurement is not a
+ * measurement of zero: an underestimated need would let the decision approve
+ * a job that does not fit.
+ */
+export function estimateNeedBytes(
+  repo: string,
+  measure: (target: string) => SizeMeasurement = measureDirKib,
+): number | null {
   const target = join(repo, 'target');
   if (!existsSync(target)) return 0;
-  const p = run(['du', '-sk', target], { timeout: 60_000 });
+  const p = measure(target);
+  if (p.code !== 0) return null;
   const kib = Number(p.out.trim().split(/\s+/)[0]);
-  return Number.isFinite(kib) ? kib * 1024 : 0;
+  return Number.isFinite(kib) ? kib * 1024 : null;
 }
 
 function usage(): string {
@@ -304,6 +324,10 @@ export function main(argv: string[], home: string = homedir()): number {
       console.log(`place: local capacity unknown (${local.note ?? 'res status failed'})`);
       return 20;
     }
+    if (local.marginBytes <= 0) {
+      console.log('place: local margin unknown (res config has no disk threshold)');
+      return 20;
+    }
     const headroom = local.freeBytes - local.marginBytes;
     console.log(
       `place: local free=${fmt(local.freeBytes)} margin=${fmt(local.marginBytes)} headroom=${fmt(headroom)}`,
@@ -317,16 +341,36 @@ export function main(argv: string[], home: string = homedir()): number {
   }
 
   if (command === 'decide') {
-    let needGib = 0;
+    // An explicit `--need-gib 0` asks for no capacity at all, which is
+    // different from omitting the option: the omitted case measures the repo.
+    let needGib: number | undefined;
     let repo = process.cwd();
     for (let i = 0; i < rest.length; i += 1) {
-      if (rest[i] === '--need-gib') needGib = Number(rest[++i]);
-      else if (rest[i] === '--repo') repo = rest[++i];
+      if (rest[i] === '--need-gib') {
+        const parsed = Number(rest[++i]);
+        if (!Number.isFinite(parsed) || parsed < 0) {
+          console.log('place: --need-gib needs a non-negative number');
+          return 2;
+        }
+        needGib = parsed;
+      } else if (rest[i] === '--repo') repo = rest[++i];
     }
-    const need = needGib > 0 ? needGib * GIB : estimateNeedBytes(repo);
-    const devices: DeviceState[] = [localDevice(home)];
-    for (const alias of fleetAliases(home)) devices.push(probeRemote(alias));
-    const decision = decidePlacement(devices, need);
+    const estimate = needGib === undefined ? estimateNeedBytes(repo) : needGib * GIB;
+    if (estimate === null) {
+      console.log('place: build output size could not be measured; pass --need-gib');
+      return 20;
+    }
+    const need = estimate;
+    const local = localDevice(home);
+    const devices: DeviceState[] = [local];
+    // The local device is preferred, so it is judged before the fleet is
+    // probed: an unavailable remote must not cost the caller a wait when the
+    // local device already satisfies the decision.
+    let decision = decidePlacement([local], need);
+    if (decision.choice !== 'local') {
+      for (const alias of fleetAliases(home)) devices.push(probeRemote(alias));
+      decision = decidePlacement(devices, need);
+    }
     console.log(`place: job needs about ${fmt(need)} of build output`);
     for (const d of devices) {
       const state = d.reachable
@@ -337,7 +381,7 @@ export function main(argv: string[], home: string = homedir()): number {
     console.log(`place: ${decision.choice}: ${decision.reason}`);
     if (decision.choice === 'remote' && decision.host) {
       console.log(
-        `place: run it with: ssh ${decision.host} 'cd ${repo} && <command>'`,
+        `place: run it with: ssh ${decision.host} 'cd "${repo}" && <command>'`,
       );
       console.log(
         `place: bring the artifact back with: place collect ${decision.host} <remote-artifact-path> <local-dest>`,
@@ -355,25 +399,27 @@ export function main(argv: string[], home: string = homedir()): number {
       return 2;
     }
     const hasRsync = spawnSync('rsync', ['--version'], { encoding: 'utf8' }).status === 0;
-    const p = hasRsync
-      ? spawnSync(
-          'rsync',
-          ['-az', '--info=stats2', `${host}:${remotePath}`, localDest],
-          { encoding: 'utf8', timeout: 600_000 },
-        )
-      : spawnSync(
-          'scp',
-          ['-r', '-o', 'BatchMode=yes', `${host}:${remotePath}`, localDest],
-          { encoding: 'utf8', timeout: 600_000 },
-        );
-    const out = `${p.stdout ?? ''}${p.stderr ?? ''}`.trim();
-    if (out) console.log(out);
-    if (p.status !== 0) {
-      console.log(`place: collect failed (${p.error?.message ?? `exit ${p.status}`})`);
-      return 1;
+    // rsync has to exist on both ends: the remote may not have it even when
+    // the local device does, so a failed rsync falls back to scp.
+    const attempts: [string, string[]][] = hasRsync
+      ? [
+          ['rsync', ['-az', '--info=stats2', `${host}:${remotePath}`, localDest]],
+          ['scp', ['-r', '-o', 'BatchMode=yes', `${host}:${remotePath}`, localDest]],
+        ]
+      : [['scp', ['-r', '-o', 'BatchMode=yes', `${host}:${remotePath}`, localDest]]];
+    let last = '';
+    for (const [bin, args] of attempts) {
+      const p = spawnSync(bin, args, { encoding: 'utf8', timeout: 600_000 });
+      const out = `${p.stdout ?? ''}${p.stderr ?? ''}`.trim();
+      if (out) console.log(out);
+      if (p.status === 0) {
+        console.log(`place: collected ${remotePath} from ${host} into ${localDest}`);
+        return 0;
+      }
+      last = p.error?.message ?? `exit ${p.status}`;
     }
-    console.log(`place: collected ${remotePath} from ${host} into ${localDest}`);
-    return 0;
+    console.log(`place: collect failed (${last})`);
+    return 1;
   }
 
   console.log(usage());
@@ -384,7 +430,9 @@ if (import.meta.main) {
   try {
     process.exit(main(process.argv.slice(2)));
   } catch (e) {
-    console.log(`place: skipped (${e instanceof Error ? e.message : e})`);
-    process.exit(0);
+    // An unexpected failure is not a placement decision. Exit 0 would mean
+    // "run it locally", which would approve a job nothing has judged.
+    console.log(`place: failed (${e instanceof Error ? e.message : e})`);
+    process.exit(20);
   }
 }
