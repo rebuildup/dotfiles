@@ -2,15 +2,20 @@
 
 Runbook for the Hoody Free Computer used as an independent persistent Linux
 dev node (dotfiles #303). Free-tier facts verified 2026-12-05 against the
-live platform; CLI/SSH/agent paths verified end to end, proxy lockdown and
-post-restart checks verified 2026-12-06.
+live platform; CLI/SSH/agent paths verified end to end, proxy lockdown,
+credentialed Kit path, and post-restart checks verified 2026-12-06.
+
+Environment identifiers (project id, computer id, SSH hostname, server
+name) are **not** committed. They live only in the Infisical `/devices`
+record `DEVICE_HOODY`; `config/devnodes/hoody/device.example.json` is the
+schema. Resolve them at runtime via `script/hoody-node`.
 
 ## Verified platform facts (2026-12-05)
 
 | Item | Value |
 |---|---|
-| Server | `wind-pike-3a7-ca` (Beauharnois, Canada), free slice, shared |
-| Computers on slice | 1 (`default`, id `2207406b5bb95c21e1318d1c`), Debian 13, x86_64 |
+| Plan | Hoody free slice, shared, Debian 13 x86_64 |
+| Computers on slice | 1 (`default`) |
 | Real resources (SSH-measured) | 2 vCPU, 3 GiB RAM, 20 GiB disk |
 | Free-tier limits | 3 computers incl. stopped, 2 snapshots/computer, 3 proxy aliases, 4096 tasks/slice, no swap |
 | Kit URLs | `https://{projectId}-{computerId}-{service}[-{n}].{server}.computers.hoody.com` |
@@ -49,8 +54,8 @@ WSL2 (node 26.14.0).
 ## SSH access (canonical: `script/devices`)
 
 The node is registered as a standard dotfiles device (`DEVICE_HOODY` in
-Infisical `/devices`, id `hoody`; canonical record:
-`config/devnodes/hoody/device.json`, republish with
+Infisical `/devices`, id `hoody`; schema:
+`config/devnodes/hoody/device.example.json`, republish with
 `script/hoody-node device register`), so `bun script/devices.ts sync` on
 any client generates `device-hoody` / `rex-hoody` aliases with strict
 host-key checking against `~/.ssh/devices_known_hosts`. The computer's single
@@ -88,68 +93,69 @@ hoody computers proxy permissions set -c "$COMPUTER_ID" \
 
 `--groups`/`--permissions` accept a whole map as one JSON document via
 `@file.json`. The desired state is checked in under
-`config/devnodes/hoody/` (`groups.json` — JWT secret intentionally empty —
+`config/devnodes/hoody/` (`groups.json` — JWT secret intentionally a
+`{"$env": ...}` placeholder resolved at apply time — and
 `permissions.json`); `script/hoody-node permissions check` diffs live vs.
-repo and `permissions apply` re-applies it idempotently (auth: first-party
-`hoody login` session — scoped `hdy_` tokens get `INSUFFICIENT_PERMISSIONS`
-by design; run under `infisical run --path /hoody` for the JWT secret).
-Live document (`file:v12`, 2026-12-06):
+repo (group secrets compared without disclosure) and `permissions apply`
+converges idempotently: no API write when already converged, ETag-guarded
+(`--if-match`), fails closed on conflict. Auth: first-party `hoody login`
+session — scoped `hdy_` tokens get `INSUFFICIENT_PERMISSIONS` by design;
+run under `infisical run --path /hoody` so `HOODY_PROXY_JWT_SECRET` is
+injected into the apply process only.
+
+Live documents (2026-12-06): **both** the project-level and computer-level
+documents are `default: deny` with a single credential group.
 
 | Group | Type | Credential | Grants |
 |---|---|---|---|
-| `owner-ip` | `ip` | client IP `27.83.76.30/32` (home egress) | terminal [1,2], files, browser, display 1, exec, logs, agent, http 3000-8100 |
-| `owner-id` | `hoody-identity` | signed identity claim, `audience=dotfiles-hoody-node`, `allow_types=[user]`, `users=[06688697780a479c385315ef]` | same |
-| `owner-jwt` | `jwt` HS256 | `Authorization: Bearer <jwt>`, secret in Infisical `/hoody/HOODY_PROXY_JWT_SECRET` | same |
+| `owner-jwt` | `jwt` HS256 | `Authorization: Bearer <jwt>`, secret in Infisical `/hoody/HOODY_PROXY_JWT_SECRET` | terminal [1,2], files, browser, display 1, exec, logs, http 3000-8100, agent |
 
-`agent: true` was added 2026-12-06 (file:v10): without it the Hoody Agent
-Kit (`agent-1`, program name `agent`) is denied even for owner groups,
-which blocked `hoody agent * -c <id>` control calls.
+`agent: true` is required in the grant list (added 2026-12-06): without it
+the Hoody Agent Kit (`agent-1`) is denied even for owner groups, which
+blocks `hoody agent * -c <id>` control calls.
 
-`default: "deny"`, `enable_proxy: true`. Project-level document stays
-`default: allow` with no groups; the computer document overrides it.
+`default: "deny"`, `enable_proxy: true` on both scopes. The project-level
+document previously stayed `default: allow` with no groups — a fail-open
+default that new computers/aliases would inherit; it was converged to the
+same `owner-jwt`-only document on 2026-12-06.
+
+### Removed groups (2026-12-06)
+
+- `owner-ip` (`ip` type): an IP-allowlist grant is not a credential —
+  anyone on the egress IP (or able to spoof/reroute to it) inherits full
+  access, and it silently breaks on IP change. Removed from desired state
+  and live document; `script/hoody-node` refuses to apply any `ip`-type
+  group. `permissions check` FAILS while the live document still contains
+  one.
+- `owner-id` (`hoody-identity` type): evaluated extensively — the claim
+  transport does not match the deployed edge (every presentation variant
+  returned `403` while an HS256 `jwt` group with identical grants
+  returned `200`, ruling out transport/header issues). The SDK exposes no
+  `hoody-identity` auth variant and Hoody docs are soft-launch, so the
+  group was inert. Removed rather than kept as dead configuration.
 
 ### Verified probes (real API paths, not HTML shells)
 
 | Source | Credential | `GET /api/v1/files/etc/hostname` on `files-1` |
 |---|---|---|
-| node (`10.10.0.46` internal egress) | none | `403` |
-| node | valid HS256 JWT (`owner-jwt`) | `200` → `hoody-54lpcq` |
-| node | signed identity claim (`X-Hoody-Identity-Claim`) | `403` |
-| Mac (`27.83.76.30`) | none (`owner-ip`) | `200` |
-| Mac | none, `owner-ip` temporarily pointed at TEST-NET | `403` (default deny confirmed) |
+| node (internal egress) | none | `403` |
+| node | valid HS256 JWT (`owner-jwt`) | `200` |
+| node | signed identity claim | `403` |
+| external client | none | `403` (default deny) |
+| external client | valid HS256 JWT (`owner-jwt`) | `200` |
+
+After removing `owner-ip`, the same probes were re-run: no-credential
+requests from both the node and an external IP return `403`; only the
+JWT credential returns `200`. Project/alias/new-computer inheritance is
+fail-closed because the project document itself is `default: deny` with
+no IP group — a new computer or proxy alias inherits deny until an
+explicit credentialed group is granted.
 
 Proxy logs (`hoody proxy logs list`) show the denials as
 `Access denied by default policy` / `ACCESS_DENIED` from the backend.
 Proxy **aliases are covered by the same document**: an alias URL answered
-`403` from the node and `200` from the owner IP without any alias-specific
+`403` without credentials and `200` with the JWT, with no alias-specific
 config.
-
-### `hoody-identity` group: configured but non-functional (2026-12-06)
-
-The documented presentation is `X-Hoody-Identity-Claim:
-<kid>.<payload_b64>.<signature_hex>` (docs: proxy permissions reference,
-`sources` default `["header:X-Hoody-Identity-Claim"]`). Verified the claim
-itself is well-formed: ED25519 signature validates against
-`GET /api/v1/meta/public-key` (`kid=v1`), payload `aud`, `sub`, `type=user`,
-`claim_type=identity` all match the group. Tried and all `403`:
-
-- every `header:X-Hoody-Identity-<name>` source (7 names), on kit URL and on
-  a proxy alias URL, from node and from an external IP with `owner-ip`
-  neutralized;
-- value formats: 3-part bundle, 2-part `payload_b64.signature_hex`,
-  `Bearer ` prefix, JSON bundle, base64url(JSON bundle);
-- minimal group (no `users`/`allow_types`/`sources`), URL-shaped audiences
-  (kit hostname, alias hostname), 24 h claims (clock skew ruled out);
-- control: an HS256 `jwt` group with the same grants returns `200` from the
-  node, so header-based auth transport works.
-
-The SDK (`hoody-sdk@1.0.4`) has no `hoody-identity` `ProxyAuth` variant
-(only `jwt`/`password`/`token`/`computerClaim`/`ip`), and Hoody docs are
-marked soft-launch. Conclusion: claim presentation does not match the
-deployed edge — treat `owner-id` as inert until Hoody confirms the transport;
-`owner-jwt` is the working portable credential. `owner-id` keeps
-`users`/`allow_types` set so that when it starts matching, only this account
-passes.
 
 Unauthenticated probes before lockdown (all 200/410/302 open):
 `terminal-0/1 200`, `files-1 200`, `browser-1 200`, `desktop-1 302`,
@@ -164,6 +170,25 @@ Unauthenticated probes before lockdown (all 200/410/302 open):
 - Process cap: 4096 tasks counted across the slice (threads included);
   thread-heavy workloads fail spawn with `EAGAIN` at the cap, no restart
   needed to recover once tasks exit.
+- `script/hoody-node resources` reports live CPU/memory/disk/uptime over
+  SSH against these budgets; `agent preflight`/`dispatch` refuse
+  non-writable workspaces before an agent job starts (the failure mode
+  that caused the first agent run to wander into privesc probing).
+
+## Reproducibility map
+
+Each piece maps to an existing implementation; no parallel mechanism was
+added.
+
+| Concern | Implementation |
+|---|---|
+| Operator CLI (`hoody`) | Official `hoody-sdk` npm package under mise node (`mise exec node@26 -- npm i -g hoody-sdk`), verified on macOS arm64 and WSL2. Deliberately not in pc-setup `mise.global.toml`: single-node tool, installed on demand per this runbook. The node's own `/usr/bin/hoody` is the platform-injected CLI (1.0.3), not ours to manage. |
+| Node bootstrap | Existing dotfiles path: clone repo to `~/.dotfiles`, run `script/bootstrap` (links `home/` into `$HOME`, Infisical wrappers). Verified live: `/home/user/.gitconfig -> .dotfiles/home/.gitconfig`, `.config/*` links applied. |
+| Device identity / SSH aliases | `script/devices.ts` + Infisical `/devices` (`DEVICE_HOODY`); `hoody-node device register` publishes schema-shaped records. |
+| Proxy desired state | `config/devnodes/hoody/` + `hoody-node permissions check|apply` (ETag-guarded, converged-no-write, fail-closed). |
+| Kit credential | `hoody-node token` / `exec` — HS256 JWT minted locally, secret via `HOODY_PROXY_JWT_SECRET` env only. |
+| Agent dispatch safety | `hoody-node agent preflight|dispatch` — writable-workspace gate over SSH or Kit terminal. |
+| Resource guard | `hoody-node resources` + the limits table above; enforcement is the preflight gate, limits are operational guidance (no cgroup-level guard exists on the free slice). |
 
 ## Agent free routes on shared egress IPs (measured 2026-12-05)
 

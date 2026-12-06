@@ -1,27 +1,76 @@
 #!/usr/bin/env bash
-# Hoody dev node (dotfiles #303): reproducible proxy lockdown and device
-# registration. Desired state lives in config/devnodes/hoody/; the JWT group
-# secret is never committed — inject it from Infisical (/hoody) per process.
+# Hoody dev node (dotfiles #303): reproducible proxy lockdown, device
+# registration, kit credential minting, and agent workspace preflight.
+#
+# Desired state lives in config/devnodes/hoody/ (schema/policy only — no
+# environment identifiers or secrets). Environment-specific values come from
+# the Infisical device record (DEVICE_<NAME> in /devices) and secrets are
+# injected per process (e.g. `infisical run --path /hoody -- ...`).
+#
+# IP-only (`ip`-type) permission groups are refused: every grant requires a
+# credential (jwt/password/token/hoody-identity).
 set -euo pipefail
 
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
-node_dir="$repo_root/config/devnodes/hoody"
+node_dir="${HOODY_NODE_DIR:-$repo_root/config/devnodes/hoody}"
+# shellcheck source=config/infisical.sh
+source "$repo_root/config/infisical.sh"
 
-COMPUTER_ID="${HOODY_NODE_COMPUTER_ID:-2207406b5bb95c21e1318d1c}"
-PROJECT_ID="${HOODY_NODE_PROJECT_ID:-00988404a0a6e266585c91b6}"
+SSH_TARGET="${HOODY_NODE_SSH_TARGET:-device-hoody}"
+AGENT_USER="${HOODY_NODE_AGENT_USER:-user}"
+KIT_TERMINAL_ID="${HOODY_NODE_TERMINAL_ID:-2}"
+PREFLIGHT_VIA="${HOODY_NODE_PREFLIGHT_VIA:-ssh}"
+DEVICE_NAME="${HOODY_NODE_DEVICE:-hoody}"
+DEVICES_PATH="${HOODY_NODE_DEVICES_PATH:-/devices}"
+
+PROJECT_ID="${HOODY_NODE_PROJECT_ID:-}"
+COMPUTER_ID="${HOODY_NODE_COMPUTER_ID:-}"
+
+# Secret-bearing render of groups.json; cleaned on any exit path.
+tmp_groups=""
+cleanup_tmp_groups() {
+  if [[ -n "$tmp_groups" ]]; then rm -f "$tmp_groups"; tmp_groups=""; fi
+}
+trap cleanup_tmp_groups EXIT
 
 usage() {
   cat >&2 <<'EOF'
 usage: hoody-node <command>
 
-  permissions check   Compare the live computer permission document with
-                      config/devnodes/hoody/{groups,permissions}.json
-                      (group secrets are excluded from comparison)
-  permissions apply   Replace the live document with the checked-in state.
-                      Requires HOODY_TOKEN and HOODY_PROXY_JWT_SECRET in the
-                      environment (e.g. `infisical run --path /hoody -- ...`).
-  device register     Publish config/devnodes/hoody/device.json to
-                      Infisical /devices via script/devices.ts
+  permissions check [--project]   Compare the live proxy permission document
+                                  with config/devnodes/hoody/ (group secrets
+                                  compared without disclosure)
+  permissions apply [--project]   Converge the live document to the checked-in
+                                  state. No API write when already converged;
+                                  ETag-guarded, fails closed on conflict.
+                                  Requires HOODY_PROXY_JWT_SECRET (and a
+                                  first-party `hoody login` session or
+                                  HOODY_TOKEN for the API call).
+  token [ttl_seconds]             Mint a short-lived owner-jwt Kit credential
+                                  (HS256, secret from HOODY_PROXY_JWT_SECRET)
+  exec [--] <cmd...>              Run <cmd> with HOODY_KIT_AUTH=jwt and a
+                                  minted HOODY_KIT_TOKEN; maps
+                                  HOODY_CLI_TOKEN to HOODY_TOKEN when needed
+  agent preflight <workspace> [--fix] [--via ssh|kit]
+                                  Verify the agent workspace is writable by
+                                  the agent user; --fix chowns it. ssh uses
+                                  the devices alias, kit uses the terminal
+                                  service over the owner-jwt credential
+                                  (needed where SSH is unavailable, e.g. WSL)
+  agent dispatch --cwd <ws> [--fix] [--via ssh|kit] -- <hoody agent headless args...>
+                                  Preflight then `hoody agent headless start`
+  resources                       Report node CPU/memory/disk vs free-tier
+                                  budgets over SSH
+  device register <node.json>     Publish a device record to Infisical
+                                  /devices via script/devices.ts (use
+                                  config/devnodes/hoody/device.example.json
+                                  as the schema; real values stay in
+                                  Infisical)
+
+Environment overrides: HOODY_NODE_DIR, HOODY_NODE_SSH_TARGET,
+HOODY_NODE_AGENT_USER, HOODY_NODE_TERMINAL_ID, HOODY_NODE_PREFLIGHT_VIA,
+HOODY_NODE_DEVICE, HOODY_NODE_DEVICES_PATH, HOODY_NODE_DEVICE_JSON,
+HOODY_NODE_PROJECT_ID, HOODY_NODE_COMPUTER_ID.
 EOF
   exit 2
 }
@@ -33,73 +82,391 @@ require_command() {
   fi
 }
 
-current_doc() {
-  hoody computers proxy permissions get -c "$COMPUTER_ID" -o json
+# --- Infisical device record (sole source of environment identifiers) ---
+
+device_record() {
+  if [[ -n "${HOODY_NODE_DEVICE_JSON:-}" ]]; then
+    printf '%s\n' "$HOODY_NODE_DEVICE_JSON"
+    return
+  fi
+  require_command infisical
+  local secret_name
+  secret_name="DEVICE_$(printf '%s' "$DEVICE_NAME" | tr '[:lower:]' '[:upper:]')"
+  infisical secrets get "$secret_name" \
+    --domain="$INFISICAL_API_URL" --projectId="$INFISICAL_PROJECT_ID" \
+    --env="$INFISICAL_ENVIRONMENT" --path="$DEVICES_PATH" --plain --silent
 }
 
-doc_matches() {
-  local doc="$1"
-  jq -n -e --argjson cur "$doc" \
+resolve_ids() {
+  require_command jq
+  if [[ -n "$PROJECT_ID" && -n "$COMPUTER_ID" ]]; then
+    return
+  fi
+  local host parsed
+  host="$(device_record | jq -r '.host')"
+  parsed="$(printf '%s\n' "$host" | sed -nE 's/^([0-9a-f]{24})-([0-9a-f]{24})-ssh\..*/\1 \2/p')"
+  if [[ -z "$parsed" ]]; then
+    printf 'hoody-node: cannot derive project/computer ids from device host\n' >&2
+    exit 1
+  fi
+  PROJECT_ID="${PROJECT_ID:-$(printf '%s' "$parsed" | cut -d' ' -f1)}"
+  COMPUTER_ID="${COMPUTER_ID:-$(printf '%s' "$parsed" | cut -d' ' -f2)}"
+}
+
+# --- Permission document handling ---
+
+fetch_doc() {
+  # $1 = "computer" | "project"; prints the raw GET response (may contain
+  # group secrets — keep in a shell variable or pipe, never argv/logs).
+  if [[ "$1" == project ]]; then
+    hoody projects proxy permissions get --project "$PROJECT_ID" -o json
+  else
+    hoody computers proxy permissions get -c "$COMPUTER_ID" -o json
+  fi
+}
+
+# Shared jq: resolves $env markers via jq's `env` (never argv), then reduces
+# the live document and the checked-in desired state to a drift report of
+# names/booleans only — never values. stdin: live doc JSON.
+analyze_doc() {
+  jq -n \
     --slurpfile want_groups "$node_dir/groups.json" \
-    --slurpfile want_perms "$node_dir/permissions.json" '
-    ($cur.groups | map_values(del(.secret))) == ($want_groups[0] | map_values(del(.secret))) and
-    $cur.permissions == $want_perms[0] and
-    $cur.default == "deny" and
-    $cur.enable_proxy == true
+    --slurpfile want_permissions "$node_dir/permissions.json" \
+    'input as $live |
+     def resolve:
+       if type == "object" then
+         if has("$env") then
+           env[.["$env"]] // error("missing environment variable \(.["$env"])")
+         else map_values(resolve) end
+       elif type == "array" then map(resolve)
+       else . end;
+     ($want_groups[0] | resolve) as $want |
+     (($live.groups // {}) | keys | sort) as $live_names |
+     ($want | keys | sort) as $want_names |
+     {
+       ip_groups: [ $want | to_entries[] | select(.value.type == "ip") | .key ],
+       missing_groups: [ $want_names[] | select(. as $g | ($live_names | index($g)) == null) ],
+       extra_groups: [ $live_names[] | select(. as $g | ($want_names | index($g)) == null) ],
+       drifted_groups: [
+         $want | to_entries[] | .key as $g |
+         select(((((($live.groups // {})[$g]) // {}) | del(.id))) != .value) | $g
+       ],
+       permissions_match: (($live.permissions // {}) == $want_permissions[0]),
+       default_deny: ($live.default == "deny"),
+       proxy_enabled: ($live.enable_proxy == true)
+     }'
+}
+
+report_converged() {
+  jq -e '
+    (.ip_groups | length == 0) and
+    (.missing_groups | length == 0) and
+    (.extra_groups | length == 0) and
+    (.drifted_groups | length == 0) and
+    .permissions_match and .default_deny and .proxy_enabled
   ' >/dev/null
+}
+
+print_drift() {
+  jq -r '
+    (if (.ip_groups | length) > 0 then "  ip-type groups prohibited: \(.ip_groups | join(", "))" else empty end),
+    ( .missing_groups[]? | "  missing group: \(.)" ),
+    ( .extra_groups[]?   | "  unexpected live group: \(.)" ),
+    ( .drifted_groups[]? | "  drifted group: \(.)" ),
+    (if (.permissions_match | not) then "  permissions map differs" else empty end),
+    (if (.default_deny | not) then "  default is not deny" else empty end),
+    (if (.proxy_enabled | not) then "  enable_proxy is not true" else empty end)
+  '
+}
+
+resolved_groups_file() {
+  # Renders groups.json with $env markers resolved into a 0600 temp file.
+  # Secret values travel via the process environment (jq `env`), never argv.
+  local out
+  out="$(mktemp "${TMPDIR:-/tmp}/hoody-groups.XXXXXX")"
+  chmod 600 "$out"
+  jq '
+    def resolve:
+      if type == "object" then
+        if has("$env") then env[.["$env"]] // error("missing environment variable \(.["$env"])")
+        else map_values(resolve) end
+      elif type == "array" then map(resolve)
+      else . end;
+    resolve' "$node_dir/groups.json" >"$out"
+  printf '%s\n' "$out"
+}
+
+# --- JWT minting (HS256, secret via env only — never argv) ---
+
+mint_jwt() {
+  require_command python3
+  : "${HOODY_PROXY_JWT_SECRET:?set HOODY_PROXY_JWT_SECRET to mint a kit credential}"
+  python3 - "${1:-900}" <<'PY'
+import base64, hashlib, hmac, json, os, sys, time
+secret = os.environ["HOODY_PROXY_JWT_SECRET"].encode()
+ttl = int(sys.argv[1])
+def b64(b): return base64.urlsafe_b64encode(b).rstrip(b"=")
+header = b64(json.dumps({"alg": "HS256", "typ": "JWT"}, separators=(",", ":")).encode())
+payload = b64(json.dumps(
+    {"sub": "owner", "iat": int(time.time()), "exp": int(time.time()) + ttl},
+    separators=(",", ":")).encode())
+sig = b64(hmac.new(secret, header + b"." + payload, hashlib.sha256).digest())
+print((header + b"." + payload + b"." + sig).decode())
+PY
+}
+
+# --- agent workspace preflight ---
+
+validate_workspace() {
+  local ws="$1"
+  case "$ws" in
+    /*) ;;
+    *) printf 'hoody-node: workspace must be an absolute path: %s\n' "$ws" >&2; return 1 ;;
+  esac
+  case "$ws" in
+    *[\'\"\`\$\;\&\|\<\>\(\)\{\}\[\]\*\?]*)
+      printf 'hoody-node: workspace path contains unsafe characters: %s\n' "$ws" >&2
+      return 1 ;;
+  esac
+}
+
+kit_exec() {
+  # Run a hoody CLI command with kit JWT auth; maps HOODY_CLI_TOKEN to
+  # HOODY_TOKEN for the management-plane API when HOODY_TOKEN is unset.
+  require_command hoody
+  local jwt api_token="${HOODY_TOKEN:-${HOODY_CLI_TOKEN:-}}"
+  jwt="$(mint_jwt 900)"
+  if [[ -n "$api_token" ]]; then
+    env HOODY_TOKEN="$api_token" HOODY_KIT_AUTH=jwt HOODY_KIT_TOKEN="$jwt" hoody "$@"
+  else
+    env HOODY_KIT_AUTH=jwt HOODY_KIT_TOKEN="$jwt" hoody "$@"
+  fi
+}
+
+kit_terminal_run() {
+  # $1 = remote shell command, $2 = timeout seconds. Prints the hoody JSON
+  # result; caller reads .exit_code.
+  kit_exec terminal commands run \
+    -c "$COMPUTER_ID" --terminal-id "$KIT_TERMINAL_ID" \
+    --command "$1" --timeout "${2:-60}" -o json
+}
+
+agent_preflight() {
+  local ws="$1" fix="${2:-}" via="${3:-$PREFLIGHT_VIA}"
+  validate_workspace "$ws" || return 1
+  case "$via" in ssh|kit) ;; *) printf 'hoody-node: unknown preflight transport: %s\n' "$via" >&2; return 2 ;; esac
+
+  if [[ "$via" == kit ]]; then
+    require_command jq
+    resolve_ids
+    if [[ "$fix" == --fix ]]; then
+      kit_terminal_run "sudo -n chown -R '$AGENT_USER':'$AGENT_USER' '$ws'" 120 >/dev/null || {
+        printf 'hoody-node: failed to chown workspace via kit terminal %s\n' "$KIT_TERMINAL_ID" >&2
+        return 1
+      }
+    fi
+    local rc
+    rc="$(kit_terminal_run "sudo -n -u '$AGENT_USER' test -d '$ws' && sudo -n -u '$AGENT_USER' test -w '$ws'" 60 | jq -r '.exit_code // 1')"
+    if [[ "$rc" == 0 ]]; then
+      printf 'hoody-node: workspace writable by %s: %s (kit terminal %s)\n' "$AGENT_USER" "$ws" "$KIT_TERMINAL_ID"
+      return 0
+    fi
+    printf 'hoody-node: REFUSING dispatch — %s is not writable by agent user %s (kit exit %s)\n' \
+      "$ws" "$AGENT_USER" "$rc" >&2
+    printf 'hoody-node: inspect via: %s agent preflight %s --via kit ; rerun with --fix to chown\n' \
+      "$(basename "$0")" "$ws" >&2
+    return 1
+  fi
+
+  require_command ssh
+  if [[ "$fix" == --fix ]]; then
+    # shellcheck disable=SC2029 # remote command: client-side expansion is intended
+    ssh "$SSH_TARGET" "chown -R '$AGENT_USER':'$AGENT_USER' '$ws'" || {
+      printf 'hoody-node: failed to chown workspace on %s\n' "$SSH_TARGET" >&2
+      return 1
+    }
+  fi
+  # shellcheck disable=SC2029 # remote command: client-side expansion is intended
+  if ssh "$SSH_TARGET" "sudo -u '$AGENT_USER' test -d '$ws' && sudo -u '$AGENT_USER' test -w '$ws'"; then
+    printf 'hoody-node: workspace writable by %s: %s\n' "$AGENT_USER" "$ws"
+    return 0
+  fi
+  printf 'hoody-node: REFUSING dispatch — %s is not writable by agent user %s on %s\n' \
+    "$ws" "$AGENT_USER" "$SSH_TARGET" >&2
+  printf 'hoody-node: inspect with: ssh %s ls -ld %s ; rerun with --fix to chown\n' \
+    "$SSH_TARGET" "$ws" >&2
+  return 1
+}
+
+cmd_permissions() {
+  require_command hoody
+  require_command jq
+  local sub="${1:-}" scope=computer
+  shift || true
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      --project) scope=project; shift ;;
+      *) usage ;;
+    esac
+  done
+  case "$sub" in check|apply) ;; *) usage ;; esac
+  resolve_ids
+  # shellcheck disable=SC2016 # literal JSON marker key, not a shell expansion
+  if ! grep -qF '"$env"' "$node_dir/groups.json" || [[ -n "${HOODY_PROXY_JWT_SECRET:-}" ]]; then
+    :
+  else
+    printf 'hoody-node: HOODY_PROXY_JWT_SECRET is required to resolve group secrets (e.g. infisical run --path /hoody -- ...); refusing\n' >&2
+    exit 1
+  fi
+
+  if [[ "$sub" == check ]]; then
+    local doc
+    doc="$(fetch_doc "$scope")"
+    if printf '%s' "$doc" | analyze_doc | report_converged; then
+      printf 'hoody-node: %s permission document converged (file:%s)\n' \
+        "$scope" "$(jq -r '.file_version' <<<"$doc")"
+    else
+      printf 'hoody-node: %s permission document DRIFTED from config/devnodes/hoody\n' "$scope" >&2
+      printf '%s' "$doc" | analyze_doc | print_drift >&2
+      exit 1
+    fi
+    return 0
+  fi
+
+  # apply
+  : "${HOODY_PROXY_JWT_SECRET:?set HOODY_PROXY_JWT_SECRET (e.g. infisical run --path /hoody)}"
+  local doc etag report
+  doc="$(fetch_doc "$scope")"
+  report="$(printf '%s' "$doc" | analyze_doc)"
+  if printf '%s' "$report" | jq -e '(.ip_groups | length) > 0' >/dev/null; then
+    printf 'hoody-node: REFUSING apply — desired state contains ip-type groups: ' >&2
+    printf '%s' "$report" | jq -r '.ip_groups | join(", ")' >&2
+    exit 1
+  fi
+  if printf '%s' "$report" | report_converged; then
+    printf 'hoody-node: %s permission document already converged (file:%s); no write\n' \
+      "$scope" "$(jq -r '.file_version' <<<"$doc")"
+    return 0
+  fi
+  etag="$(jq -r '.etag' <<<"$doc")"
+  tmp_groups="$(resolved_groups_file)"
+  if [[ "$scope" == project ]]; then
+    hoody projects proxy permissions set \
+      --project "$PROJECT_ID" --if-match "$etag" \
+      --groups "@$tmp_groups" \
+      --permissions "@$node_dir/permissions.json" \
+      --default deny --enable-proxy
+  else
+    hoody computers proxy permissions set \
+      -c "$COMPUTER_ID" --project "$PROJECT_ID" --if-match "$etag" \
+      --groups "@$tmp_groups" \
+      --permissions "@$node_dir/permissions.json" \
+      --default deny --enable-proxy
+  fi
+  cleanup_tmp_groups
+  doc="$(fetch_doc "$scope")"
+  if printf '%s' "$doc" | analyze_doc | report_converged; then
+    printf 'hoody-node: %s permission document applied and verified (file:%s)\n' \
+      "$scope" "$(jq -r '.file_version' <<<"$doc")"
+  else
+    printf 'hoody-node: apply finished but verification FAILED — investigate before use\n' >&2
+    printf '%s' "$doc" | analyze_doc | print_drift >&2
+    exit 1
+  fi
+}
+
+cmd_token() {
+  mint_jwt "${1:-900}"
+}
+
+cmd_exec() {
+  [[ "${1:-}" == -- ]] && shift
+  [[ $# -gt 0 ]] || usage
+  local jwt
+  jwt="$(mint_jwt 900)"
+  export HOODY_KIT_AUTH=jwt HOODY_KIT_TOKEN="$jwt"
+  if [[ -z "${HOODY_TOKEN:-}" && -n "${HOODY_CLI_TOKEN:-}" ]]; then
+    export HOODY_TOKEN="$HOODY_CLI_TOKEN"
+  fi
+  exec "$@"
+}
+
+cmd_agent() {
+  local sub="${1:-}"
+  shift || true
+  case "$sub" in
+    preflight)
+      local ws="" fix="" via="$PREFLIGHT_VIA"
+      while [[ $# -gt 0 ]]; do
+        case "$1" in
+          --fix) fix=--fix; shift ;;
+          --via) via="${2:?--via needs ssh|kit}"; shift 2 ;;
+          -*) usage ;;
+          *) if [[ -z "$ws" ]]; then ws="$1"; else usage; fi; shift ;;
+        esac
+      done
+      [[ -n "$ws" ]] || usage
+      agent_preflight "$ws" "$fix" "$via"
+      ;;
+    dispatch)
+      local ws="" fix="" via="$PREFLIGHT_VIA" seen_dd=0
+      while [[ $# -gt 0 ]]; do
+        case "$1" in
+          --cwd) ws="${2:?--cwd needs a value}"; shift 2 ;;
+          --fix) fix=--fix; shift ;;
+          --via) via="${2:?--via needs ssh|kit}"; shift 2 ;;
+          --) shift; seen_dd=1; break ;;
+          *) usage ;;
+        esac
+      done
+      [[ "$seen_dd" == 1 && -n "$ws" && $# -gt 0 ]] || usage
+      agent_preflight "$ws" "$fix" "$via"
+      resolve_ids
+      kit_exec agent headless start -c "$COMPUTER_ID" --cwd "$ws" "$@"
+      ;;
+    *) usage ;;
+  esac
+}
+
+cmd_resources() {
+  require_command ssh
+  ssh "$SSH_TARGET" '
+    echo "cpu_threads=$(nproc)"
+    grep -E "MemTotal|MemAvailable" /proc/meminfo
+    df -h / | tail -1
+    df -h /home 2>/dev/null | tail -1
+    uptime
+    echo "free-tier budget: 2 cores / 3 GiB RAM / 20 GiB disk (shared slice)"
+  '
 }
 
 case "${1:-}" in
   permissions)
-    require_command hoody
-    require_command jq
-    case "${2:-}" in
-      check)
-        doc="$(current_doc)"
-        if doc_matches "$doc"; then
-          printf 'hoody-node: permission document matches config/devnodes/hoody (file:%s)\n' \
-            "$(jq -r '.file_version' <<<"$doc")"
-        else
-          printf 'hoody-node: permission document DRIFTED from config/devnodes/hoody\n' >&2
-          exit 1
-        fi
-        ;;
-      apply)
-        require_command mktemp
-        # NOTE: a scoped hdy_ token cannot manage proxy permissions
-        # (INSUFFICIENT_PERMISSIONS by design); auth comes from the
-        # first-party `hoody login` session (~/.hoody). Do not export
-        # HOODY_TOKEN here.
-        : "${HOODY_PROXY_JWT_SECRET:?set HOODY_PROXY_JWT_SECRET or run under infisical run --path /hoody}"
-        doc="$(current_doc)"
-        etag="$(jq -r '.etag' <<<"$doc")"
-        tmp_groups="$(mktemp)"
-        trap 'rm -f "$tmp_groups"' EXIT
-        jq --arg secret "$HOODY_PROXY_JWT_SECRET" \
-          '.["owner-jwt"].secret = $secret' \
-          "$node_dir/groups.json" >"$tmp_groups"
-        hoody computers proxy permissions set \
-          -c "$COMPUTER_ID" --project "$PROJECT_ID" \
-          --if-match "$etag" \
-          --groups "@$tmp_groups" \
-          --permissions "@$node_dir/permissions.json" \
-          --default deny --enable-proxy
-        doc="$(current_doc)"
-        doc_matches "$doc" || {
-          printf 'hoody-node: apply completed but verification failed\n' >&2
-          exit 1
-        }
-        printf 'hoody-node: permission document applied and verified (file:%s)\n' \
-          "$(jq -r '.file_version' <<<"$doc")"
-        ;;
-      *) usage ;;
-    esac
+    shift
+    cmd_permissions "$@"
+    ;;
+  token)
+    shift
+    [[ $# -le 1 ]] || usage
+    cmd_token "${1:-}"
+    ;;
+  exec)
+    shift
+    cmd_exec "$@"
+    ;;
+  agent)
+    shift
+    cmd_agent "$@"
+    ;;
+  resources)
+    cmd_resources
     ;;
   device)
     case "${2:-}" in
       register)
+        [[ $# -eq 3 && -f "$3" ]] || usage
         require_command bun
-        exec bun "$repo_root/script/devices.ts" register "$node_dir/device.json"
+        exec bun "$repo_root/script/devices.ts" register "$3"
         ;;
       *) usage ;;
     esac
