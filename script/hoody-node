@@ -74,6 +74,11 @@ usage: hoody-node <command>
                                   (needed where SSH is unavailable, e.g. WSL)
   agent dispatch --cwd <ws> [--fix] [--via ssh|kit] -- <hoody agent headless args...>
                                   Preflight then `hoody agent headless start`
+  ids                                 Print resolved `PROJECT_ID COMPUTER_ID`
+                                      (from DEVICE_<name> in Infisical
+                                      /devices or the HOODY_NODE_*_ID env
+                                      overrides); used by `agent hoody` to
+                                      bind job commands to the computer
   resources                       Report node CPU/memory/disk vs free-tier
                                   budgets over SSH
   device register <node.json>     Publish a device record to Infisical
@@ -563,6 +568,11 @@ cmd_agent() {
   esac
 }
 
+cmd_ids() {
+  resolve_ids
+  printf '%s %s\n' "$PROJECT_ID" "$COMPUTER_ID"
+}
+
 cmd_resources() {
   require_command ssh
   ssh "$SSH_TARGET" '
@@ -592,6 +602,9 @@ case "${1:-}" in
   agent)
     shift
     cmd_agent "$@"
+    ;;
+  ids)
+    cmd_ids
     ;;
   resources)
     cmd_resources

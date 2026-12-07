@@ -1,3 +1,4 @@
+script/agent.hoody.test.ts
 script/agent.test.ts
 script/claude-settings.test.ts
 script/devices.test.ts
