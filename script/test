@@ -27,15 +27,37 @@ mkdir -p "$(dirname "$overlay")"
 cat > "$overlay" <<'JSON'
 {"hooks": {"UserPromptSubmit": [{"hooks": [
   {"type": "command", "command": "SKILL_GRAPH_BIN='/x/shims/skill-graph' '/x/legacy/skill-graph-recommend-hook' prompt"},
+  {"type": "command", "command": "/x/shims/skill-graph hook claude-code prompt # skill-graph-managed"},
   {"type": "command", "command": "echo keep"}]}]}}
 JSON
-HOME="$clean_home" "$repo_root/script/skill-graph-overlay.sh"
+# The live file carries the current registration; the overlay carries a
+# stale one as well. The step keeps the current one and drops the stale
+# one, and the composed file then matches the live file — so the next
+# run is identical.
+live_settings="$clean_home/.claude/settings.json"
+python3 - "$live_settings" <<'PYINNER'
+import json, sys
+path = sys.argv[1]
+config = json.load(open(path))
+config.setdefault("hooks", {}).setdefault("UserPromptSubmit", []).append(
+    {"hooks": [{"type": "command", "command": "/x/shims/skill-graph hook claude-code prompt # skill-graph-managed"}]}
+)
+json.dump(config, open(path, "w"), indent=2)
+PYINNER
+# The step refreshes the registration with the installed CLI when there
+# is one; the fixture is about the overlay, so the CLI is kept off the
+# PATH here.
+HOME="$clean_home" PATH="/usr/bin:/bin" "$repo_root/script/skill-graph-overlay.sh"
 if grep -q "skill-graph-recommend-hook" "$overlay"; then
   printf 'the overlay still names the legacy skill-graph hook\n' >&2
   exit 1
 fi
 if ! grep -q "echo keep" "$overlay"; then
   printf 'the overlay lost an unrelated hook\n' >&2
+  exit 1
+fi
+if ! grep -q "skill-graph-managed" "$overlay"; then
+  printf 'the overlay lost the current skill-graph registration\n' >&2
   exit 1
 fi
 HOME="$clean_home" "$repo_root/script/link"
