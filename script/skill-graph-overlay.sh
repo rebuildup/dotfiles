@@ -14,10 +14,8 @@
 # The skill-graph CLI owns its own registration: `adapter enable` writes it
 # into the live file and removes what it wrote before. This step refreshes
 # that registration where the CLI is installed, and then makes the
-# overlay's copy equal the live file's — so the composer imports nothing
-# new, the composed file matches the live file, and the next run is
-# identical. A stale overlay entry that the live file does not have goes
-# with it.
+# overlay's copy the live file's — so the composer imports nothing new,
+# the composed file matches the live file, and the next run is identical.
 #
 # It touches only skill-graph entries: every other hook, plugin and
 # setting in the overlay is left alone. It is idempotent.
@@ -61,13 +59,25 @@ with open(overlay_path, encoding="utf-8") as fh:
 with open(live_path, encoding="utf-8") as fh:
     live = json.load(fh)
 
-live_ours = {
-    str(h.get("command", ""))
-    for entries in (live.get("hooks") or {}).values()
-    for group in entries
-    for h in group.get("hooks", [])
-    if isinstance(h, dict) and is_ours(str(h.get("command", "")))
-}
+# The live file's skill-graph groups: the current registration, in the
+# shape the CLI writes it.
+live_groups = {}
+for event, groups in (live.get("hooks") or {}).items():
+    if not isinstance(groups, list):
+        continue
+    picked = []
+    for group in groups:
+        if not isinstance(group, dict):
+            continue
+        hooks = [
+            h
+            for h in group.get("hooks", [])
+            if isinstance(h, dict) and is_ours(str(h.get("command", "")))
+        ]
+        if hooks:
+            picked.append(dict(group, hooks=hooks))
+    if picked:
+        live_groups[event] = picked
 
 hooks = overlay.get("hooks")
 if not isinstance(hooks, dict):
@@ -82,23 +92,20 @@ for event, groups in list(hooks.items()):
         if not isinstance(group, dict) or not isinstance(group.get("hooks"), list):
             kept.append(group)
             continue
-        rest = []
-        for h in group["hooks"]:
-            command = str(h.get("command", "")) if isinstance(h, dict) else ""
-            if is_ours(command):
-                changed = True
-                # Keep it only when the live file carries the same
-                # registration: the stale one is dropped, the current one
-                # is left for the composer to keep.
-                if command in live_ours:
-                    rest.append(h)
-                continue
-            rest.append(h)
-        if not rest:
+        rest = [
+            h
+            for h in group["hooks"]
+            if not (isinstance(h, dict) and is_ours(str(h.get("command", ""))))
+        ]
+        if len(rest) != len(group["hooks"]):
+            changed = True
+            if rest:
+                kept.append(dict(group, hooks=rest))
             continue
-        group = dict(group)
-        group["hooks"] = rest
         kept.append(group)
+    for group in live_groups.get(event, []):
+        kept.append(group)
+        changed = True
     hooks[event] = kept
 
 if not changed:
