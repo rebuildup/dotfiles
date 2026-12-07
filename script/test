@@ -278,11 +278,11 @@ fi
   bun run typecheck
 )
 
-# Bun contract tests — same file list as CI via script/bun-test-files.txt.
+# Bun contract tests — same file list as CI via script/bun-tests.txt.
 bun_test_files=()
 while IFS= read -r f; do
   [[ -n "$f" ]] && bun_test_files+=("$f")
-done < "$repo_root/script/bun-test-files.txt"
+done < "$repo_root/script/bun-tests.txt"
 (
   cd "$repo_root"
   bun test "${bun_test_files[@]}"

@@ -491,7 +491,7 @@ test('service install converges the herdr unit idempotently', () => {
     const cfg = join(s.dir, 'cfg');
     mkdirSync(cfg);
     const unit = '[Unit]\nDescription=test unit\n';
-    writeFileSync(join(cfg, 'hoody-herdr.service'), unit);
+    writeFileSync(join(cfg, 'herdr.service'), unit);
 
     // Drift -> install path writes the checked-in unit and restarts.
     let r = run(['service', 'install'], {HOODY_NODE_DIR: cfg, STUB_UNIT: 'old-unit'}, s.dir);

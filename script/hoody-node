@@ -2,7 +2,7 @@
 # Hoody dev node (dotfiles #303): reproducible proxy lockdown, device
 # registration, kit credential minting, and agent workspace preflight.
 #
-# Desired state lives in config/devnodes/hoody/ (schema/policy only — no
+# Desired state lives in config/hoody/ (schema/policy only — no
 # environment identifiers or secrets). Environment-specific values come from
 # the Infisical device record (DEVICE_<NAME> in /devices) and secrets are
 # injected per process (e.g. `infisical run --path /hoody -- ...`).
@@ -16,7 +16,7 @@
 set -euo pipefail
 
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
-node_dir="${HOODY_NODE_DIR:-$repo_root/config/devnodes/hoody}"
+node_dir="${HOODY_NODE_DIR:-$repo_root/config/hoody}"
 # shellcheck source=config/infisical.sh
 source "$repo_root/config/infisical.sh"
 
@@ -49,7 +49,7 @@ usage() {
 usage: hoody-node <command>
 
   permissions check [--project]   Compare the live proxy permission document
-                                  with config/devnodes/hoody/ (group secrets
+                                  with config/hoody/ (group secrets
                                   compared without disclosure)
   permissions apply [--project]   Converge the live document to the checked-in
                                   state. No API write when already converged;
@@ -80,14 +80,14 @@ usage: hoody-node <command>
                                       overrides); used by `agent hoody` to
                                       bind job commands to the computer
   service install                   Install/verify the checked-in node units
-                                      (config/devnodes/hoody/*.service) over
+                                      (config/hoody/*.service) over
                                       SSH; idempotent — restarts only on
                                       drift, converges enable+active state
   resources                       Report node CPU/memory/disk vs free-tier
                                   budgets over SSH
   device register <node.json>     Publish a device record to Infisical
                                   /devices via script/devices.ts (use
-                                  config/devnodes/hoody/device.example.json
+                                  config/hoody/device.example.json
                                   as the schema; real values stay in
                                   Infisical)
 
@@ -448,7 +448,7 @@ cmd_permissions() {
       printf 'hoody-node: %s permission document converged (file:%s)\n' \
         "$scope" "$(jq -r '.file_version' <<<"$doc")"
     else
-      printf 'hoody-node: %s permission document DRIFTED from config/devnodes/hoody\n' "$scope" >&2
+      printf 'hoody-node: %s permission document DRIFTED from config/hoody\n' "$scope" >&2
       printf '%s' "$doc" | analyze_doc | print_drift >&2
       exit 1
     fi
@@ -577,13 +577,13 @@ cmd_ids() {
   printf '%s %s\n' "$PROJECT_ID" "$COMPUTER_ID"
 }
 
-# Install/verify the checked-in systemd units under config/devnodes/hoody/
+# Install/verify the checked-in systemd units under config/hoody/
 # on the node. Idempotent: the remote unit is compared byte-for-byte and
 # only rewritten on drift; enablement and active state are always
 # converged. The SSH target lands as root on the Hoody gateway node.
 cmd_service_install() {
   require_command ssh
-  local unit="$node_dir/hoody-herdr.service"
+  local unit="$node_dir/herdr.service"
   [[ -f "$unit" ]] || {
     printf 'hoody-node: missing unit definition %s\n' "$unit" >&2
     exit 1
