@@ -133,8 +133,8 @@ resolve_ids() {
 # --- Permission document handling ---
 
 # hoody stderr/stdout on the permissions API can echo secret-bearing
-# payloads. Capture both to 0600 temp files; surface only a sanitized
-# message unless HOODY_NODE_DEBUG=1 is set for local troubleshooting.
+# payloads. Capture both to 0600 temp files; NEVER print them — there is
+# no debug override that would disclose secrets.
 hoody_err_file() {
   local f
   f="$(mktemp "${TMPDIR:-/tmp}/hoody-node.XXXXXX")"
@@ -143,14 +143,8 @@ hoody_err_file() {
 }
 
 hoody_fail() {
-  # $1 = context label, $2 = exit code, $3 = captured stderr file
-  if [[ "${HOODY_NODE_DEBUG:-}" == 1 ]]; then
-    cat "$3" >&2
-    printf 'hoody-node: %s failed (exit %s)\n' "$1" "$2" >&2
-  else
-    printf 'hoody-node: %s failed (exit %s); raw output suppressed (HOODY_NODE_DEBUG=1 to show)\n' \
-      "$1" "$2" >&2
-  fi
+  # $1 = context label, $2 = exit code
+  printf 'hoody-node: %s failed (exit %s); raw output suppressed\n' "$1" "$2" >&2
 }
 
 fetch_doc() {
@@ -165,7 +159,7 @@ fetch_doc() {
     hoody computers proxy permissions get -c "$COMPUTER_ID" -o json 2>"$errf" || rc=$?
   fi
   if [[ "$rc" -ne 0 ]]; then
-    hoody_fail "permissions get ($1)" "$rc" "$errf"
+    hoody_fail "permissions get ($1)" "$rc"
     rm -f "$errf"
     return "$rc"
   fi
@@ -479,7 +473,7 @@ cmd_permissions() {
       --default deny --enable-proxy >"$outf" 2>"$errf" || rc=$?
   fi
   if [[ "$rc" -ne 0 ]]; then
-    hoody_fail "permissions set ($scope)" "$rc" "$errf"
+    hoody_fail "permissions set ($scope)" "$rc"
     rm -f "$outf" "$errf"
     exit "$rc"
   fi

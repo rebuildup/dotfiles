@@ -280,6 +280,23 @@ test('secret-bearing hoody output never reaches script stdout/stderr', () => {
       expect(setFail.stderr).toContain('raw output suppressed');
       expect(setFail.stderr + setFail.stdout).not.toContain('S3NT1NEL');
     } finally { s2.cleanup(); }
+
+    // HOODY_NODE_DEBUG=1 must NOT reopen the raw-output path: captured
+    // stderr stays suppressed on both get and set failures.
+    const dbgGet = run(['permissions', 'check'], {
+      STUB_GET_FAIL: '1', HOODY_NODE_DEBUG: '1',
+    }, s.dir);
+    expect(dbgGet.status).not.toBe(0);
+    expect(dbgGet.stderr + dbgGet.stdout).not.toContain('S3NT1NEL');
+    const s3 = setup(driftedDoc, liveDoc());
+    try {
+      const dbgSet = run(['permissions', 'apply'], {
+        STUB_SET_STDOUT_LEAK: '1', STUB_SET_STDERR_LEAK: '1', SET_EXIT: '1',
+        HOODY_NODE_DEBUG: '1',
+      }, s3.dir);
+      expect(dbgSet.status).not.toBe(0);
+      expect(dbgSet.stderr + dbgSet.stdout).not.toContain('S3NT1NEL');
+    } finally { s3.cleanup(); }
   } finally { s.cleanup(); }
 });
 
