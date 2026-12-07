@@ -77,7 +77,11 @@ for event, groups in (live.get("hooks") or {}).items():
         if hooks:
             picked.append(dict(group, hooks=hooks))
     if picked:
-        live_groups[event] = picked
+        # ONE registration per event: the CLI writes its own last, and a
+        # registration left over from an older release is the earlier one.
+        last = picked[-1]
+        last["hooks"] = last["hooks"][-1:]
+        live_groups[event] = [last]
 
 hooks = overlay.get("hooks")
 if not isinstance(hooks, dict):
