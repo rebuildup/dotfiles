@@ -707,6 +707,11 @@ export function check(env: NodeJS.ProcessEnv = process.env): number {
   const manifestPath = join(configDir, MANIFEST_FILE);
   const state = readAdoptionState(configDir);
 
+  if (env.GUARD_SYNC_UNMANAGED === "1") {
+    console.log("skip    guard rules check: GUARD_SYNC_UNMANAGED=1 (unmanaged environment)");
+    return 0;
+  }
+
   if (!existsSync(configPath) && !existsSync(manifestPath)) {
     if (!guardOnPath(env)) {
       console.log("skip    guard rules check: guard not adopted and binary not on PATH");
