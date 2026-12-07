@@ -39,23 +39,33 @@ const HOODY_NODE = process.env["AGENT_HOODY_NODE"] ??
   join(dotfilesRepoRoot(), "script", "hoody-node");
 const AGENT_TS = join(dotfilesRepoRoot(), "script", "agent.ts");
 const JOB_ID = /^[A-Za-z0-9][A-Za-z0-9-]{7,127}$/;
+// Free tier is a fixed constraint: every dispatch pins this spec and any
+// competing model/workflow/billing selection is refused before launch.
+const FREE_MODEL = "hoody-ai/hoody-free";
+// `hoody agent jobs get` top-level `status` values that may still be
+// canceled. Terminal, unknown, or unparseable states are refused so
+// `jobs delete` can never drop a finished record.
+const ACTIVE_JOB_STATES = new Set(["pending", "queued", "running"]);
 
-// Passthrough args that would rebind the dispatch target or break the
-// job-id JSON contract. hoody-node rejects the target-rebind set itself;
-// --stream/--until-done are rejected here because they change the output
-// contract this module parses.
+// Passthrough args that would rebind the dispatch target, switch the
+// model/billing path, or break the job-id JSON contract. hoody-node
+// rejects the target-rebind set itself; --stream/--until-done are
+// rejected here because they change the output contract this module
+// parses.
 const REBIND_PASSTHROUGH = new Set([
   "--cwd", "--config-dir", "--tool-computer", "--computer", "--stream",
   "--until-done", "-o", "--output", "--format",
+  "--model", "--workflow", "--inputs", "--agent-realm",
 ]);
 
 interface HoodyJobRecord {
-  version: 1;
+  version: 2;
   host: "hoody";
   jobId: string;
   cwd: string;
   via: "ssh" | "kit";
-  model: string | null;
+  model: string;
+  computerId: string;
   createdAt: string;
 }
 
@@ -225,7 +235,10 @@ function extractJobId(stdout: string): string {
   );
 }
 
+let cachedComputerId: string | null = null;
+
 function computerId(): string {
+  if (cachedComputerId) return cachedComputerId;
   const out = runHoodyNode(["ids"]);
   if (out.code !== 0) {
     throw new AgentError(
@@ -237,7 +250,36 @@ function computerId(): string {
   if (parts.length !== 2 || !parts[1]) {
     throw new AgentError(`unexpected hoody-node ids output: ${out.stdout.trim()}`, EXIT_RUNTIME);
   }
-  return parts[1];
+  cachedComputerId = parts[1];
+  return cachedComputerId;
+}
+
+/**
+ * Load the local record AND prove it still belongs to the computer the
+ * DEVICE_HOODY registry currently resolves to. Records written before
+ * computer binding (or after a registry change) are refused rather than
+ * silently operating a job on a different computer.
+ */
+function boundRecord(jobId: string): HoodyJobRecord {
+  const record = loadRecord(jobId);
+  if (typeof record.computerId !== "string" || record.computerId === "") {
+    throw new AgentError(
+      `hoody job '${jobId}' has no computer binding (pre-#320 record); ` +
+        `refusing to guess the target — re-dispatch, or use ` +
+        `\`hoody agent jobs … --id ${jobId} -c <computer-id>\` directly`,
+      EXIT_USAGE,
+    );
+  }
+  const current = computerId();
+  if (current !== record.computerId) {
+    throw new AgentError(
+      `hoody job '${jobId}' was dispatched to computer ${record.computerId} ` +
+        `but the device registry now resolves to ${current}; refusing ` +
+        `to operate a job on a different computer`,
+      EXIT_USAGE,
+    );
+  }
+  return record;
 }
 
 function jobsCommand(sub: string, jobId: string): { code: number; stdout: string; stderr: string } {
@@ -256,10 +298,8 @@ function cmdDispatch(args: string[]): number {
   let cwd: string | null = null;
   let fix = false;
   let via = "ssh";
-  let model: string | null = null;
   let timeoutMs: string | null = null;
   let prompt: string | null = null;
-  let workflow: string | null = null;
   const passthrough: string[] = [];
 
   for (let i = 0; i < args.length; i++) {
@@ -277,18 +317,19 @@ function cmdDispatch(args: string[]): number {
       if (via !== "ssh" && via !== "kit") {
         throw new AgentError(`--via must be 'ssh' or 'kit', got '${via}'`, EXIT_USAGE);
       }
-    } else if (t === "--model") model = take();
-    else if (t === "--timeout-ms") timeoutMs = take();
+    } else if (t === "--timeout-ms") timeoutMs = take();
     else if (t === "--prompt") prompt = take();
-    else if (t === "--workflow") workflow = take();
-    else throw new AgentError(`unexpected argument '${t}' for hoody dispatch`, EXIT_USAGE);
+    else if (t === "--model" || t === "--workflow" || t.startsWith("--model=") || t.startsWith("--workflow=")) {
+      throw new AgentError(
+        `${t.split("=", 1)[0]} is refused: agent hoody is pinned to the free model ` +
+          `(${FREE_MODEL}); paid models and workflows are not selectable here`,
+        EXIT_USAGE,
+      );
+    } else throw new AgentError(`unexpected argument '${t}' for hoody dispatch`, EXIT_USAGE);
   }
   if (!cwd) throw new AgentError("hoody dispatch requires --cwd <workspace>", EXIT_USAGE);
-  if (!prompt && !workflow) {
-    throw new AgentError("hoody dispatch requires --prompt <text> or --workflow <name>", EXIT_USAGE);
-  }
-  if (prompt && workflow) {
-    throw new AgentError("hoody dispatch accepts --prompt or --workflow, not both", EXIT_USAGE);
+  if (!prompt) {
+    throw new AgentError("hoody dispatch requires --prompt <text>", EXIT_USAGE);
   }
 
   for (const t of passthrough) {
@@ -298,19 +339,20 @@ function cmdDispatch(args: string[]): number {
       flag.startsWith("-c")
     ) {
       throw new AgentError(
-        `passthrough arg '${t}' would rebind the dispatch target or output contract`,
+        `passthrough arg '${t}' would rebind the dispatch target, model, ` +
+          `or output contract`,
         EXIT_USAGE,
       );
     }
   }
 
-  const headless: string[] = [];
-  if (prompt) headless.push("--prompt", prompt);
-  if (workflow) headless.push("--workflow", workflow);
-  if (model) headless.push("--model", model);
+  const headless: string[] = ["--prompt", prompt, "--model", FREE_MODEL];
   if (timeoutMs) headless.push("--timeout-ms", timeoutMs);
   headless.push("-o", "json", ...passthrough);
 
+  // Resolve the bound computer before launch so a registry failure never
+  // leaves an unrecorded job behind.
+  const cid = computerId();
   const nodeArgs = [
     "agent", "dispatch",
     "--cwd", cwd,
@@ -325,12 +367,13 @@ function cmdDispatch(args: string[]): number {
   }
   const jobId = extractJobId(out.stdout);
   saveRecord({
-    version: 1,
+    version: 2,
     host: "hoody",
     jobId,
     cwd,
     via: via as "ssh" | "kit",
-    model,
+    model: FREE_MODEL,
+    computerId: cid,
     createdAt: new Date().toISOString(),
   });
   process.stdout.write(out.stdout);
@@ -340,25 +383,40 @@ function cmdDispatch(args: string[]): number {
 }
 
 function cmdJobOp(op: "status" | "result" | "cancel", jobId: string): number {
-  loadRecord(jobId); // fail closed on unknown/corrupt ids before any remote call
+  boundRecord(jobId); // fail closed on unknown/corrupt/rebound ids
   if (op === "cancel") {
-    // Cancel is only meaningful while the job can still be stopped; the
-    // hoody CLI would otherwise delete a finished record.
+    // Cancel is only meaningful while the job can still be stopped, and
+    // only for states the jobs API explicitly reports as active.
+    // `jobs delete` also deletes finished records, so unknown,
+    // unparseable, or terminal states are refused rather than guessed.
     const st = jobsCommand("get", jobId);
     if (st.code !== 0) {
       process.stderr.write(st.stderr || st.stdout);
       return st.code;
     }
-    let terminal = false;
+    let status: string | null = null;
     try {
       const parsed: unknown = JSON.parse(st.stdout.trim());
-      const text = JSON.stringify(parsed).toLowerCase();
-      terminal = /"(status|outcome|state)"\s*:\s*"(completed|complete|succeeded|failed|failure|cancelled|canceled|error)"/.test(text);
+      if (typeof parsed === "object" && parsed !== null) {
+        const s = (parsed as Record<string, unknown>)["status"];
+        if (typeof s === "string") status = s;
+      }
     } catch {
-      terminal = false;
+      status = null;
     }
-    if (terminal) {
-      console.error(`${PROGRAM} hoody: job ${jobId} is already finished; nothing to cancel`);
+    if (status === null) {
+      console.error(
+        `${PROGRAM} hoody: cannot determine job ${jobId} state; ` +
+          `refusing to cancel (fail closed)`,
+      );
+      return EXIT_RUNTIME;
+    }
+    if (!ACTIVE_JOB_STATES.has(status)) {
+      console.error(
+        `${PROGRAM} hoody: job ${jobId} status is '${status}' — not ` +
+          `cancellable (only ${[...ACTIVE_JOB_STATES].join("/")} are); ` +
+          `finished records are managed via the hoody CLI, not cancel`,
+      );
       return EXIT_USAGE;
     }
   }
@@ -380,6 +438,51 @@ function cmdList(): number {
     console.log(`${r.jobId}  ${r.createdAt}  cwd=${r.cwd}  via=${r.via}${r.model ? `  model=${r.model}` : ""}`);
   }
   return 0;
+}
+
+/**
+ * `check` on a fresh shell has no HOODY_PROXY_JWT_SECRET yet. Try the
+ * same `infisical run --path /hoody` self-wrap as the other commands so
+ * a valid session reports `ready` without manual secret injection. When
+ * the wrap cannot produce agent output (no infisical session, missing
+ * path), return null and let the unwrapped classifier report why.
+ */
+function tryWrappedCheck(args: string[]): number | null {
+  if (
+    process.env["HOODY_PROXY_JWT_SECRET"] ||
+    process.env["HOODY_NODE_DEVICE_JSON"] ||
+    process.env["AGENT_HOODY_NO_WRAP"] === "1"
+  ) return null;
+  const infisical = which("infisical");
+  if (!infisical) return null;
+  let meta: { api: string; project: string; env: string };
+  try {
+    meta = infisicalMeta();
+  } catch {
+    return null;
+  }
+  const child = spawnSync(
+    infisical,
+    [
+      "run",
+      `--domain=${meta.api}`, `--projectId=${meta.project}`, `--env=${meta.env}`,
+      "--path=/hoody", "--silent", "--",
+      process.execPath, AGENT_TS, "hoody", "check", ...args,
+    ],
+    { encoding: "utf8", timeout: 300_000 },
+  );
+  if (child.error) return null;
+  const out = child.stdout ?? "";
+  // infisical run failing before exec (expired session etc.) leaves no
+  // agent JSON — surface its stderr and fall back to the classifier.
+  if (!/"state"\s*:/.test(out)) {
+    if (child.stderr) process.stderr.write(child.stderr);
+    return null;
+  }
+  process.stdout.write(out);
+  if (!out.endsWith("\n")) process.stdout.write("\n");
+  if (child.stderr) process.stderr.write(child.stderr);
+  return child.status ?? 1;
 }
 
 function cmdCheck(json: boolean): number {
@@ -419,20 +522,27 @@ function cmdCheck(json: boolean): number {
 }
 
 const USAGE = `usage: agent hoody <command>
-  dispatch --cwd <ws> [--fix] [--via ssh|kit] [--model <id>]
-          [--timeout-ms <ms>] (--prompt <text>|--workflow <name>)
-          [-- <extra hoody agent headless start args>]
-  status|result <job-id>     poll status / fetch result (local record required)
-  cancel <job-id>            cancel a pending/running job (finished jobs refused)
-  list                       show recorded hoody jobs
-  check [--json]             probe host state: ready|not-installed|
-                             unauthenticated|unreachable|quota|error
+  dispatch --cwd <ws> [--fix] [--via ssh|kit] [--timeout-ms <ms>]
+          --prompt <text> [-- <extra hoody agent headless start args>]
+          start a Hoody dev-node headless job pinned to the free model
+          (${FREE_MODEL}); --model/--workflow/paid selection is refused.
+          Secrets self-wrap via 'infisical run --path /hoody'.
+          '--via kit' is required where SSH to the node is unavailable.
+  status|result <job-id>     poll status / fetch result; the local record
+          must exist AND still match the computer DEVICE_HOODY resolves to
+  cancel <job-id>            cancel only while job status is
+          pending|queued|running; finished/unknown states are refused
+          (jobs delete would otherwise drop finished records)
+  list                       show recorded hoody jobs — records are local
+          to this device; on the node itself select jobs via
+          'hoody agent jobs get|delete|result get --id <id> -c <computer>'
+  check [--json]             probe host state (self-wraps secrets when a
+          session exists): ready|not-installed|unauthenticated|
+          unreachable|quota|error
 
 Hoody headless jobs are server-owned by the Hoody computer and run on the
 free model; interactive work belongs to Herdr (herdr --machine <hoody>),
-not this command. Secrets are injected via 'infisical run --path /hoody'
-automatically when HOODY_PROXY_JWT_SECRET is not already in the environment.
-'--via kit' is required where SSH to the node is unavailable (e.g. WSL).`;
+not this command.`;
 
 export async function cmdHoody(args: string[]): Promise<number> {
   const [sub, ...rest] = args;
@@ -444,9 +554,21 @@ export async function cmdHoody(args: string[]): Promise<number> {
   if (!KNOWN.includes(sub)) {
     throw new AgentError(`unknown hoody command '${sub}';\n${USAGE}`, EXIT_USAGE);
   }
-  // `check` diagnoses missing secrets itself instead of wrapping.
-  const needsSecrets = !["list", "check"].includes(sub);
-  if (needsSecrets) ensureSecretEnv(args);
+  if (sub === "check") {
+    let json = false;
+    for (const t of rest) {
+      if (t === "--json") json = true;
+      else throw new AgentError(`unexpected argument '${t}' for hoody check`, EXIT_USAGE);
+    }
+    // Self-wrap like the other commands so a fresh shell with a valid
+    // Infisical session reports `ready`; fall back to the classifier
+    // (which reports the auth/transport state) when the wrap can't run.
+    const wrapped = tryWrappedCheck(rest);
+    if (wrapped !== null) return wrapped;
+    return cmdCheck(json);
+  }
+  // `list` is local-record only; everything else needs kit credentials.
+  if (sub !== "list") ensureSecretEnv(args);
   switch (sub) {
     case "dispatch": return cmdDispatch(rest);
     case "status":
@@ -460,14 +582,6 @@ export async function cmdHoody(args: string[]): Promise<number> {
     case "list":
       if (rest.length) throw new AgentError("agent hoody list takes no arguments", EXIT_USAGE);
       return cmdList();
-    case "check": {
-      let json = false;
-      for (const t of rest) {
-        if (t === "--json") json = true;
-        else throw new AgentError(`unexpected argument '${t}' for hoody check`, EXIT_USAGE);
-      }
-      return cmdCheck(json);
-    }
     default:
       throw new AgentError(`unknown hoody command '${sub}';\n${USAGE}`, EXIT_USAGE);
   }

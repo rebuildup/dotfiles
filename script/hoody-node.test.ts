@@ -80,6 +80,22 @@ exit 0
 `);
   writeFileSync(join(bin, 'ssh'), `#!/usr/bin/env bash
 echo "ssh $*" >> "$STUB_DIR/argv.log"
+if [[ "$*" == *"cat /etc/systemd/system/hoody-herdr.service 2>/dev/null"* ]]; then
+  printf '%s' "\${STUB_UNIT:-}"
+  exit 0
+fi
+if [[ "$*" == *"cat > /etc/systemd/system/hoody-herdr.service.new"* ]]; then
+  cat > "$STUB_DIR/installed-unit"
+  exit 0
+fi
+if [[ "$*" == *"is-enabled"* && "$*" == *"is-active"* ]]; then
+  printf '%s\n%s\n' "\${STUB_ENABLED:-enabled}" "\${STUB_ACTIVE:-active}"
+  exit 0
+fi
+if [[ "$*" == *is-active* ]]; then
+  echo "\${STUB_ACTIVE:-active}"
+  exit 0
+fi
 if [[ "$*" == *realpath* ]]; then
   if [[ -n "\${SSH_RWS:-}" ]]; then
     printf '%s\n%s\n' "$SSH_RWS" "\${SSH_RROOT:-/home/user}"
@@ -466,5 +482,42 @@ test('device secret name maps hyphens to underscores like devices.ts', () => {
     const argv = readFileSync(join(s.dir, 'argv.log'), 'utf8');
     expect(argv).toContain('DEVICE_HOODY_BACKUP');
     expect(argv).toContain('terminal commands run');
+  } finally { s.cleanup(); }
+});
+
+test('service install converges the herdr unit idempotently', () => {
+  const s = setup(liveDoc());
+  try {
+    const cfg = join(s.dir, 'cfg');
+    mkdirSync(cfg);
+    const unit = '[Unit]\nDescription=test unit\n';
+    writeFileSync(join(cfg, 'hoody-herdr.service'), unit);
+
+    // Drift -> install path writes the checked-in unit and restarts.
+    let r = run(['service', 'install'], {HOODY_NODE_DIR: cfg, STUB_UNIT: 'old-unit'}, s.dir);
+    expect(r.status).toBe(0);
+    expect(r.stdout).toContain('installed');
+    expect(readFileSync(join(s.dir, 'installed-unit'), 'utf8')).toBe(unit);
+    let argv = readFileSync(join(s.dir, 'argv.log'), 'utf8');
+    expect(argv).toContain('daemon-reload');
+    expect(argv).toContain('restart hoody-herdr.service');
+
+    // Converged -> unchanged, no rewrite, no restart.
+    writeFileSync(join(s.dir, 'argv.log'), '');
+    r = run(['service', 'install'], {HOODY_NODE_DIR: cfg, STUB_UNIT: unit}, s.dir);
+    expect(r.status).toBe(0);
+    expect(r.stdout).toContain('unchanged');
+    argv = readFileSync(join(s.dir, 'argv.log'), 'utf8');
+    expect(argv).not.toContain('cat >');
+    expect(argv).not.toContain('restart');
+
+    // Inactive but converged -> started without rewriting the unit.
+    writeFileSync(join(s.dir, 'argv.log'), '');
+    r = run(['service', 'install'], {HOODY_NODE_DIR: cfg, STUB_UNIT: unit, STUB_ACTIVE: 'inactive'}, s.dir);
+    expect(r.status).toBe(0);
+    expect(r.stdout).toContain('started');
+    argv = readFileSync(join(s.dir, 'argv.log'), 'utf8');
+    expect(argv).not.toContain('cat >');
+    expect(argv).toContain('start hoody-herdr.service');
   } finally { s.cleanup(); }
 });

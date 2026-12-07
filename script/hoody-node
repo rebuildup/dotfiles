@@ -79,6 +79,10 @@ usage: hoody-node <command>
                                       /devices or the HOODY_NODE_*_ID env
                                       overrides); used by `agent hoody` to
                                       bind job commands to the computer
+  service install                   Install/verify the checked-in node units
+                                      (config/devnodes/hoody/*.service) over
+                                      SSH; idempotent — restarts only on
+                                      drift, converges enable+active state
   resources                       Report node CPU/memory/disk vs free-tier
                                   budgets over SSH
   device register <node.json>     Publish a device record to Infisical
@@ -573,6 +577,34 @@ cmd_ids() {
   printf '%s %s\n' "$PROJECT_ID" "$COMPUTER_ID"
 }
 
+# Install/verify the checked-in systemd units under config/devnodes/hoody/
+# on the node. Idempotent: the remote unit is compared byte-for-byte and
+# only rewritten on drift; enablement and active state are always
+# converged. The SSH target lands as root on the Hoody gateway node.
+cmd_service_install() {
+  require_command ssh
+  local unit="$node_dir/hoody-herdr.service"
+  [[ -f "$unit" ]] || {
+    printf 'hoody-node: missing unit definition %s\n' "$unit" >&2
+    exit 1
+  }
+  local remote
+  remote="$(ssh "$SSH_TARGET" 'cat /etc/systemd/system/hoody-herdr.service 2>/dev/null' || true)"
+  if [[ "$remote" == "$(cat "$unit")" ]]; then
+    printf 'hoody-node: hoody-herdr.service unchanged\n'
+  else
+    ssh "$SSH_TARGET" 'cat > /etc/systemd/system/hoody-herdr.service.new && mv /etc/systemd/system/hoody-herdr.service.new /etc/systemd/system/hoody-herdr.service && systemctl daemon-reload && systemctl enable hoody-herdr.service && systemctl restart hoody-herdr.service' < "$unit"
+    printf 'hoody-node: hoody-herdr.service installed\n'
+  fi
+  # Converge enablement and running state; a healthy unit is not restarted.
+  ssh "$SSH_TARGET" 'systemctl enable hoody-herdr.service'
+  if [[ "$(ssh "$SSH_TARGET" 'systemctl is-active hoody-herdr.service 2>/dev/null || true')" != "active" ]]; then
+    ssh "$SSH_TARGET" 'systemctl start hoody-herdr.service'
+    printf 'hoody-node: hoody-herdr.service was not active; started\n'
+  fi
+  ssh "$SSH_TARGET" 'systemctl is-enabled hoody-herdr.service; systemctl is-active hoody-herdr.service'
+}
+
 cmd_resources() {
   require_command ssh
   ssh "$SSH_TARGET" '
@@ -605,6 +637,13 @@ case "${1:-}" in
     ;;
   ids)
     cmd_ids
+    ;;
+  service)
+    shift
+    case "${1:-}" in
+      install) [[ $# -eq 1 ]] || usage; cmd_service_install ;;
+      *) usage ;;
+    esac
     ;;
   resources)
     cmd_resources
