@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -38,35 +38,35 @@ function fixture(
 
 /** A stand-in for the CLI: it reports the status of each runtime and
  * records whether it was asked to enable one. */
-function fakeCli(dir: string, status: string, enableFails = false): { path: string; log: string } {
+function fakeCli(
+  dir: string,
+  status: string,
+  enableFails = false,
+): { path: string; log: string; status: string; runtime: string; enableFails: boolean } {
   const path = join(dir, "skill-graph");
   const log = join(dir, "calls.log");
-  writeFileSync(
-    path,
-    `#!/usr/bin/env bash
-set -euo pipefail
-if [ "\${1:-}" = "adapter" ] && [ "\${2:-}" = "status" ]; then
-  printf '%s\\n' '${status}'
-  exit 0
-fi
-if [ "\${1:-}" = "adapter" ] && [ "\${2:-}" = "enable" ]; then
-  printf 'enable %s\\n' "\${3:-}" >> "${log}"
-  ${enableFails ? 'echo "adapter enable failed" >&2; exit 1' : 'exit 0'}
-fi
-exit 0
-`,
-    { mode: 0o755 },
-  );
+  copyFileSync(join(REPO, "script", "fixtures", "fake-skill-graph.sh"), path);
   chmodSync(path, 0o755);
-  return { path, log };
+  return { path, log, status, runtime: status.split(" ")[0], enableFails };
 }
 
-async function run(f: ReturnType<typeof fixture>, cli?: string) {
+async function run(
+  f: ReturnType<typeof fixture>,
+  cli?: { path: string; log: string; status: string; runtime: string; enableFails: boolean },
+) {
   const env = {
     ...process.env,
     HOME: f.home,
     XDG_CONFIG_HOME: join(f.home, ".config"),
     PATH: cli ? `${f.bin}:/usr/bin:/bin` : "/usr/bin:/bin",
+    ...(cli
+      ? {
+          SG_FAKE_STATUS: cli.status,
+          SG_FAKE_RUNTIME: cli.runtime,
+          SG_FAKE_LOG: cli.log,
+          ...(cli.enableFails ? { SG_FAKE_FAIL: "1" } : {}),
+        }
+      : {}),
   };
   const proc = Bun.spawn(["bash", SCRIPT], { env, stdout: "pipe", stderr: "pipe" });
   return await proc.exited;
@@ -96,7 +96,7 @@ describe("skill-graph-overlay", () => {
       },
     );
     const cli = fakeCli(f.bin, "claude-code (--user): enabled — 2 entries in /x/settings.json");
-    expect(await run(f, cli.path)).toBe(0);
+    expect(await run(f, cli)).toBe(0);
     const overlay = JSON.parse(readFileSync(f.overlay, "utf8"));
     const commands = hooks(overlay);
     expect(commands).not.toContain(LEGACY);
@@ -114,7 +114,7 @@ describe("skill-graph-overlay", () => {
     // The CLI reports the route as disabled with none of our entries:
     // a plugin-only machine. Nothing may be enabled.
     const cli = fakeCli(f.bin, "claude-code (--user): disabled — 0 entries in /x/settings.json");
-    expect(await run(f, cli.path)).toBe(0);
+    expect(await run(f, cli)).toBe(0);
     // The CLI was never asked to enable anything.
     expect(existsSync(cli.log)).toBe(false);
     // And the overlay gains no registration of its own.
@@ -128,8 +128,25 @@ describe("skill-graph-overlay", () => {
       { hooks: { UserPromptSubmit: [{ hooks: [{ type: "command", command: CURRENT }] }] } },
     );
     const cli = fakeCli(f.bin, "claude-code (--user): enabled — 1 entry in /x/settings.json");
-    expect(await run(f, cli.path)).toBe(0);
+    expect(await run(f, cli)).toBe(0);
     expect(readFileSync(cli.log, "utf8")).toContain("enable claude-code");
+  });
+
+  test("an explicit binary override is not replaced by the managed refresh", async () => {
+    // A registration that names its own binary is the machine's own
+    // choice — a candidate it is trialling — and the managed refresh
+    // must not replace it.
+    const override =
+      "SKILL_GRAPH_BIN='/state/candidate/skill-graph' '/state/candidate/skill-graph' hook claude-code prompt # skill-graph-managed";
+    const f = fixture(
+      { hooks: { UserPromptSubmit: [{ hooks: [{ type: "command", command: override }] }] } },
+      { hooks: { UserPromptSubmit: [{ hooks: [{ type: "command", command: override }] }] } },
+    );
+    const cli = fakeCli(f.bin, "claude-code (--user): enabled — 1 entry in /x/settings.json");
+    expect(await run(f, cli)).toBe(0);
+    expect(existsSync(cli.log)).toBe(false);
+    const overlay = JSON.parse(readFileSync(f.overlay, "utf8"));
+    expect(hooks(overlay)).toContain(override);
   });
 
   test("a failed refresh is reported, not papered over", async () => {
@@ -138,7 +155,7 @@ describe("skill-graph-overlay", () => {
       { hooks: { UserPromptSubmit: [{ hooks: [{ type: "command", command: CURRENT }] }] } },
     );
     const cli = fakeCli(f.bin, "claude-code (--user): enabled — 1 entry in /x/settings.json", true);
-    expect(await run(f, cli.path)).not.toBe(0);
+    expect(await run(f, cli)).not.toBe(0);
   });
 
   test("without the CLI the registration is left alone and the step says so", async () => {

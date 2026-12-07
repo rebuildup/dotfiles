@@ -48,7 +48,35 @@ def is_ours(command: str) -> bool:
     return False
 
 
-def refresh(binary: str) -> list[str]:
+def has_explicit_override(config) -> set[str]:
+    """The runtimes whose registration names its own binary.
+
+    A registration that carries a SKILL_GRAPH_BIN override is an
+    explicit choice — the candidate a machine is trialling, say — and the
+    managed refresh must not replace it behind the owner's back."""
+    out = set()
+    for groups in (config.get("hooks") or {}).values():
+        if not isinstance(groups, list):
+            continue
+        for group in groups:
+            if not isinstance(group, dict):
+                continue
+            for hook in group.get("hooks", []):
+                if not isinstance(hook, dict):
+                    continue
+                command = str(hook.get("command", ""))
+                if "SKILL_GRAPH_BIN=" not in command:
+                    continue
+                # The command names its runtime: "<bin> hook <runtime> <mode>".
+                words = command.split()
+                if "hook" in words:
+                    index = words.index("hook")
+                    if index + 1 < len(words):
+                        out.add(words[index + 1])
+    return out
+
+
+def refresh(binary: str, live_config) -> list[str]:
     """Refresh the registration of the runtimes this machine opted in.
 
     The status counts the CLI's OWN entries: a route with none of them is
@@ -56,6 +84,7 @@ def refresh(binary: str) -> list[str]:
     route whose binary is missing are all left alone — a second
     integration is never created. A refresh that fails is an error."""
     refreshed = []
+    overridden = has_explicit_override(live_config)
     for runtime in RUNTIMES:
         probe = subprocess.run(
             [binary, "adapter", "status", runtime, "--user"],
@@ -66,6 +95,10 @@ def refresh(binary: str) -> list[str]:
             # No config file, or an unexpected shape: nothing to do.
             continue
         state, count = match.group(1), int(match.group(2))
+        if runtime in overridden:
+            # An explicit override is the machine's own choice; the
+            # managed refresh does not replace it.
+            continue
         if state != "enabled" or count < 1:
             # Not enabled, broken, or carrying none of our entries: this
             # machine has not opted in for this runtime.
@@ -92,7 +125,9 @@ if not binary:
     # call it success — so the step says what it did and stops.
     print("no skill-graph CLI found: the adapter registration was left alone")
     sys.exit(0)
-refreshed = refresh(binary)
+with open(live_path, encoding="utf-8") as fh:
+    live_config = json.load(fh)
+refreshed = refresh(binary, live_config)
 
 if not os.path.exists(overlay_path) or not os.path.exists(live_path):
     # Nothing to reconcile: the composer will import the live file's
