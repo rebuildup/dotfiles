@@ -51,8 +51,8 @@ preflight_managed_target_migration() {
 }
 
 preflight_git_migrations() {
-  local managed_gitconfig="$repo_root/home/.gitconfig"
-  local managed_ignore="$repo_root/home/.config/git/ignore"
+  local managed_gitconfig="$repo_root/home/git/gitconfig"
+  local managed_ignore="$repo_root/home/git/ignore"
 
   preflight_managed_target_migration "$managed_gitconfig" "$HOME/.gitconfig"
   preflight_managed_target_migration "$managed_ignore" "$HOME/.config/git/ignore"
@@ -107,7 +107,7 @@ migrate_unmanaged_gitconfig() {
 
 migrate_unmanaged_gitignore() {
   local target="$HOME/.config/git/ignore"
-  local managed="$repo_root/home/.config/git/ignore"
+  local managed="$repo_root/home/git/ignore"
   local local_ignore="$HOME/.config/git/ignore.local"
   local backup
   local temp
@@ -148,7 +148,7 @@ migrate_unmanaged_gitignore() {
 }
 
 refresh_local_gitignore_override() {
-  local managed="$repo_root/home/.config/git/ignore"
+  local managed="$repo_root/home/git/ignore"
   local local_ignore="$HOME/.config/git/ignore.local"
   local configured_excludes
   local temp
@@ -234,8 +234,8 @@ migrate_unmanaged_gitconfig
 migrate_unmanaged_gitignore
 refresh_local_gitignore_override
 
-managed_name="$(git config --file "$repo_root/home/.gitconfig" --get user.name 2>/dev/null || true)"
-managed_email="$(git config --file "$repo_root/home/.gitconfig" --get user.email 2>/dev/null || true)"
+managed_name="$(git config --file "$repo_root/home/git/gitconfig" --get user.name 2>/dev/null || true)"
+managed_email="$(git config --file "$repo_root/home/git/gitconfig" --get user.email 2>/dev/null || true)"
 
 if [[ -n "$managed_name" || -n "$managed_email" ]]; then
   printf 'migrating Git identity out of managed ~/.gitconfig into %s\n' "$local_git_config"
@@ -247,8 +247,8 @@ if [[ -n "$managed_name" || -n "$managed_email" ]]; then
     git config --file "$local_git_config" user.email "$managed_email"
   fi
 
-  git config --file "$repo_root/home/.gitconfig" --unset-all user.name 2>/dev/null || true
-  git config --file "$repo_root/home/.gitconfig" --unset-all user.email 2>/dev/null || true
+  git config --file "$repo_root/home/git/gitconfig" --unset-all user.name 2>/dev/null || true
+  git config --file "$repo_root/home/git/gitconfig" --unset-all user.email 2>/dev/null || true
   printf 'warning managed Git config changed while removing local identity; review git diff before committing\n' >&2
 fi
 

@@ -24,8 +24,9 @@ import type { Harness, Provider } from "./config.ts";
 import type { Plan } from "./plan.ts";
 
 
-const OMP_DESTRUCTIVE_GUARD = "omp-destructive-guard.ts";
-const OMP_WORKER_OVERLAY = "omp-worker-overlay.yml";
+const OMP_PAYLOAD_DIR = "omp";
+const OMP_DESTRUCTIVE_GUARD = "destructive-guard.ts";
+const OMP_WORKER_OVERLAY = "worker-overlay.yml";
 const OMP_WORKER_TOOLS = "read,bash,edit,write";
 
 // ---------------------------------------------------------------------------
@@ -225,9 +226,9 @@ function ompDestructiveGuardPath(remoteHome?: string): string {
     // Remote worker: the path must exist on the REMOTE host's dotfiles
     // checkout (~/.dotfiles convention); existence is preflighted by the
     // dispatcher, argv elements are exec'd without shell expansion.
-    return join(remoteHome, ".dotfiles", "script", OMP_DESTRUCTIVE_GUARD);
+    return join(remoteHome, ".dotfiles", "script", OMP_PAYLOAD_DIR, OMP_DESTRUCTIVE_GUARD);
   }
-  const candidate = join(import.meta.dir, "..", OMP_DESTRUCTIVE_GUARD);
+  const candidate = join(import.meta.dir, "..", OMP_PAYLOAD_DIR, OMP_DESTRUCTIVE_GUARD);
   try {
     return realpathSync(candidate);
   } catch {
@@ -247,9 +248,9 @@ function ompDestructiveGuardPath(remoteHome?: string): string {
  * with MCP servers mounted. */
 function ompWorkerOverlayPath(remoteHome?: string): string {
   if (remoteHome !== undefined) {
-    return join(remoteHome, ".dotfiles", "script", OMP_WORKER_OVERLAY);
+    return join(remoteHome, ".dotfiles", "script", OMP_PAYLOAD_DIR, OMP_WORKER_OVERLAY);
   }
-  const candidate = join(import.meta.dir, "..", OMP_WORKER_OVERLAY);
+  const candidate = join(import.meta.dir, "..", OMP_PAYLOAD_DIR, OMP_WORKER_OVERLAY);
   try {
     return realpathSync(candidate);
   } catch {
@@ -290,7 +291,7 @@ function insideHerdr(): boolean {
   );
 }
 
-const OMP_REX_STATUS = "rex-omp-agent-state.ts";
+const OMP_REX_STATUS = "rex-status.ts";
 
 /** Project-managed OMP extension that reports worker state as OSC 7501
  * program-status records to the enclosing Rex block (ADR-0021). Shipped next
@@ -298,9 +299,9 @@ const OMP_REX_STATUS = "rex-omp-agent-state.ts";
  * guard; a missing file must fail before a process starts. */
 function ompRexStatusPath(remoteHome?: string): string {
   if (remoteHome !== undefined) {
-    return join(remoteHome, ".dotfiles", "script", OMP_REX_STATUS);
+    return join(remoteHome, ".dotfiles", "script", OMP_PAYLOAD_DIR, OMP_REX_STATUS);
   }
-  const candidate = join(import.meta.dir, "..", OMP_REX_STATUS);
+  const candidate = join(import.meta.dir, "..", OMP_PAYLOAD_DIR, OMP_REX_STATUS);
   try {
     return realpathSync(candidate);
   } catch {

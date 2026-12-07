@@ -271,7 +271,7 @@ function requireSession(n:Device,home:string){
 }
 function sync(nodes:Device[],home:string,state:string){
  const file=join(state,'profiles.json');
- let owned:Owned={};
+ const owned:Owned={};
  if(existsSync(file)){
   const raw:unknown=JSON.parse(readFileSync(file,'utf8'));
   if(raw===null||typeof raw!=='object'||Array.isArray(raw))throw Error('profiles.json is not an object');

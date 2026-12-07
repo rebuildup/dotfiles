@@ -10,8 +10,6 @@ import { reconcileTicket, ensureTicketPR, cleanupStaleBranches, getCurrentBranch
 ;
 ;
 ;
-import { agentStateDir } from "./agent/contract.ts";;
-
 // ---------------------------------------------------------------------------
 // Tests
 // ---------------------------------------------------------------------------
@@ -60,7 +58,7 @@ describe("reconcileTicket", () => {
       expect(Array.isArray(result.blockers)).toBe(true);
       expect(result.blockers.length).toBeGreaterThan(0);
       expect(result.evidence).toBeDefined();
-    } catch (error) {
+    } catch {
       // gh CLI not authenticated in test environment - skip detailed checks
       console.log("Skipping reconcileTicket test - gh not authenticated");
       expect(true).toBe(true);

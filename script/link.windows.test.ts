@@ -30,20 +30,22 @@ function git(cwd: string, ...args: string[]) {
 /** Repo whose home/ mimics the real layout, with .dsh stored as a mode-120000 entry. */
 function makeRepo(root: string, { initSubmodule }: { initSubmodule: boolean }) {
   const repo = join(root, "repo");
-  mkdirSync(join(repo, "home", ".config", "git"), { recursive: true });
-  mkdirSync(join(repo, "home", ".local", "bin"), { recursive: true });
-  mkdirSync(join(repo, "home", ".claude"), { recursive: true });
+  mkdirSync(join(repo, "home", "git"), { recursive: true });
+  mkdirSync(join(repo, "home", "bin"), { recursive: true });
+  mkdirSync(join(repo, "home", "claude"), { recursive: true });
   mkdirSync(join(repo, "agents", "dsh"), { recursive: true });
   git(repo, "init", "-q");
   git(repo, "config", "core.symlinks", "false");
-  writeFileSync(join(repo, "home", ".gitconfig"), "[user]\n\tname = managed\n");
-  writeFileSync(join(repo, "home", ".config", "git", "ignore"), "*.log\n");
-  writeFileSync(join(repo, "home", ".local", "bin", "agent"), "#!/bin/sh\n");
-  writeFileSync(join(repo, "home", ".claude", "statusline-command.sh"), "#!/bin/sh\n");
+  writeFileSync(join(repo, "home", "manifest"),
+    ".gitconfig\tgit/gitconfig\n.config/git/ignore\tgit/ignore\n.local/bin/agent\tbin/agent\n.claude/statusline-command.sh\tclaude/statusline-command.sh\n.dsh\t.dsh\n");
+  writeFileSync(join(repo, "home", "git", "gitconfig"), "[user]\n\tname = managed\n");
+  writeFileSync(join(repo, "home", "git", "ignore"), "*.log\n");
+  writeFileSync(join(repo, "home", "bin", "agent"), "#!/bin/sh\n");
+  writeFileSync(join(repo, "home", "claude", "statusline-command.sh"), "#!/bin/sh\n");
   // core.symlinks=false checkout of a symlink: a plain file holding the link text.
   writeFileSync(join(repo, "home", ".dsh"), "../agents/dsh");
   if (initSubmodule) writeFileSync(join(repo, "agents", "dsh", "README"), "dsh\n");
-  git(repo, "add", "-A", "--", "home/.gitconfig", "home/.config", "home/.local", "home/.claude");
+  git(repo, "add", "-A", "--", "home");
   const blob = git(repo, "hash-object", "-w", join(repo, "home", ".dsh"));
   git(repo, "update-index", "--add", "--cacheinfo", `120000,${blob},home/.dsh`);
   return repo;
@@ -93,7 +95,7 @@ describeWin("link.ps1 (Windows adoption adapter)", () => {
       mkdirSync(home);
       expect(link(repo, home, "-Apply").code).toBe(0);
       expect(isLink(join(home, ".gitconfig"))).toBe(true);
-      expect(realpathSync.native(join(home, ".gitconfig"))).toBe(realpathSync.native(join(repo, "home", ".gitconfig")));
+      expect(realpathSync.native(join(home, ".gitconfig"))).toBe(realpathSync.native(join(repo, "home", "git", "gitconfig")));
       // a directory unit is linked to the resolved agents/dsh checkout
       expect(isLink(join(home, ".dsh"))).toBe(true);
       expect(realpathSync.native(join(home, ".dsh"))).toBe(realpathSync.native(join(repo, "agents", "dsh")));
@@ -231,7 +233,7 @@ describeWin("link.ps1 (Windows adoption adapter)", () => {
   });
   test("an explicitly empty repository root is rejected", () => {
     withTemp((root) => {
-      const repo = makeRepo(root, { initSubmodule: true });
+      makeRepo(root, { initSubmodule: true });
       const home = join(root, "home");
       mkdirSync(home);
       // An empty root is a caller mistake. The fallback to the script's parent

@@ -21,7 +21,7 @@ HOME="$clean_home" "$repo_root/script/link"
 HOME="$clean_home" bun "$repo_root/script/claude-settings.ts" compose
 HOME="$clean_home" "$repo_root/script/check"
 
-expected_gitconfig="$repo_root/home/.gitconfig"
+expected_gitconfig="$repo_root/home/git/gitconfig"
 actual_gitconfig="$(readlink "$clean_home/.gitconfig")"
 if [[ "$actual_gitconfig" != "$expected_gitconfig" ]]; then
   printf 'expected .gitconfig link to %s, got %s\n' "$expected_gitconfig" "$actual_gitconfig" >&2
@@ -52,7 +52,8 @@ fi
 spaced_repo="$(cd "$tmp" && pwd -P)/spaced-repo"
 mkdir -p "$spaced_repo/home"
 cp -R "$repo_root/script" "$spaced_repo/script"
-ln -s "$repo_root/home/.gitconfig" "$spaced_repo/home/my config"
+printf 'my config\tmy config\n' > "$spaced_repo/home/manifest"
+ln -s "$repo_root/home/git/gitconfig" "$spaced_repo/home/my config"
 
 spaced_home="$tmp/spaced-home"
 mkdir -p "$spaced_home"
@@ -77,13 +78,14 @@ fi
 # defensively skipping these patterns in link/check means a leftover file
 # inside the repo cannot leak into HOME and cannot be flagged as drift.
 backup_repo="$(cd "$tmp" && pwd -P)/backup-repo"
-mkdir -p "$backup_repo/home/.claude"
+mkdir -p "$backup_repo/home/claude"
 cp -R "$repo_root/script" "$backup_repo/script"
-cp "$repo_root/home/.claude/statusline-command.sh" "$backup_repo/home/.claude/statusline-command.sh"
-cat > "$backup_repo/home/.claude/settings.json.bak" <<'EOF'
+printf '.claude/statusline-command.sh\tclaude/statusline-command.sh\n' > "$backup_repo/home/manifest"
+cp "$repo_root/home/claude/statusline-command.sh" "$backup_repo/home/claude/statusline-command.sh"
+cat > "$backup_repo/home/claude/settings.json.bak" <<'EOF'
 { "leftover": "from-migration" }
 EOF
-cat > "$backup_repo/home/.claude/settings.json.pre-dotfiles-20250101" <<'EOF'
+cat > "$backup_repo/home/claude/settings.json.pre-dotfiles-20250101" <<'EOF'
 { "leftover": "pre-dotfiles-pattern" }
 EOF
 
@@ -100,11 +102,13 @@ if [[ -L "$backup_home/.claude/settings.json.pre-dotfiles-20250101" || -e "$back
   printf 'link/check promoted a leftover composer-owned pre-dotfiles-* file to a managed target\n' >&2
   exit 1
 fi
-if HOME="$backup_home" "$backup_repo/script/link" 2>&1 | grep -q "settings.json.bak\|pre-dotfiles"; then
+link_output="$(HOME="$backup_home" "$backup_repo/script/link" 2>&1)"
+if grep -q "settings.json.bak\|pre-dotfiles" <<<"$link_output"; then
   printf 'link reported a composer-owned backup file as drift\n' >&2
   exit 1
 fi
-if XDG_CONFIG_HOME="$backup_home/.config" HOME="$backup_home" "$backup_repo/script/check" 2>&1 | grep -q "settings.json.bak\|pre-dotfiles"; then
+check_output="$(XDG_CONFIG_HOME="$backup_home/.config" HOME="$backup_home" "$backup_repo/script/check" 2>&1)"
+if grep -q "settings.json.bak\|pre-dotfiles" <<<"$check_output"; then
   printf 'check reported a composer-owned backup file as drift\n' >&2
   exit 1
 fi

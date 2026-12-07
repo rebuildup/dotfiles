@@ -16,8 +16,9 @@ sources() {
   managed_sources "$source_root"
 }
 
-while IFS= read -r -d '' source; do
-  relative="${source#"$source_root"/}"
+while IFS= read -r -d '' entry; do
+  source="${entry%%$'\t'*}"
+  relative="${entry#*$'\t'}"
   target="$target_root/$relative"
 
   if [[ ! -L "$target" ]]; then

@@ -1,6 +1,6 @@
 import { Model, Plugin, Provider } from "@opencode/plugin/effect";
 import { Effect } from "effect";
-import { GEMINI_MODEL_ID, GEMINI_PROVIDER_ID, isGeminiQuota429 } from "../gemini-quota.ts";
+import { GEMINI_MODEL_ID, GEMINI_PROVIDER_ID, isGeminiQuota429 } from "./gemini-quota.ts";
 
 const PROVIDER_ID = Provider.ID.make(GEMINI_PROVIDER_ID);
 const MODEL_ID = Model.ID.make(GEMINI_MODEL_ID);

@@ -51,7 +51,6 @@ import { join } from "node:path";
 import {
   withFileLock,
   FsAttemptStore,
-  initAttempt,
   acquireLease,
   releaseLease,
   assertLeaseCurrent,
@@ -376,15 +375,6 @@ function optStr(raw: Record<string, unknown>, key: string): string | undefined {
   return v;
 }
 
-function optNum(raw: Record<string, unknown>, key: string): number | undefined {
-  const v = raw[key];
-  if (v === undefined) return undefined;
-  if (typeof v !== "number" || !Number.isFinite(v)) {
-    throw new ContractError("schema", `task state: ${key} must be a finite number`);
-  }
-  return v;
-}
-
 function optNullableStr(raw: Record<string, unknown>, key: string): string | null | undefined {
   const v = raw[key];
   if (v === undefined) return undefined;
@@ -539,8 +529,8 @@ function parseStoredAttempt(raw: unknown, where: string): TaskAttempt {
     ...(rexHome !== undefined ? { rexHome } : {}),
     ...(credentialScope !== undefined ? { credentialScope } : {}),
     ...(sessionId !== undefined ? { sessionId } : {}),
-    ...(candidate != null ? { fallbackCandidate: parseStoredCandidate(candidate, `${where}.fallbackCandidate`) } : {}),
-    ...(error != null ? { error: parseStoredError(error, `${where}.error`) } : {}),
+    ...(candidate !== null && candidate !== undefined ? { fallbackCandidate: parseStoredCandidate(candidate, `${where}.fallbackCandidate`) } : {}),
+    ...(error !== null && error !== undefined ? { error: parseStoredError(error, `${where}.error`) } : {}),
     ...(raw["result"] !== undefined ? { result: raw["result"] } : {}),
   };
 }
@@ -678,9 +668,9 @@ export function buildAgentStartOptions(
 
 /** Files the remote OMP worker argv references inside ~/.dotfiles. */
 const REMOTE_DOTFILES_FILES = [
-  "script/omp-destructive-guard.ts",
-  "script/omp-worker-overlay.yml",
-  "script/rex-omp-agent-state.ts",
+  "script/omp/destructive-guard.ts",
+  "script/omp/worker-overlay.yml",
+  "script/omp/rex-status.ts",
 ];
 const OMP_MODELS_MANAGED_MARKER = "# Managed by the dotfiles agent launcher";
 
@@ -813,7 +803,7 @@ export async function dispatchTask(
   }
 
   // Resolve fallback profile if specified
-  let profileId = descriptor.profileId;
+  const profileId = descriptor.profileId;
   if (profileId) {
     const tomlText = readFileSync(config.path, "utf-8");
     const parsedToml = parseTomlTable(tomlText, config.path);
@@ -1780,7 +1770,7 @@ export async function collectTaskAttempt(
       success: waitResult.completed,
       result: { output: readResult.output, completed: waitResult.completed, reason: waitResult.reason },
     };
-  } catch (error) {
+  } catch {
     const signal: FailureSignal = { 
       httpStatus: null, 
       failureKind: null, 

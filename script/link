@@ -18,8 +18,9 @@ sources() {
 
 # Preflight every managed target before mutating HOME. A conflict anywhere
 # aborts the whole operation so linking never leaves a partial result.
-while IFS= read -r -d '' source; do
-  relative="${source#"$source_root"/}"
+while IFS= read -r -d '' entry; do
+  source="${entry%%$'\t'*}"
+  relative="${entry#*$'\t'}"
   target="$target_root/$relative"
 
   if [[ -L "$target" ]]; then
@@ -40,8 +41,9 @@ if [[ "$status" -ne 0 ]]; then
   exit "$status"
 fi
 
-while IFS= read -r -d '' source; do
-  relative="${source#"$source_root"/}"
+while IFS= read -r -d '' entry; do
+  source="${entry%%$'\t'*}"
+  relative="${entry#*$'\t'}"
   target="$target_root/$relative"
 
   if [[ -L "$target" ]]; then

@@ -66,14 +66,16 @@ $PosixOnly = @{
 }
 
 $SourceRoot = Join-Path $RepoRoot 'home'
-if (-not (Test-Path -LiteralPath $SourceRoot)) {
-    [Console]::Error.WriteLine("missing managed source root: $SourceRoot")
+$ManifestPath = Join-Path $SourceRoot 'manifest'
+if (-not (Test-Path -LiteralPath $ManifestPath)) {
+    [Console]::Error.WriteLine("missing managed target manifest: $ManifestPath")
     exit 1
 }
 
-# `git` missing from PATH is a terminating error under -Stop, so catch it and
-# fail through the same path as an unreadable index.
-$indexLines = @()
+# Git index modes are still needed to recognize committed symlink entries
+# (mode 120000): with core.symlinks=false they are checked out as plain files
+# holding the link text. A missing/unreadable index is a terminating error.
+$indexModes = @{}
 $gitOk = $false
 try {
     $indexLines = @(& git -C $RepoRoot ls-files -s -- home 2>$null)
@@ -82,15 +84,25 @@ try {
 catch {
     $gitOk = $false
 }
-if (-not $gitOk -or $indexLines.Count -eq 0) {
-    [Console]::Error.WriteLine("cannot read managed entries from the git index of $RepoRoot")
+if (-not $gitOk) {
+    [Console]::Error.WriteLine("cannot read the git index of $RepoRoot")
     exit 1
 }
-
-# <mode> <sha> <stage>\t<path>
-$entries = foreach ($line in $indexLines) {
+foreach ($line in $indexLines) {
     $meta, $path = $line -split "`t", 2
-    [pscustomobject]@{ Mode = ($meta -split ' ')[0]; Relative = $path.Substring('home/'.Length) }
+    $indexModes[$path] = ($meta -split ' ')[0]
+}
+
+# home/manifest lines: <destination under $HOME><TAB><source under home/>.
+$entries = foreach ($line in (Get-Content -LiteralPath $ManifestPath)) {
+    if (-not $line -or $line.StartsWith('#')) { continue }
+    $dest, $src = $line -split "`t", 2
+    if (-not $dest -or -not $src) { continue }
+    [pscustomobject]@{ Relative = $dest; SourceRel = $src }
+}
+if ($entries.Count -eq 0) {
+    [Console]::Error.WriteLine("managed target manifest is empty: $ManifestPath")
+    exit 1
 }
 
 $results = [System.Collections.Generic.List[object]]::new()
@@ -110,16 +122,19 @@ function Test-SameLinkTarget {
 
 foreach ($entry in $entries) {
     $relative = $entry.Relative
+    $sourceRel = $entry.SourceRel
 
     if ($PosixOnly.ContainsKey($relative)) {
         Add-Result -State 'skip' -Relative $relative -Detail $PosixOnly[$relative]
         continue
     }
 
-    $workingCopy = Join-Path $SourceRoot ($relative -replace '/', '\')
+    $workingCopy = Join-Path $SourceRoot ($sourceRel -replace '/', '\')
+    $indexPath = "home/$($sourceRel -replace '\\', '/')"
+    $mode = $indexModes[$indexPath]
     $isDirectoryLink = $false
 
-    if ($entry.Mode -eq '120000') {
+    if ($mode -eq '120000') {
         if ($relative.Contains('/')) {
             Add-Result -State 'skip' -Relative $relative -Detail 'nested symlink entries are not supported by the Windows adapter'
             continue
@@ -145,7 +160,7 @@ foreach ($entry in $entries) {
         $source = $resolved
         $isDirectoryLink = $true
     }
-    elseif ($entry.Mode -eq '160000') {
+    elseif ($mode -eq '160000') {
         continue
     }
     else {

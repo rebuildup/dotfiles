@@ -9,7 +9,6 @@
 
 import { randomUUID } from "node:crypto";;
 import { readFileSync } from "node:fs";;
-import { join } from "node:path";;
 import { getPrimaryQuotaScope, loadCatalog } from "./catalog.ts";;
 import { buildFallbackCatalog, listFallbackProfiles, loadCatalogAttestations, mergeAttestations, parseFallbackProfile, resolveFallbackProfile, renderFallbackResolution, seedAttestationsFromCatalog } from "./fallback.ts";;
 import { ContractError, DEFAULT_MAX_EVIDENCE_AGE_MS, parseTomlTable, redactJson, splitRouteKey } from "./contract.ts";;
@@ -17,7 +16,7 @@ import { routeDefaultModel, type Config, type Harness, type Provider, type Route
 import { AgentError, EXIT_RUNTIME, EXIT_USAGE } from "./errors.ts";;
 import { finalize, launchArgv, needsInjection, runInherited, startViaWithSecrets } from "./exec.ts";;
 import { buildGuideData, buildHelpData, buildRoutesData, renderGuideText, renderRoutesText, UnknownGuideTopicError, usageText } from "./help.ts";;
-import { buildPlan, resolveModel, type Plan } from "./plan.ts";;
+import { buildPlan, resolveModel } from "./plan.ts";;
 import { checkPassthru, type TaskAction } from "./args.ts";
 import { parseShortcutArgs, resolveShortcut, shortcutName } from "./shortcuts.ts";;
 import { PROGRAM, which } from "./util.ts";;
@@ -416,7 +415,7 @@ export function cmdAttestStatus(config: Config, json: boolean): number {
 // ---------------------------------------------------------------------------
 
 /** `agent help --json`: the usage text plus its subcommand index as JSON. */
-export function cmdHelpJson(config: Config): number {
+export function cmdHelpJson(_config: Config): number {
   console.log(redactJson(buildHelpData(usageText())));
   return 0;
 }

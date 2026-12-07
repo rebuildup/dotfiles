@@ -1,7 +1,7 @@
-# Agent Router E2E Verification Evidence
+# Agent Router real-machine verification evidence
 
 **Date**: 2026-11-12
-**SHA**: c22473d (release-0-4-0) + agent.e2e.test.ts
+**SHA**: c22473d (release-0-4-0) + agent.real-machine.test.ts
 **Host**: WSL2 Linux 6.18.58.1-microsoft-standard-WSL2, x64, Bun 1.4.2
 
 ## Scope

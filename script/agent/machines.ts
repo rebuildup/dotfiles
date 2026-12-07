@@ -648,7 +648,7 @@ export function evaluate(machine: Machine, c: PlacementConstraints, groups: Host
   res("gpuVramBytes", c.minGpuVramBytes, (x) => x.gpuVramBytes);
 
   if (c.gpuRequired) {
-    if (r?.hasGpu == null) hard.push("gpu unknown, cannot verify gpuRequired");
+    if (r?.hasGpu === null || r?.hasGpu === undefined) hard.push("gpu unknown, cannot verify gpuRequired");
     else if (!r.hasGpu) hard.push("gpu required but none present");
   }
   if (c.guiRequired) {

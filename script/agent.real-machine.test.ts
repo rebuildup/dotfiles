@@ -1,6 +1,6 @@
 #!/usr/bin/env bun
 /**
- * Real-machine E2E verification for agent router (dotfiles#105, T019).
+ * Real-machine end-to-end verification for agent router (dotfiles#105, T019).
  *
  * REAL tests only: every test here exercises the actual launcher/modules
  * against the real filesystem, real Herdr CLI (when available), and real
@@ -13,7 +13,7 @@
  * Billing/provider response tests are EXCLUDED: no live provider calls
  * are made from this suite (requires explicit billing authorization).
  *
- * Run: bun test script/agent.e2e.test.ts
+ * Run: bun test script/agent.real-machine.test.ts
  */
 
 import { describe, test, expect } from "bun:test";;

@@ -14,7 +14,7 @@ RexはHerdrと並列の第2のagent execution runtimeである（ADR-0021）。H
 - Mac上でRex GUIからsessionを直接監視・操作したい
 - `agent task run --runtime rex` でWorkerをdispatchし、block単位でobserve/wait/collectしたい
 - Rex block内から既存Herdr CLI（`herdr agent list/prompt/read` 等）を使ってHerdr sessionを操作したい
-- OSC 7501対応program（OMP + `rex-omp-agent-state.ts` extension等）のstatusをterminal経由で観測したい
+- OSC 7501対応program（OMP + `rex-status.ts` extension等）のstatusをterminal経由で観測したい
 
 次の場合はRexへ昇格させない:
 
@@ -25,7 +25,7 @@ RexはHerdrと並列の第2のagent execution runtimeである（ADR-0021）。H
 
 - `rex` CLIがPATH上にある（`agent task run --runtime rex` はavailability checkでfail closed）
 - Rex serverが起動している（`rex ls` が応答する）
-- OMP workerのprogram-statusが必要な場合、worker argvに `--trusted-extension script/rex-omp-agent-state.ts` が含まれること（`agent task --runtime rex` は自動付与）
+- OMP workerのprogram-statusが必要な場合、worker argvに `--trusted-extension script/omp/rex-status.ts` が含まれること（`agent task --runtime rex` は自動付与）
 
 block内では `REX_BLOCK` / `REX_SESSION` / `REX_SERVER` が設定される。interactiveにRex内で `agent omp ...` を起動した場合も同extensionが有効になる。
 

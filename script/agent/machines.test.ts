@@ -44,7 +44,7 @@ const inv = (profiles: unknown[], statuses: unknown[], declared: Record<string, 
 const get = (m: Machine[], id: string) => m.find((x) => x.id === id)!;
 
 describe("real fixture: herdr 0.9.5 on macOS (REAL CLI output)", () => {
-  const real = fx("herdr-real-macos.json");
+  const real = fx("herdr-macos.json");
   it("status exits 1 yet stdout is parsed; error surfaces as availability=error", () => {
     expect(real.statusExit).toBe(1);
     const r = getInventory({ run: runner(real.list, real.status, real.statusExit), local: null, now: NOW });
@@ -59,7 +59,7 @@ describe("real fixture: herdr 0.9.5 on macOS (REAL CLI output)", () => {
     expect(out).toContain(hashId("target-1"));
   });
   it("stored real `machines.ts list --json` run keeps its real exit code and has no local-identity leakage onto remotes", () => {
-    const f = fx("machines-list-real-macos.json");
+    const f = fx("inventory-macos.json");
     expect(f.exitCode).toBe(0);
     const remotes = f.output.machines.filter((m: any) => !m.isLocal);
     expect(remotes.length).toBe(4);

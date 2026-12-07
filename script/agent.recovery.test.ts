@@ -16,7 +16,7 @@ import { mkdtempSync, rmSync } from "node:fs";;
 import { tmpdir } from "node:os";;
 import { join } from "node:path";;
 import { planRecovery, executeRecovery, recoveryCycle, probeAttemptLiveness, reconcileSideEffects, circuitIsOpen, circuitRecordFailure, circuitReset, renderRecoveryPlan, CIRCUIT_BREAKER_THRESHOLD, type RecoveryInput } from "./agent/recovery.ts";;
-import { FsAttemptStore, initAttempt, acquireLease, releaseLease, fenceAttempt, recordResult, type AttemptStore } from "./agent/attempts.ts";;
+import { FsAttemptStore, initAttempt, acquireLease, releaseLease, fenceAttempt, recordResult } from "./agent/attempts.ts";;
 import { FsJournalStore, journalPreEffect, journalPostEffect } from "./agent/checkpoint.ts";;
 ;
 
@@ -248,15 +248,6 @@ describe("planRecovery", () => {
   });
 
   test("waiting when side effects have unknown outcome", () => {
-    const store = newStore("plan-se");
-    const journal = newJournal("plan-se-journal");
-    initAttempt(store, KEY, { now: NOW });
-    const lease = acquireLease(store, KEY, "w1", { now: NOW, leaseMs: 60_000 });
-    // Fence so liveness = dead
-    fenceAttempt(store, KEY, NOW);
-    // Add pending side effect under generation 1 (before fence)
-    // Actually journalPreEffect needs live lease — do it before fence
-    // Let's redo: acquire, pre-effect, then fence
     const store2 = newStore("plan-se2");
     const journal2 = newJournal("plan-se2-journal");
     initAttempt(store2, KEY, { now: NOW });

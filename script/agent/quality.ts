@@ -403,7 +403,7 @@ export function evaluateQualityGate(input: unknown): QualityDecision {
   const recordsList: unknown[] = recordsRaw;
   const required: RequiredGate[] = [];
   const seen = new Set<string>();
-  for (const [i, gate] of requiredList.entries()) {
+  for (const gate of requiredList) {
     if (
       !isPlainObject(gate) ||
       !isOneOf(gate["kind"], GATE_KINDS) ||
