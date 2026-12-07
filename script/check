@@ -51,6 +51,16 @@ done < <(sources)
 if command -v bun >/dev/null 2>&1; then
   bun "$repo_root/script/claude-settings.ts" check || status=1
   bun "$repo_root/script/guard-sync.ts" check || status=1
+else
+  # Without bun the guard-sync gate cannot run; a managed adoption missing
+  # its runtime is an error (ADR-0026), pending/unmanaged stays a skip.
+  guard_config="${GUARD_CONFIG_DIR:-${XDG_CONFIG_HOME:-$HOME/.config}/guard}"
+  if [[ -f "$guard_config/state.json" ]] && grep -q '"adoption"[[:space:]]*:[[:space:]]*"managed"' "$guard_config/state.json"; then
+    printf 'fail    bun not on PATH; cannot verify managed guard adoption\n' >&2
+    status=1
+  else
+    printf 'skip    claude-settings/guard-sync checks: bun not on PATH\n'
+  fi
 fi
 
 exit "$status"

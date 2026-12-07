@@ -30,7 +30,7 @@
 // symlink target; read-back verification uses the normal Git environment so
 // include/XDG resolution is what users actually get.
 
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import {
   cpSync,
   existsSync,
@@ -42,6 +42,7 @@ import {
   renameSync,
   rmSync,
   statSync,
+  utimesSync,
   writeFileSync,
 } from "node:fs";
 import { homedir, tmpdir } from "node:os";
@@ -92,17 +93,45 @@ export interface SyncResult {
   commit_sha?: string;
 }
 
+/** Full shape check for a persisted manifest: a record that parses but lacks
+ * the fields every consumer dereferences is invalid, not merely stale. */
+export function isValidManifest(manifest: unknown): manifest is CommonRulesManifest {
+  if (typeof manifest !== "object" || manifest === null) return false;
+  const m = manifest as Partial<CommonRulesManifest>;
+  return (
+    m.schema_version === 1 &&
+    typeof m.source_repo === "string" &&
+    typeof m.release_tag === "string" &&
+    typeof m.commit_sha === "string" &&
+    typeof m.rules_sha256 === "string" &&
+    typeof m.rule_file_count === "number" &&
+    Number.isInteger(m.rule_file_count) &&
+    m.rule_file_count > 0 &&
+    typeof m.active_generation === "string" &&
+    m.active_generation.length > 0 &&
+    (m.previous_generation === null || typeof m.previous_generation === "string") &&
+    typeof m.synced_at === "string"
+  );
+}
+
 export function resolveConfigDir(env: NodeJS.ProcessEnv = process.env): string {
   const override = env.GUARD_CONFIG_DIR;
-  if (override) return override;
+  if (override) return resolve(override);
   const xdg = env.XDG_CONFIG_HOME;
-  if (xdg) return join(xdg, "guard");
+  if (xdg) return resolve(join(xdg, "guard"));
   if (process.platform === "win32") {
-    if (env.APPDATA) return join(env.APPDATA, "guard");
-    if (env.USERPROFILE) return join(env.USERPROFILE, ".config", "guard");
-    return join(homedir(), ".config", "guard");
+    if (env.APPDATA) return resolve(join(env.APPDATA, "guard"));
+    if (env.USERPROFILE) return resolve(join(env.USERPROFILE, ".config", "guard"));
+    return resolve(join(homedir(), ".config", "guard"));
   }
-  return join(env.HOME ?? homedir(), ".config", "guard");
+  return resolve(join(env.HOME ?? homedir(), ".config", "guard"));
+}
+
+/** An exported-but-empty XDG_CONFIG_HOME makes guard resolve a relative
+ * `guard` directory while this wrapper falls back to $HOME/.config; the two
+ * processes would use different configs, so the setting is rejected. */
+function incompatibleXdg(env: NodeJS.ProcessEnv): boolean {
+  return env.XDG_CONFIG_HOME === "";
 }
 
 function gitLocalConfig(env: NodeJS.ProcessEnv = process.env): string {
@@ -247,39 +276,103 @@ function writeAdoptionState(configDir: string, adoption: AdoptionState, reason: 
 }
 
 // ---------------------------------------------------------------------------
-// Sync lock: mkdir is atomic; a live pid inside means another sync runs.
+// Sync lock: mkdir is atomic; an owner token inside proves which run holds
+// it, a heartbeat keeps the mtime fresh while the holder lives, and a stale
+// lock is stolen rename-then-delete only after re-verifying it is still the
+// inspected instance. Release removes the lock only while the token matches,
+// so a former owner never unlinks a successor's lock.
 // ---------------------------------------------------------------------------
 
-function pidAlive(pid: number): boolean {
-  try {
-    process.kill(pid, 0);
-    return true;
-  } catch (e) {
-    return (e as NodeJS.ErrnoException).code === "EPERM";
-  }
-}
+const LOCK_STALE_MS = 5 * 60 * 1000;
+const LOCK_HEARTBEAT_MS = 60 * 1000;
+const LOCK_WAIT_MS = 10 * 1000;
+const LOCK_POLL_MS = 100;
 
-function acquireLock(configDir: string): (() => void) | null {
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+async function acquireLock(configDir: string): Promise<(() => void) | null> {
   const lockDir = join(configDir, LOCK_DIR);
-  for (let attempt = 0; attempt < 2; attempt += 1) {
+  const ownerPath = join(lockDir, "owner");
+  const token = `${process.pid}:${randomUUID()}`;
+  const deadline = Date.now() + LOCK_WAIT_MS;
+
+  for (;;) {
     try {
       mkdirSync(lockDir);
-      writeFileSync(join(lockDir, "pid"), String(process.pid));
-      return () => {
+      writeFileSync(ownerPath, token);
+      const heartbeat = setInterval(() => {
         try {
-          rmSync(lockDir, { recursive: true, force: true });
+          const now = new Date();
+          utimesSync(lockDir, now, now);
         } catch {
-          // best effort; a stale lock is reclaimed by the next run
+          // lock already gone; nothing to refresh
+        }
+      }, LOCK_HEARTBEAT_MS);
+      heartbeat.unref?.();
+      return () => {
+        clearInterval(heartbeat);
+        try {
+          if (readFileSync(ownerPath, "utf8").trim() === token) {
+            rmSync(lockDir, { recursive: true, force: true });
+          }
+        } catch {
+          // vanished or not ours: never unlink another owner's lock
         }
       };
-    } catch {
-      const pidFile = join(lockDir, "pid");
-      const pid = existsSync(pidFile) ? Number(readFileSync(pidFile, "utf8").trim()) : NaN;
-      if (Number.isInteger(pid) && pid > 0 && pidAlive(pid)) return null;
-      rmSync(lockDir, { recursive: true, force: true });
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code !== "EEXIST") return null;
     }
+
+    // Lock held: steal it only when it is provably abandoned.
+    let stole = false;
+    try {
+      const age = Date.now() - statSync(lockDir).mtimeMs;
+      if (age > LOCK_STALE_MS) {
+        const inspected = (() => {
+          try {
+            return readFileSync(ownerPath, "utf8");
+          } catch {
+            return null;
+          }
+        })();
+        // Re-verify immediately before the rename: a holder that refreshed
+        // or a successor that acquired leaves a fresh mtime and aborts.
+        if (Date.now() - statSync(lockDir).mtimeMs > LOCK_STALE_MS) {
+          const trash = `${lockDir}.stale-${process.pid}-${Date.now()}`;
+          try {
+            renameSync(lockDir, trash);
+          } catch {
+            // another reclaimer won the rename
+          }
+          if (existsSync(trash)) {
+            let moved: string | null = null;
+            try {
+              moved = readFileSync(join(trash, "owner"), "utf8");
+            } catch {
+              moved = null;
+            }
+            if (moved === inspected) {
+              rmSync(trash, { recursive: true, force: true });
+              stole = true;
+            } else {
+              // The renamed directory is not the instance we inspected;
+              // put it back rather than destroy a live owner's lock.
+              try {
+                renameSync(trash, lockDir);
+              } catch {
+                // best effort; the trash copy expires with tmp cleanup
+              }
+            }
+          }
+        }
+      }
+    } catch {
+      stole = false;
+    }
+    if (stole) continue;
+    if (Date.now() > deadline) return null;
+    await sleep(LOCK_POLL_MS);
   }
-  return null;
 }
 
 // ---------------------------------------------------------------------------
@@ -375,12 +468,26 @@ function generationRel(gen: string): string {
 
 function publishGeneration(configDir: string, gen: string, rulesDir: string): void {
   const target = generationDir(configDir, gen);
-  if (existsSync(target)) return; // immutable; identical content already published
+  let trash: string | null = null;
+  if (existsSync(target)) {
+    // Immutable generations are content-addressed, but verify before reuse:
+    // a corrupted or partially published directory must not serve.
+    const existing = generationContentDir(configDir, gen);
+    const want = hashRulesDir(rulesDir);
+    const have = existsSync(existing) ? hashRulesDir(existing) : null;
+    if (have && have.sha256 === want.sha256 && have.ruleFileCount === want.ruleFileCount) return;
+    // Move the stale generation aside before installing its replacement so a
+    // reader resolving the path never observes a missing directory.
+    trash = join(configDir, GEN_ROOT, `.stale-${gen}-${process.pid}`);
+    rmSync(trash, { recursive: true, force: true });
+    renameSync(target, trash);
+  }
   const staging = join(configDir, GEN_ROOT, `.staging-${gen}-${process.pid}`);
   rmSync(staging, { recursive: true, force: true });
   mkdirSync(staging, { recursive: true });
   cpSync(rulesDir, join(staging, "rules"), { recursive: true });
   renameSync(staging, target);
+  if (trash) rmSync(trash, { recursive: true, force: true });
 }
 
 function garbageCollectGenerations(configDir: string, keep: Set<string>): void {
@@ -412,7 +519,10 @@ function probeCatalog(env: NodeJS.ProcessEnv, contentDir: string, ruleFileCount:
 
     const writeProbe = (minRules: number) => {
       writeJsonAtomic(join(probeConfig, CONFIG_FILE), {
-        rules: [contentDir],
+        // Probe both roots: a rule ID duplicated across the common catalog
+        // and the personal rules must fail before the live config switches.
+        // The inflated required floor stays scoped to the common root.
+        rules: [contentDir, PERSONAL_RULES_ROOT],
         required: [{ path: contentDir, min_rules: minRules }],
       });
     };
@@ -448,14 +558,28 @@ interface HooksPathReadback {
 
 function normalizeGitPath(p: string): string {
   // Git reports the hooksPath verbatim; on macOS /tmp is a symlink to
-  // /private/tmp, so compare canonical paths.
+  // /private/tmp, so compare canonical paths. Case is preserved: folding it
+  // would make distinct directories collide on case-sensitive filesystems.
   let canonical = p;
   try {
     canonical = realpathSync(p);
   } catch {
     // path may not exist yet; fall back to lexical resolution
   }
-  return resolve(canonical).replace(/\\/g, "/").replace(/\/+$/, "").toLowerCase();
+  return resolve(canonical).replace(/\\/g, "/").replace(/\/+$/, "");
+}
+
+/** Case-insensitive filesystems canonicalize casing through realpath; on
+ * case-sensitive ones the lexical path is already exact. */
+function sameFsPath(a: string, b: string): boolean {
+  const na = normalizeGitPath(a);
+  const nb = normalizeGitPath(b);
+  if (na === nb) return true;
+  try {
+    return realpathSync(na) === realpathSync(nb);
+  } catch {
+    return false;
+  }
 }
 
 function readbackHooksPath(env: NodeJS.ProcessEnv, configDir: string): HooksPathReadback {
@@ -474,8 +598,8 @@ function readbackHooksPath(env: NodeJS.ProcessEnv, configDir: string): HooksPath
   const tab = line.indexOf("\t");
   const origin = tab >= 0 ? line.slice(0, tab) : "";
   const value = tab >= 0 ? line.slice(tab + 1) : line;
-  const expected = normalizeGitPath(join(configDir, HOOKS_DIR));
-  return normalizeGitPath(value) === expected
+  const expected = join(configDir, HOOKS_DIR);
+  return sameFsPath(value, expected)
     ? { kind: "guard", origin, value }
     : { kind: "foreign", origin, value };
 }
@@ -496,15 +620,28 @@ function finish(status: SyncStatus, result: Omit<SyncResult, "status">): number 
 }
 
 export async function sync(env: NodeJS.ProcessEnv = process.env): Promise<number> {
-  const configDir = resolveConfigDir(env);
-  mkdirSync(configDir, { recursive: true });
-
+  // The unmanaged opt-out and incompatible-environment checks run before any
+  // filesystem touch so every outcome stays inside the structured result.
   if (env.GUARD_SYNC_UNMANAGED === "1") {
     console.log("skip    guard rules sync: GUARD_SYNC_UNMANAGED=1 (unmanaged environment)");
     return finish("unmanaged", { reason: "GUARD_SYNC_UNMANAGED=1" });
   }
+  if (incompatibleXdg(env)) {
+    const reason = "XDG_CONFIG_HOME is set but empty; guard and this wrapper would resolve different config directories";
+    console.error(`fail    ${reason}`);
+    return finish("error", { reason });
+  }
 
-  const releaseLock = acquireLock(configDir);
+  const configDir = resolveConfigDir(env);
+  try {
+    mkdirSync(configDir, { recursive: true });
+  } catch (e) {
+    const reason = `config directory unavailable: ${e instanceof Error ? e.message : e}`;
+    console.error(`fail    ${reason}`);
+    return finish("error", { reason });
+  }
+
+  const releaseLock = await acquireLock(configDir);
   if (!releaseLock) {
     console.log("skip    guard rules sync: another sync holds the lock");
     return finish("busy", { reason: "sync lock held by a live process" });
@@ -551,21 +688,30 @@ export async function sync(env: NodeJS.ProcessEnv = process.env): Promise<number
 
     const manifestPath = join(configDir, MANIFEST_FILE);
     const manifest = readJson<CommonRulesManifest>(manifestPath);
+    const validManifest = manifest && isValidManifest(manifest) ? manifest : null;
 
-    // 3. Fast path: adopted generation matches the resolved release and the
-    //    on-disk content verifies; skip fetch, republish, and hook rewrite.
-    if (manifest && manifest.schema_version === 1 && releaseTag && manifest.release_tag === releaseTag) {
-      const gen = manifest.active_generation;
+    // 3. Fast path: an already-managed adoption whose generation matches the
+    //    resolved release and whose on-disk content verifies skips fetch,
+    //    republish, and hook rewrite. A pending adoption never takes this
+    //    path: setup/read-back may have succeeded while doctor failed, and
+    //    only a full sync re-runs the complete verification before managed.
+    if (
+      prior.adoption === "managed" &&
+      validManifest &&
+      releaseTag &&
+      validManifest.release_tag === releaseTag
+    ) {
+      const gen = validManifest.active_generation;
       const contentDir = generationContentDir(configDir, gen);
       if (existsSync(contentDir)) {
         const { sha256, ruleFileCount } = hashRulesDir(contentDir);
         const configOk =
           existsSync(join(configDir, CONFIG_FILE)) &&
           readFileSync(join(configDir, CONFIG_FILE), "utf8") ===
-            expectedConfigJson(generationRel(gen), manifest.rule_file_count);
+            expectedConfigJson(generationRel(gen), validManifest.rule_file_count);
         if (
-          sha256 === manifest.rules_sha256 &&
-          ruleFileCount === manifest.rule_file_count &&
+          sha256 === validManifest.rules_sha256 &&
+          ruleFileCount === validManifest.rule_file_count &&
           ruleFileCount > 0 &&
           configOk &&
           hookFilesPresent(configDir)
@@ -574,7 +720,7 @@ export async function sync(env: NodeJS.ProcessEnv = process.env): Promise<number
           if (rb.kind === "guard") {
             setState("managed", null);
             console.log(`ok      guard rules already adopted (${releaseTag}); no changes`);
-            return finish("ok", { changed: false, release_tag: releaseTag, commit_sha: manifest.commit_sha });
+            return finish("ok", { changed: false, release_tag: releaseTag, commit_sha: validManifest.commit_sha });
           }
           if (rb.kind === "foreign") {
             const reason = `global core.hooksPath is owned by a foreign value (${rb.origin}: ${rb.value}); refusing to overwrite`;
@@ -593,14 +739,17 @@ export async function sync(env: NodeJS.ProcessEnv = process.env): Promise<number
       fetched = fetchRulesSource(repo, ref);
     } catch (e) {
       const reason = e instanceof Error ? e.message : String(e);
-      if (e instanceof PendingSync || prior.adoption !== "managed") {
-        setState(prior.adoption === "managed" ? "managed" : "pending", reason);
-        console.log(`pending guard rules sync: ${reason}`);
-        return finish("pending", { reason });
+      // A managed machine keeps its last complete adoption but the sync
+      // itself failed: that is an error, including an unpublished upstream
+      // catalog. Pending is reserved for adoptions not yet established.
+      if (prior.adoption === "managed") {
+        setState("managed", reason);
+        console.error(`fail    ${reason}; last complete adoption retained`);
+        return finish("error", { reason });
       }
-      setState("managed", reason);
-      console.error(`fail    ${reason}; last complete adoption retained`);
-      return finish("error", { reason });
+      setState("pending", reason);
+      console.log(`pending guard rules sync: ${reason}`);
+      return finish("pending", { reason });
     }
     const { rulesDir, commitSha, cleanup } = fetched;
     try {
@@ -616,7 +765,7 @@ export async function sync(env: NodeJS.ProcessEnv = process.env): Promise<number
       // The probe config is isolated, so roots must be absolute paths.
       probeCatalog(env, generationContentDir(configDir, gen), ruleFileCount);
 
-      const previousGen = manifest?.schema_version === 1 ? manifest.active_generation : null;
+      const prevActive = validManifest?.active_generation ?? null;
       const nextManifest: CommonRulesManifest = {
         schema_version: 1,
         source_repo: repo,
@@ -625,19 +774,29 @@ export async function sync(env: NodeJS.ProcessEnv = process.env): Promise<number
         rules_sha256: sha256,
         rule_file_count: ruleFileCount,
         active_generation: gen,
-        previous_generation: previousGen === gen ? null : previousGen,
+        // Reapplying the active generation keeps the previous one: in-flight
+        // commits may still resolve it. A real switch retains the generation
+        // that was active before the switch.
+        previous_generation: prevActive === gen ? (validManifest?.previous_generation ?? null) : prevActive,
         synced_at: new Date().toISOString(),
       };
-      writeJsonAtomic(manifestPath, nextManifest);
-      writeFileAtomic(
-        join(configDir, CONFIG_FILE),
-        expectedConfigJson(generationRel(gen), ruleFileCount),
-      );
+      const nextConfig = expectedConfigJson(generationRel(gen), ruleFileCount);
+      const configPath = join(configDir, CONFIG_FILE);
 
-      const keep = new Set(
-        [gen, nextManifest.previous_generation].filter((g): g is string => Boolean(g)),
-      );
-      garbageCollectGenerations(configDir, keep);
+      // Refuse a foreign effective hooksPath before setup writes anything;
+      // setup only sees GIT_CONFIG_GLOBAL and would miss an XDG-scoped value.
+      const preRb = readbackHooksPath(env, configDir);
+      if (preRb.kind === "foreign") {
+        throw new Error(
+          `global core.hooksPath is owned by a foreign value (${preRb.origin}: ${preRb.value}); refusing to overwrite`,
+        );
+      }
+
+      // The live pair switches before setup/doctor so those verify the new
+      // adoption end to end; on failure the previous pair is restored so the
+      // last complete adoption keeps serving.
+      writeJsonAtomic(manifestPath, nextManifest);
+      writeFileAtomic(configPath, nextConfig);
 
       const setup = run("guard", ["setup"], guardEnv(env));
       if (setup.code !== 0) {
@@ -663,6 +822,11 @@ export async function sync(env: NodeJS.ProcessEnv = process.env): Promise<number
         throw new Error("guard doctor reported failures after adoption");
       }
 
+      const keep = new Set(
+        [gen, nextManifest.previous_generation].filter((g): g is string => Boolean(g)),
+      );
+      garbageCollectGenerations(configDir, keep);
+
       setState("managed", null);
       console.log(
         `ok      guard rules synced from ${repo} (${releaseTag || commitSha.slice(0, 12)}) generation ${gen}`,
@@ -672,8 +836,21 @@ export async function sync(env: NodeJS.ProcessEnv = process.env): Promise<number
         { changed: true, release_tag: releaseTag || undefined, commit_sha: commitSha },
       );
     } catch (e) {
-      if (e instanceof PendingSync) {
-        setState(prior.adoption === "managed" ? "managed" : "pending", e.message);
+      // Restore the previous live pair on a refresh failure so check never
+      // sees a manifest/config mismatch and readers keep the old generation.
+      try {
+        if (validManifest) {
+          writeJsonAtomic(manifestPath, validManifest);
+          writeFileAtomic(
+            join(configDir, CONFIG_FILE),
+            expectedConfigJson(generationRel(validManifest.active_generation), validManifest.rule_file_count),
+          );
+        }
+      } catch {
+        // best effort; check() reports any residual mismatch
+      }
+      if (e instanceof PendingSync && prior.adoption !== "managed") {
+        setState("pending", e.message);
         console.log(`pending guard rules sync: ${e.message}`);
         return finish("pending", { reason: e.message });
       }
@@ -702,17 +879,27 @@ export async function sync(env: NodeJS.ProcessEnv = process.env): Promise<number
 // ---------------------------------------------------------------------------
 
 export function check(env: NodeJS.ProcessEnv = process.env): number {
+  if (env.GUARD_SYNC_UNMANAGED === "1") {
+    console.log("skip    guard rules check: GUARD_SYNC_UNMANAGED=1 (unmanaged environment)");
+    return 0;
+  }
+  if (incompatibleXdg(env)) {
+    console.error("fail    XDG_CONFIG_HOME is set but empty; guard and this wrapper would resolve different config directories");
+    return 1;
+  }
+
   const configDir = resolveConfigDir(env);
   const configPath = join(configDir, CONFIG_FILE);
   const manifestPath = join(configDir, MANIFEST_FILE);
   const state = readAdoptionState(configDir);
 
-  if (env.GUARD_SYNC_UNMANAGED === "1") {
-    console.log("skip    guard rules check: GUARD_SYNC_UNMANAGED=1 (unmanaged environment)");
-    return 0;
-  }
-
   if (!existsSync(configPath) && !existsSync(manifestPath)) {
+    // An established managed adoption that lost its artifacts is a failure,
+    // not an unmanaged skip — even when the binary is also gone.
+    if (state.adoption === "managed") {
+      console.error("fail    managed guard adoption is missing config.json/common-rules.json; run script/guard-sync.ts sync");
+      return 1;
+    }
     if (!guardOnPath(env)) {
       console.log("skip    guard rules check: guard not adopted and binary not on PATH");
       return 0;
@@ -723,7 +910,7 @@ export function check(env: NodeJS.ProcessEnv = process.env): number {
 
   let status = 0;
   const manifest = readJson<CommonRulesManifest>(manifestPath);
-  if (!manifest || manifest.schema_version !== 1) {
+  if (!manifest || !isValidManifest(manifest)) {
     console.error(`fail    ${manifestPath} missing or invalid; common rules were never adopted`);
     return 1;
   }
@@ -736,8 +923,8 @@ export function check(env: NodeJS.ProcessEnv = process.env): number {
     console.error(`fail    ${configPath} does not match the adopted generation ${gen}`);
     status = 1;
   }
-  if (!existsSync(join(PERSONAL_RULES_ROOT))) {
-    console.error(`fail    personal rules root missing: ${PERSONAL_RULES_ROOT}`);
+  if (!existsSync(join(PERSONAL_RULES_ROOT)) || listRuleFiles(PERSONAL_RULES_ROOT).length === 0) {
+    console.error(`fail    personal rules root missing or empty: ${PERSONAL_RULES_ROOT}`);
     status = 1;
   }
   if (!existsSync(genContent)) {
@@ -795,8 +982,23 @@ export function check(env: NodeJS.ProcessEnv = process.env): number {
 // hook remnants is a failure, not a silent success.
 // ---------------------------------------------------------------------------
 
-export function uninstall(env: NodeJS.ProcessEnv = process.env): number {
+export async function uninstall(env: NodeJS.ProcessEnv = process.env): Promise<number> {
   const configDir = resolveConfigDir(env);
+  // Serialize with sync: without the lock a waiting sync can reinstall the
+  // adoption after uninstall reports success.
+  const releaseLock = await acquireLock(configDir);
+  if (!releaseLock) {
+    console.error("fail    another guard-sync holds the lock; retry uninstall after it finishes");
+    return 1;
+  }
+  try {
+    return await uninstallLocked(env, configDir);
+  } finally {
+    releaseLock();
+  }
+}
+
+async function uninstallLocked(env: NodeJS.ProcessEnv, configDir: string): Promise<number> {
   const binaryPresent = guardOnPath(env);
   const rb = readbackHooksPath(env, configDir);
   const remnants = rb.kind === "guard" || hookFilesPresent(configDir);
@@ -825,12 +1027,44 @@ export function uninstall(env: NodeJS.ProcessEnv = process.env): number {
     }
   }
 
+  // config.json is removed only when it is provably this CLI's output:
+  // byte-identical to the adopted generation's expected content, or — with
+  // no manifest — referencing our generations root. Anything else is a
+  // user-owned file and is preserved for manual cleanup.
+  const configPath = join(configDir, CONFIG_FILE);
+  const manifestPath = join(configDir, MANIFEST_FILE);
+  const manifest = readJson<CommonRulesManifest>(manifestPath);
+  let configOwned = !existsSync(configPath);
+  if (!configOwned) {
+    const content = readFileSync(configPath, "utf8");
+    if (manifest && isValidManifest(manifest)) {
+      configOwned =
+        content ===
+        expectedConfigJson(generationRel(manifest.active_generation), manifest.rule_file_count);
+    } else {
+      try {
+        const parsed = JSON.parse(content) as { rules?: unknown };
+        configOwned =
+          Array.isArray(parsed.rules) &&
+          parsed.rules.some(
+            (r) => typeof r === "string" && r.includes("rules/common-generations"),
+          );
+      } catch {
+        configOwned = false;
+      }
+    }
+  }
+  if (!configOwned) {
+    console.warn(
+      `warn    ${configPath} does not match a known guard-sync generation; preserved — remove it manually if it is stale`,
+    );
+  }
+
   for (const path of [
-    join(configDir, CONFIG_FILE),
+    ...(configOwned ? [configPath] : []),
     join(configDir, MANIFEST_FILE),
     join(configDir, STATE_FILE),
     join(configDir, GEN_ROOT),
-    join(configDir, LOCK_DIR),
   ]) {
     rmSync(path, { recursive: true, force: true });
   }
@@ -855,7 +1089,7 @@ if (import.meta.main) {
       code = check(env);
       break;
     case "uninstall":
-      code = uninstall(env);
+      code = await uninstall(env);
       break;
     default:
       usage();
