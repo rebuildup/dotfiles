@@ -1,0 +1,39 @@
+{
+  "schema_version": 1,
+  "title": "Limit direct files in a directory",
+  "summary": "Reject a staged directory containing more than 10 direct tracked files.",
+  "scope": {
+    "include": [
+      "**"
+    ]
+  },
+  "checks": [
+    {
+      "engine": "builtin",
+      "checker": "tree.child-count",
+      "granularity": "project-global",
+      "config": {
+        "max_children": 10,
+        "count_files": true,
+        "count_directories": false,
+        "include_root": false
+      }
+    }
+  ],
+  "examples": {
+    "valid": [
+      {
+        "path": "src/components/",
+        "note": "10 direct staged files are permitted."
+      }
+    ],
+    "invalid": [
+      {
+        "path": "src/components/",
+        "note": "11 direct staged files are rejected."
+      }
+    ]
+  },
+  "message": "{path}: too many direct files; group by responsibility or remove redundant files",
+  "required": true
+}
