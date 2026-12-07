@@ -8,7 +8,7 @@
  */
 
 import { constants as osConstants } from "node:os";
-import { accessSync, constants as fsConstants, existsSync } from "node:fs";
+import { accessSync, constants as fsConstants, existsSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import { isPlainObject } from "./contract.ts";
 import { AgentError, EXIT_RUNTIME } from "./errors.ts";
@@ -237,6 +237,36 @@ function readInlineConfig(env: Record<string, string>, name: string): Record<str
   return {};
 }
 
+/** The skill-graph candidate a machine is trialling, if one is installed.
+ *
+ * pc-setup installs a release candidate under the state directory
+ * (rebuildup/pc-setup#445). The agent must run THAT binary while it is
+ * under trial, and SKILL_GRAPH_BIN is the contract the hook honours
+ * (rebuildup/skill-graph#600) — so the launch route points the hook at
+ * it. The newest version wins: a candidate is replaced, not accumulated.
+ */
+export function skillGraphCandidate(): string | undefined {
+  const root = join(
+    process.env.XDG_STATE_HOME || join(process.env.HOME || "", ".local", "state"),
+    "pc-setup",
+    "skill-graph-candidate",
+  );
+  if (!existsSync(root)) return undefined;
+  let versions: string[];
+  try {
+    versions = readdirSync(root);
+  } catch {
+    return undefined;
+  }
+  const candidates = versions
+    .filter((name) => existsSync(join(root, name, "skill-graph")))
+    .sort();
+  const newest = candidates[candidates.length - 1];
+  if (!newest) return undefined;
+  const binary = join(root, newest, "skill-graph");
+  return existsSync(binary) ? binary : undefined;
+}
+
 export async function finalize(plan: ExecStagePlan): Promise<number> {
   const baseline = new Set(plan.baseline ?? Object.keys(process.env));
   const keep = plan.keep;
@@ -255,6 +285,14 @@ export async function finalize(plan: ExecStagePlan): Promise<number> {
     } else {
       env[name] = value;
     }
+  }
+
+  // A candidate under trial runs instead of the installed release. An
+  // explicit SKILL_GRAPH_BIN in the environment wins: it is the owner's
+  // own choice.
+  if (!env.SKILL_GRAPH_BIN) {
+    const candidate = skillGraphCandidate();
+    if (candidate) env.SKILL_GRAPH_BIN = candidate;
   }
 
   for (const name of plan.unset) {
