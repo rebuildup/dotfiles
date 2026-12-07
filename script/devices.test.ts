@@ -1,6 +1,7 @@
 import {expect, test} from 'bun:test';
 import {validateNode, validateRegistry, renderSSH, assertIdentity,preflightSSH,installSSH,identityCommand,localInstance,includeDirective,managedIncludeState,replaceManagedInclude} from './devices';
 const node = {id:'wsl',label:'Ubuntu',os:'linux',instanceId:'306ab9474cff458ca563e7807ded1da5',host:'100.118.123.62',port:2222,user:'basic',hostKey:'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIB7vsV/ZP4V/Z1+MyVUCRAomZRpDsMWUm6A2rzOFv7ce',session:'default'};
+const node2 = {id:'hoody',label:'Hoody',os:'linux',instanceId:'aa11bb22cc33dd44ee55ff66aa77bb88',host:'hoody.example.ts.net',port:22,user:'root',hostKey:'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIB7vsV/ZP4V/Z1+MyVUCRAomZRpDsMWUm6A2rzOFv7cf',session:'hoody'};
 test('rejects SSH config and command injection before effects',()=>{
  for(const patch of [{host:'ok\nProxyCommand evil'},{user:'$(id)'},{session:'a;id'},{id:'../x'},{hostKey:'ssh-ed25519 nope'},{port:0},{os:'other'},{privateKey:'secret'}]) expect(()=>validateNode({...node,...patch})).toThrow();
 });
@@ -50,13 +51,13 @@ unixTest('real CLI sync is idempotent, isolates foreign profiles and rejects wro
  const dir=mkdtempSync(join(tmpdir(),'devices-test-')),home=join(dir,'home'),bin=join(dir,'bin');
  mkdirSync(home);mkdirSync(bin);
  const registry=join(dir,'registry.json'),db=join(dir,'profiles.json'),calls=join(dir,'calls');
- writeFileSync(registry,JSON.stringify([{secretKey:'DEVICE_WSL',secretValue:JSON.stringify(node)}]));
+ writeFileSync(registry,JSON.stringify([{secretKey:'DEVICE_WSL',secretValue:JSON.stringify(node)},{secretKey:'DEVICE_HOODY',secretValue:JSON.stringify(node2)}]));
  const foreign={id:'foreign',label:'Keep',target:'untouched',session:'default',enabled:true};
  writeFileSync(db,JSON.stringify([foreign]));
  const prelude=`#!/usr/bin/env bun\nimport{readFileSync as read,writeFileSync as write,appendFileSync as append,existsSync}from'node:fs';\nconst args=process.argv.slice(2);append(${JSON.stringify(calls)},JSON.stringify(args)+'\\n');\n`;
  writeFileSync(join(bin,'infisical'),prelude+`if(!args.includes('--domain=https://secrets.rebuildup.dev/api')||!args.includes('--env=dev')||!args.includes('--path=/devices')||!args.includes('--include-imports=false')||!args.includes('--secret-overriding=false'))process.exit(1);console.log(read(${JSON.stringify(registry)},'utf8'));`,{mode:0o755});
- writeFileSync(join(bin,'ssh'),prelude+`if(existsSync(${JSON.stringify(join(dir,'offline'))}))process.exit(255);console.log(args.at(-1).includes('status server')?'status: running':'Linux\\nbasic\\n306ab9474cff458ca563e7807ded1da5');`,{mode:0o755});
- writeFileSync(join(bin,'herdr'),prelude+`const f=${JSON.stringify(db)},p=JSON.parse(read(f,'utf8'));if(args[1]==='list')console.log(JSON.stringify(p));else if(args[1]==='add'){p.push({id:'managed',label:args.at(-1),target:args[2],session:args[4],enabled:true});write(f,JSON.stringify(p));}else if(args[1]==='remove')write(f,JSON.stringify(p.filter(x=>x.id!==args[2])));else if(args[1]==='disable'||args[1]==='enable'){p.find(x=>x.id===args[2]).enabled=args[1]==='enable';write(f,JSON.stringify(p));}else process.exit(1);`,{mode:0o755});
+ writeFileSync(join(bin,'ssh'),prelude+`const t=args.find(a=>/^device-/.test(a));const ids={'device-wsl':'Linux\\nbasic\\n306ab9474cff458ca563e7807ded1da5','device-hoody':'Linux\\nroot\\naa11bb22cc33dd44ee55ff66aa77bb88'};if(existsSync(${JSON.stringify(join(dir,'offline'))})||existsSync(${JSON.stringify(dir)}+'/offline-'+t))process.exit(255);console.log(args.at(-1).includes('status server')?'status: running':ids[t]);`,{mode:0o755});
+ writeFileSync(join(bin,'herdr'),prelude+`const f=${JSON.stringify(db)},p=JSON.parse(read(f,'utf8'));if(args[1]==='list')console.log(JSON.stringify(p));else if(args[1]==='add'){p.push({id:'managed-'+args[2],label:args.at(-1),target:args[2],session:args[4],enabled:true});write(f,JSON.stringify(p));}else if(args[1]==='remove')write(f,JSON.stringify(p.filter(x=>x.id!==args[2])));else if(args[1]==='disable'||args[1]==='enable'){p.find(x=>x.id===args[2]).enabled=args[1]==='enable';write(f,JSON.stringify(p));}else process.exit(1);`,{mode:0o755});
  // chmod explicitly: a leaked fs module mock from another test file can drop
  // the {mode} option, leaving the stubs non-executable (execvp then skips
  // them and the REAL binaries run).
@@ -68,7 +69,7 @@ unixTest('real CLI sync is idempotent, isolates foreign profiles and rejects wro
   const first=runSync();expect(first.stderr.toString()).toContain('recovered stale devices lock from dead process 2147483647');expect(first.exitCode).toBe(0);
   const conf=readFileSync(join(home,'.ssh/devices.conf'),'utf8');expect(conf).toEndWith('Host *\n');
   expect(runSync().exitCode).toBe(0);
-  expect(JSON.parse(readFileSync(db,'utf8'))).toHaveLength(2);
+  expect(JSON.parse(readFileSync(db,'utf8'))).toHaveLength(3);
   mkdirSync(lock);writeFileSync(join(lock,'pid'),String(process.pid));
   const blocked=runSync(['list']);expect(blocked.exitCode).toBe(1);expect(blocked.stderr.toString()).toContain(`pid ${process.pid}`);
   expect(readFileSync(join(lock,'pid'),'utf8')).toBe(String(process.pid));rmSync(lock,{recursive:true});
@@ -76,21 +77,27 @@ unixTest('real CLI sync is idempotent, isolates foreign profiles and rejects wro
   expect(runSync(['check','wsl']).exitCode).toBe(0);
   expect(readFileSync(calls,'utf8')).not.toContain('"machine"');
   expect(readFileSync(calls,'utf8')).not.toContain('status server');
-  writeFileSync(join(dir,'offline'),'');writeFileSync(calls,'');
-  expect(runSync().exitCode).toBe(1);
-  expect(JSON.parse(readFileSync(db,'utf8'))[1].enabled).toBe(true);
+  // An unreachable device is reported `unavailable` and must not block or
+  // disable the reachable device's registration.
+  writeFileSync(join(dir,'offline-device-wsl'),'');writeFileSync(calls,'');
+  const partial=runSync();expect(partial.exitCode).toBe(1);
+  expect(partial.stderr.toString()).toContain('wsl: unavailable');
+  expect(partial.stdout.toString()).toContain('hoody: unchanged');
+  const kept=JSON.parse(readFileSync(db,'utf8'));
+  expect(kept.find((p:{target:string})=>p.target==='device-wsl')?.enabled).toBe(true);
+  expect(kept.find((p:{target:string})=>p.target==='device-hoody')?.enabled).toBe(true);
   expect(readFileSync(calls,'utf8')).not.toContain('"disable"');
-  rmSync(join(dir,'offline'));
+  rmSync(join(dir,'offline-device-wsl'));
   const ownership=join(home,'.local/state/dotfiles/devices/profiles.json');
   const interrupted=JSON.parse(readFileSync(ownership,'utf8'));interrupted.wsl.profileId='';
   writeFileSync(ownership,JSON.stringify(interrupted));
   const interruptedRun=runSync();expect(interruptedRun.exitCode).toBe(1);expect(interruptedRun.stderr.toString()).toContain('remove the unclaimed profile explicitly');
-  expect(JSON.parse(readFileSync(db,'utf8'))).toHaveLength(2);
-  expect(JSON.parse(readFileSync(db,'utf8'))[1].enabled).toBe(true);
-  interrupted.wsl.profileId='managed';writeFileSync(ownership,JSON.stringify(interrupted));
+  expect(JSON.parse(readFileSync(db,'utf8'))).toHaveLength(3);
+  expect(JSON.parse(readFileSync(db,'utf8')).find((p:{target:string})=>p.target==='device-wsl')?.enabled).toBe(true);
+  interrupted.wsl.profileId='managed-device-wsl';writeFileSync(ownership,JSON.stringify(interrupted));
   expect(readFileSync(join(home,'.ssh/config'),'utf8').match(/Include/g)).toHaveLength(1);
   writeFileSync(registry,JSON.stringify([{secretKey:'DEVICE_WSL',secretValue:JSON.stringify({...node,instanceId:'00000000000000000000000000000000'})}]));
-  const mismatch=runSync();expect(mismatch.exitCode).toBe(1);expect(mismatch.stderr.toString()).toContain('instance mismatch');
+  const mismatch=runSync();expect(mismatch.exitCode).toBe(1);expect(mismatch.stderr.toString()).toContain('instance mismatch');expect(mismatch.stderr.toString()).toContain('wsl: rejected');
   expect(JSON.parse(readFileSync(db,'utf8'))).toEqual([foreign]);
   writeFileSync(registry,'null');expect(runSync().exitCode).toBe(0);
   expect(JSON.parse(readFileSync(db,'utf8'))).toEqual([foreign]);

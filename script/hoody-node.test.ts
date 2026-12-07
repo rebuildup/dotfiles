@@ -250,6 +250,23 @@ test('resolve_ids derives project/computer ids from the device record host', () 
   } finally { s.cleanup(); }
 });
 
+test('ids prints the resolved project/computer pair for agent hoody', () => {
+  const s = setup(liveDoc());
+  try {
+    const device = JSON.stringify({
+      id: 'hoody',
+      host: `${'a'.repeat(24)}-${'b'.repeat(24)}-ssh.test.computers.hoody.com`,
+    });
+    const r = run(['ids'], {
+      HOODY_NODE_DEVICE_JSON: device,
+      HOODY_NODE_PROJECT_ID: null,
+      HOODY_NODE_COMPUTER_ID: null,
+    }, s.dir);
+    expect(r.status).toBe(0);
+    expect(r.stdout.trim()).toBe(`${'a'.repeat(24)} ${'b'.repeat(24)}`);
+  } finally { s.cleanup(); }
+});
+
 test('secret-bearing hoody output never reaches script stdout/stderr', () => {
   const driftedDoc = {etag: 'file:v6', file_version: 6, default: 'allow', enable_proxy: true, groups: {}, permissions: {}};
   const s = setup(driftedDoc, liveDoc());

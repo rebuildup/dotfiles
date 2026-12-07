@@ -55,6 +55,7 @@ import {
   cmdFallback,
   cmdGuide,
   cmdHelpJson,
+  cmdHoody,
   cmdList,
   cmdModels,
   cmdRoutes,
@@ -124,6 +125,13 @@ async function main(argv: string[]): Promise<number> {
       return cmdGuide(argv.slice(1));
     }
     return cmdRoutes(config, argv.slice(1));
+  }
+
+  // `agent hoody …` — Hoody dev-node headless jobs (dotfiles#320). Kept out
+  // of the harness/provider grammar like guide/routes; a configured harness
+  // named `hoody` always wins.
+  if (first === "hoody" && !(first in config.harnesses)) {
+    return cmdHoody(argv.slice(1));
   }
 
   const action = parseArgs(argv);
