@@ -41,6 +41,13 @@ fi
 exit 0
 `);
   chmodSync(stub, 0o755);
+  // cmdCheck probes `which hoody` / `which infisical` before the stubbed
+  // hoody-node; CI runners lack both, so provide inert PATH stubs.
+  for (const tool of ['hoody', 'infisical']) {
+    const p = join(bin, tool);
+    writeFileSync(p, '#!/usr/bin/env bash\nexit 0\n');
+    chmodSync(p, 0o755);
+  }
   writeFileSync(join(dir, 'job-get.json'), '{"job":{"status":"running","outcome":"running"}}');
   const env = {
     ...process.env,
@@ -139,21 +146,30 @@ test('hoody check classifies host states without wrapping', () => {
     // Auth failure from the probe -> unauthenticated.
     const dir2 = s.dir;
     writeFileSync(join(dir2, 'argv.log'), '');
+    const checkEnv = (extra: Record<string, string>) => ({
+      ...process.env,
+      AGENT_HOODY_NODE: join(dir2, 'bin', 'hoody-node'),
+      AGENT_STATE_DIR: s.state,
+      AGENT_HOODY_NO_WRAP: '1',
+      STUB_DIR: dir2,
+      PATH: `${join(dir2, 'bin')}:${process.env.PATH}`,
+      ...extra,
+    });
     const auth = spawnSync(process.execPath, [AGENT, 'hoody', 'check', '--json'], {
-      env: {...process.env, AGENT_HOODY_NODE: join(dir2, 'bin', 'hoody-node'), AGENT_STATE_DIR: s.state, AGENT_HOODY_NO_WRAP: '1', STUB_DIR: dir2, STUB_WHOAMI_ERR: 'Error [401] unauthorized: invalid token', PATH: process.env.PATH},
+      env: checkEnv({STUB_WHOAMI_ERR: 'Error [401] unauthorized: invalid token'}),
       encoding: 'utf8',
     });
     expect(auth.status).not.toBe(0);
     expect(JSON.parse(auth.stdout).state).toBe('unauthenticated');
     // Computer id resolution failure -> unauthenticated.
     const noIds = spawnSync(process.execPath, [AGENT, 'hoody', 'check', '--json'], {
-      env: {...process.env, AGENT_HOODY_NODE: join(dir2, 'bin', 'hoody-node'), AGENT_STATE_DIR: s.state, AGENT_HOODY_NO_WRAP: '1', STUB_DIR: dir2, STUB_IDS_FAIL: '1', PATH: process.env.PATH},
+      env: checkEnv({STUB_IDS_FAIL: '1'}),
       encoding: 'utf8',
     });
     expect(JSON.parse(noIds.stdout).state).toBe('unauthenticated');
     // Missing hoody-node -> not-installed.
     const missing = spawnSync(process.execPath, [AGENT, 'hoody', 'check', '--json'], {
-      env: {...process.env, AGENT_HOODY_NODE: join(dir2, 'bin', 'nope'), AGENT_STATE_DIR: s.state, AGENT_HOODY_NO_WRAP: '1', PATH: process.env.PATH},
+      env: {...checkEnv({}), AGENT_HOODY_NODE: join(dir2, 'bin', 'nope')},
       encoding: 'utf8',
     });
     expect(JSON.parse(missing.stdout).state).toBe('not-installed');
