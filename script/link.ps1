@@ -120,6 +120,16 @@ function Test-SameLinkTarget {
     return (& $normalize $Actual) -eq (& $normalize $Expected)
 }
 
+# True when $Actual resolves inside this repo's home/ payload — proof the
+# link was created by an earlier dotfiles layout and is safe to retarget.
+function Test-UnderSourceRoot {
+    param([string]$Actual)
+    $normalize = { param($p) [System.IO.Path]::GetFullPath($p).TrimEnd('\').ToLowerInvariant() }
+    $root = & $normalize $SourceRoot
+    $path = & $normalize $Actual
+    return $path.StartsWith("$root\") -or $path -eq $root
+}
+
 foreach ($entry in $entries) {
     $relative = $entry.Relative
     $sourceRel = $entry.SourceRel
@@ -181,6 +191,12 @@ foreach ($entry in $entries) {
         if (Test-SameLinkTarget -Actual $actual -Expected $source) {
             Add-Result -State 'linked' -Relative $relative
         }
+        elseif (Test-UnderSourceRoot -Actual $actual) {
+            # Stale dotfiles-managed link: the source layout moved (e.g. the
+            # manifest restructure). It points inside this repo's home/
+            # payload, so it is provably ours and may be retargeted.
+            Add-Result -State 'stale' -Relative $relative -Source $source -Detail "points to $actual"
+        }
         else {
             Add-Result -State 'conflict' -Relative $relative -Detail "symlink points to $actual (expected $source)"
         }
@@ -223,6 +239,22 @@ foreach ($result in $results) {
             }
         }
         'linked' { Write-Host ("ok         {0}" -f $line) }
+        'stale' {
+            if (-not $Apply) {
+                Write-Host ("would-link {0} (relocate stale managed link)" -f $line)
+                break
+            }
+            $target = Join-Path $HomeDir ($line -replace '/', '\')
+            try {
+                Remove-Item -LiteralPath $target -Force -ErrorAction Stop
+                New-Item -ItemType SymbolicLink -Path $target -Target $result.Source -ErrorAction Stop | Out-Null
+                Write-Host ("relocated {0} -> {1}" -f $line, $result.Source)
+            }
+            catch {
+                Write-Host ("error      {0}: {1} (enable Developer Mode or use an elevated shell)" -f $line, $_.Exception.Message)
+                $failed++
+            }
+        }
         'identical' { Write-Host ("identical  {0}  ({1})" -f $line, $result.Detail) }
         'skip' { Write-Host ("skip       {0}  ({1})" -f $line, $result.Detail) }
         'conflict' { Write-Host ("conflict   {0}  ({1})" -f $line, $result.Detail); $failed++ }

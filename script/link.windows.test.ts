@@ -153,6 +153,22 @@ describeWin("link.ps1 (Windows adoption adapter)", () => {
     });
   });
 
+  test("a stale symlink into the repo's home/ payload is relocated, not a conflict", () => {
+    withTemp((root) => {
+      const repo = makeRepo(root, { initSubmodule: true });
+      const home = join(root, "home");
+      mkdirSync(home);
+      // Old mirror-layout link: points inside home/ but at a pre-manifest path.
+      const stale = join(repo, "home", ".gitconfig");
+      writeFileSync(stale, "[user]\n\tname = stale\n");
+      Bun.spawnSync(["pwsh", "-NoProfile", "-Command", `New-Item -ItemType SymbolicLink -Path '${join(home, ".gitconfig")}' -Target '${stale}' | Out-Null`]);
+      const r = link(repo, home, "-Apply");
+      expect(r.code).toBe(0);
+      expect(r.out).toContain("relocated .gitconfig");
+      expect(realpathSync.native(join(home, ".gitconfig"))).toBe(realpathSync.native(join(repo, "home", "git", "gitconfig")));
+    });
+  });
+
   test("an uninitialized submodule unit is skipped, not linked to an empty directory", () => {
     withTemp((root) => {
       const repo = makeRepo(root, { initSubmodule: false });

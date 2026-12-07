@@ -47,6 +47,32 @@ if [[ -e "$conflict_home/.config/git/ignore" || -L "$conflict_home/.config/git/i
   exit 1
 fi
 
+# A symlink into this repo's home/ payload is a stale dotfiles-managed link
+# left by the pre-manifest layout: link must retarget it, not conflict.
+stale_home="$tmp/stale-home"
+mkdir -p "$stale_home"
+ln -s "$repo_root/home/.gitconfig" "$stale_home/.gitconfig"
+
+HOME="$stale_home" "$repo_root/script/link" >/dev/null
+if [[ "$(readlink "$stale_home/.gitconfig")" != "$repo_root/home/git/gitconfig" ]]; then
+  printf 'link did not relocate the stale managed .gitconfig link\n' >&2
+  exit 1
+fi
+
+# A symlink to a foreign path must still conflict rather than be retargeted.
+foreign_home="$tmp/foreign-home"
+mkdir -p "$foreign_home"
+ln -s "$tmp/elsewhere" "$foreign_home/.gitconfig"
+
+if HOME="$foreign_home" "$repo_root/script/link"; then
+  printf 'link unexpectedly succeeded with a foreign symlink conflict\n' >&2
+  exit 1
+fi
+if [[ "$(readlink "$foreign_home/.gitconfig")" != "$tmp/elsewhere" ]]; then
+  printf 'link modified a foreign symlink\n' >&2
+  exit 1
+fi
+
 # A top-level managed unit whose name contains a space must link as one unit,
 # never split into word fragments by unit-name handling in link and check.
 spaced_repo="$(cd "$tmp" && pwd -P)/spaced-repo"

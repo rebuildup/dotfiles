@@ -31,8 +31,13 @@ while IFS= read -r -d '' entry; do
     continue
   fi
 
-  if [[ "$(readlink "$target")" != "$source" ]]; then
-    printf 'drift   %s -> %s (expected %s)\n' "$target" "$(readlink "$target")" "$source" >&2
+  current="$(readlink "$target")"
+  if [[ "$current" != "$source" ]]; then
+    if [[ "$current" == "$source_root" || "$current" == "$source_root"/* ]]; then
+      printf 'stale   %s -> %s (managed source moved; run script/link)\n' "$target" "$current" >&2
+    else
+      printf 'drift   %s -> %s (expected %s)\n' "$target" "$current" "$source" >&2
+    fi
     status=1
     continue
   fi
