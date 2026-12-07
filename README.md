@@ -277,6 +277,7 @@ entry point; the configuration itself lives once under `home/vimfiles/`:
 - [`ADR-0011`](docs/adr/ADR-0011.md) — one owner per global Agent Skill placement (dotfiles, app updaters, projects)
 - [`ADR-0024`](docs/adr/ADR-0024.md) — boundary between dotfiles and the independent global development-rules enforcement tool
 - [`ADR-0025`](docs/adr/ADR-0025.md) — responsibility-grouped `home/` sources with manifest-driven `$HOME` mapping
+- [`ADR-0026`](docs/adr/ADR-0026.md) — guard adoption contract: config dir, rule roots, and hook activation
 - [`dotfiles survey`](docs/research/dotfiles-survey.md)
 
 ### デバイスへの SSH / Herdr 接続
