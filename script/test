@@ -209,6 +209,27 @@ if [[ "$(readlink "$dotdot_stale_home/.gitconfig")" != "$repo_root/home/git/gitc
   exit 1
 fi
 
+# A `..` that follows a symlinked directory resolves to a different file on
+# disk even when the lexical path spells the old mirror source: the link is
+# foreign and must conflict, never be retargeted.
+attack_repo="$tmp/attack-repo"
+mkdir -p "$attack_repo/home/git" "$tmp/attack-real"
+cp -R "$repo_root/script" "$attack_repo/script"
+printf '.gitconfig\tgit/gitconfig\n' > "$attack_repo/home/manifest"
+printf '[user]\n' > "$attack_repo/home/git/gitconfig"
+ln -s "$tmp/attack-real" "$attack_repo/jump"
+attack_home="$tmp/attack-home"
+mkdir -p "$attack_home"
+ln -s "$attack_repo/jump/../home/.gitconfig" "$attack_home/.gitconfig"
+if HOME="$attack_home" "$attack_repo/script/link" >/dev/null 2>&1; then
+  printf 'link retargeted a foreign symlink hidden behind a symlinked .. component\n' >&2
+  exit 1
+fi
+if [[ "$(readlink "$attack_home/.gitconfig")" != "$attack_repo/jump/../home/.gitconfig" ]]; then
+  printf 'link modified the foreign symlink\n' >&2
+  exit 1
+fi
+
 # Manifest validation is fail closed for both consumers: a missing source, a
 # duplicate destination, a malformed line, and an unsafe ../ path each abort
 # link and check instead of silently dropping the entry.

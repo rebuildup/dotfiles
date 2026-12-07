@@ -133,6 +133,11 @@ foreach ($line in (Get-Content -LiteralPath $ManifestPath)) {
         $manifestFailed = $true
         continue
     }
+    # The validator accepts both separator styles, but `$HomeDir` joins and
+    # the duplicate check below treat `.config/git/ignore` and
+    # `.config\git\ignore` as the same Windows path. Normalize to `/` before
+    # either use so equivalent spellings are rejected up front.
+    $dest = $dest -replace '\\', '/'
     if ($seenDests.ContainsKey($dest)) {
         [Console]::Error.WriteLine("manifest line ${lineNo}: duplicate destination '$dest'")
         $manifestFailed = $true
@@ -163,9 +168,9 @@ if ($entries.Count -eq 0) {
 $results = [System.Collections.Generic.List[object]]::new()
 
 function Add-Result {
-    param([string]$State, [string]$Relative, [string]$Detail = '', [string]$Source = '', [bool]$IsDirectory = $false)
+    param([string]$State, [string]$Relative, [string]$Detail = '', [string]$Source = '', [bool]$IsDirectory = $false, [string]$LinkTarget = '')
     $results.Add([pscustomobject]@{
-            State = $State; Relative = $Relative; Detail = $Detail; Source = $Source; IsDirectory = $IsDirectory
+            State = $State; Relative = $Relative; Detail = $Detail; Source = $Source; IsDirectory = $IsDirectory; LinkTarget = $LinkTarget
         })
 }
 
@@ -258,7 +263,7 @@ foreach ($entry in $entries) {
             # Stale dotfiles-managed link: the source layout moved (e.g. the
             # manifest restructure). It points at this destination's exact
             # pre-manifest mirror source, so it is provably ours.
-            Add-Result -State 'stale' -Relative $relative -Source $source -Detail "points to $actual"
+            Add-Result -State 'stale' -Relative $relative -Source $source -Detail "points to $actual" -LinkTarget $actual
         }
         else {
             Add-Result -State 'conflict' -Relative $relative -Detail "symlink points to $actual (expected $source)"
@@ -308,13 +313,43 @@ foreach ($result in $results) {
                 break
             }
             $target = Join-Path $HomeDir ($line -replace '/', '\')
+            # Planning ran earlier in this same invocation; re-read the
+            # destination and require it to still be the recorded stale
+            # managed link before removing it.
+            $current = Get-Item -LiteralPath $target -Force -ErrorAction SilentlyContinue
+            $stillStale = $false
+            if ($current -and $current.LinkType -eq 'SymbolicLink') {
+                $actualNow = [string]($current.Target | Select-Object -First 1)
+                if (-not [System.IO.Path]::IsPathRooted($actualNow)) { $actualNow = Join-Path (Split-Path -Parent $target) $actualNow }
+                $stillStale = (Test-SameLinkTarget -Actual $actualNow -Expected $result.LinkTarget)
+            }
+            if (-not $stillStale) {
+                Write-Host ("conflict   {0}  (changed since plan; left untouched)" -f $line)
+                $failed++
+                break
+            }
+            # Build the replacement at a sibling temp path first: if symlink
+            # creation is not permitted the existing link stays untouched,
+            # and a later failure leaves a recoverable link instead of an
+            # absent destination.
+            $tmpLink = "$target.dotfiles-tmp-$([guid]::NewGuid().ToString('N'))"
+            try {
+                New-Item -ItemType SymbolicLink -Path $tmpLink -Target $result.Source -ErrorAction Stop | Out-Null
+            }
+            catch {
+                Write-Host ("error      {0}: {1} (existing link preserved; enable Developer Mode or use an elevated shell)" -f $line, $_.Exception.Message)
+                $failed++
+                break
+            }
             try {
                 Remove-Item -LiteralPath $target -Force -ErrorAction Stop
-                New-Item -ItemType SymbolicLink -Path $target -Target $result.Source -ErrorAction Stop | Out-Null
+                Move-Item -LiteralPath $tmpLink -Destination $target -ErrorAction Stop
                 Write-Host ("relocated {0} -> {1}" -f $line, $result.Source)
             }
             catch {
-                Write-Host ("error      {0}: {1} (enable Developer Mode or use an elevated shell)" -f $line, $_.Exception.Message)
+                $kept = Test-Path -LiteralPath $tmpLink
+                $hint = if ($kept) { "; replacement preserved at $tmpLink" } else { '' }
+                Write-Host ("error      {0}: {1}$hint (enable Developer Mode or use an elevated shell)" -f $line, $_.Exception.Message)
                 $failed++
             }
         }

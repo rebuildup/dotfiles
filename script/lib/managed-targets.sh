@@ -115,6 +115,24 @@ managed_normalize_path() {
   fi
 }
 
+# Resolve an absolute path to its physical location even when its tail does
+# not exist: cd -P the deepest existing ancestor (which resolves every
+# symlink on disk), then fold the remaining components lexically. `..` can
+# only cancel components that cannot be live symlinks — anything still
+# unresolved stays literal — so a `..` that follows a symlinked directory
+# resolves to the real on-disk location instead of the string-level one.
+managed_physical_path() {
+  local path="$1" probe base rest
+  probe="$path"
+  while [[ "$probe" != "/" && ! -d "$probe" ]]; do
+    probe="${probe%/*}"
+    [[ -z "$probe" ]] && probe="/"
+  done
+  base="$(cd -P "$probe" 2>/dev/null && pwd)" || return 1
+  rest="${path#"$probe"}"
+  managed_normalize_path "$base$rest"
+}
+
 # Resolve a symlink's target to a canonical absolute path without requiring
 # the target to exist: the pre-manifest sources were removed by the
 # restructure, so old managed links are expected to dangle.
@@ -125,19 +143,20 @@ managed_link_target() {
     dir="$(cd -P "$(dirname "$link")" 2>/dev/null && pwd)" || return 1
     target="$dir/$target"
   fi
-  managed_normalize_path "$target"
+  managed_physical_path "$target"
 }
 
 # True only when the link at $1 resolves to exactly the pre-manifest mirror
 # source for destination $3 under $2 — i.e. home/<dest>, the path the old
-# layout used for that same managed entry. Anything else, including other
-# payloads under home/ or paths that reach it through `..`, is foreign and
-# must keep conflicting.
+# layout used for that same managed entry. The comparison is physical, not
+# lexical: a `..` that crosses a symlinked directory resolves to a different
+# file on disk and stays foreign. Anything else, including other payloads
+# under home/ or paths that reach it through `..`, must keep conflicting.
 managed_is_stale_source() {
   local link="$1" source_root="$2" relative="$3"
   local canonical expected
   canonical="$(managed_link_target "$link")" || return 1
-  expected="$(managed_normalize_path "$source_root/$relative")"
+  expected="$(managed_physical_path "$source_root/$relative")" || return 1
   [[ "$canonical" == "$expected" ]]
 }
 
@@ -147,10 +166,17 @@ managed_is_stale_source() {
 # validated manifest.
 managed_sources() {
   local source_root="$1"
-  local dest src source
+  local line dest src source
 
-  while IFS=$'\t' read -r dest src; do
-    [[ -z "${dest:-}" || "$dest" == \#* || -z "${src:-}" ]] && continue
+  # Same EOF handling as managed_validate: `read` fails on an unterminated
+  # final record, so the `|| [[ -n "$line" ]]` guard keeps that record.
+  while IFS= read -r line || [[ -n "$line" ]]; do
+    [[ -z "$line" || "$line" == \#* ]] && continue
+    dest="${line%%$'\t'*}"
+    src="${line#*$'\t'}"
+    if [[ "$dest" == "$line" || "$src" == "$line" || -z "$dest" || -z "$src" || "$src" == *$'\t'* ]]; then
+      continue
+    fi
     managed_is_platform_owned "$dest" && continue
     source="$source_root/$src"
     if [[ ! -e "$source" && ! -L "$source" ]]; then
