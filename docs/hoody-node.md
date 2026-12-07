@@ -282,7 +282,9 @@ dotfiles clone with `home/` links applied (`.gitconfig`, `.config/*`).
   `/home/user` (`HOODY_NODE_WORKSPACE_ROOT`), and writable by the agent
   user — checked over SSH or the Kit terminal (`--via kit`) before
   `agent headless start`. Passthrough args cannot rebind `--cwd`,
-  `--config-dir`, or the computer id.
+  `--config-dir`, or the computer id; `agent hoody` additionally pins
+  `--model hoody-ai/hoody-free` and refuses model/workflow/billing
+  switches before launch.
 
 ## WSL / Windows SSH path (verified 2026-12-06)
 
@@ -343,25 +345,54 @@ Two distinct daily surfaces now exist; they are not interchangeable:
   (`User=user`, `Restart=on-failure`,
   `herdr --session hoody server`, socket
   `/home/user/.config/herdr/sessions/hoody/herdr.sock`). SSH management
-  lands as `root`; the session and all panes run as `user`. `devices
-  sync` registers it like any other device (`DEVICE_HOODY.session =
-  "hoody"`); `devices herdr hoody` and `herdr --machine <profile>` reach
-  the same session. Verified live: `api snapshot`, workspace create /
-  list / close, `pane send-text`+`send-keys`+`read` executing
-  `echo HOODY_PANE_OK; hostname; id -un` → `user@hoody-54lpcq` / `user`.
+  lands as `root`; the session and all panes run as `user`. The unit is
+  managed state: `config/devnodes/hoody/hoody-herdr.service` is the
+  checked-in definition and `script/hoody-node service install`
+  converges it over SSH — byte-compares the remote unit, rewrites +
+  `daemon-reload` + `enable` + `restart` only on drift, and starts the
+  unit if it is not active (verified live 2026-12-07: `unchanged`,
+  `enabled`/`active`; `systemctl restart` recovered the socket and the
+  managed-profile session while `hoody-daemon.service` stayed active).
+  `devices sync` registers the machine like any other device
+  (`DEVICE_HOODY.session = "hoody"` → managed profile
+  `eac12154…` "Hoody dev node"); `devices herdr hoody` and
+  `herdr --machine <profile>` reach the same session. Verified live:
+  `api snapshot`, workspace create / list / close, `pane
+  send-text`+`send-keys`+`read` executing `echo MANAGED_OK; hostname;
+  id -un` → `user@hoody-54lpcq` / `user`, and a fresh snapshot after
+  the ops (reconnect persistence).
 - **Hoody headless jobs** — `agent hoody` (script/agent/hoody.ts). The
   job is owned server-side by the Hoody computer on the free model
   (`hoody-ai/hoody-free`); it is NOT a Herdr pane worker and NOT an
   agents.toml route. Commands: `dispatch --cwd <ws> [--fix] [--via
-  ssh|kit] (--prompt <t>|--workflow <w>)`, `status|result|cancel
+  ssh|kit] [--timeout-ms <ms>] --prompt <t>`, `status|result|cancel
   <job-id>`, `list`, `check [--json]`. All transport/preflight/id
-  resolution/kit auth delegates to `script/hoody-node`; Kit credentials
+  resolution/kit auth delegates to `script/hoody-node`; secrets
   self-wrap via `infisical run --path /hoody` when
   `HOODY_PROXY_JWT_SECRET` is not already injected, so daily use is a
-  single command. Job records under `~/.local/state/agent/hoody/` bind
-  job id → workspace/via/model; `cancel` refuses finished jobs.
+  single command — including `check`, which self-wraps first and only
+  falls back to the unwrapped classifier (reporting the failing layer)
+  when no Infisical session exists.
+  - **Free-tier pinning**: dispatch always passes `--model
+    hoody-ai/hoody-free` explicitly; `--model`, `--workflow`,
+    `--inputs`, `--agent-realm`, and passthrough equivalents are
+    refused before launch — paid models and billing switches cannot be
+    selected through this entry.
+  - **Job records are device-local**: `~/.local/state/agent/hoody/`
+    binds job id → cwd/via/model **and the computer id** resolved from
+    `DEVICE_HOODY` at dispatch time. `status`/`result`/`cancel` refuse
+    when the registry now resolves to a different computer, and records
+    predating the binding are refused rather than guessed. There is no
+    cross-device job-history sync — the shared object is the
+    `DEVICE_HOODY` definition. On the node itself, select any job with
+    the existing CLI: `hoody agent jobs get|delete|result get --id
+    <job-id> -c <computer-id>`.
+  - **Cancel is fail-closed**: only an explicit `pending|queued|running`
+    status from `jobs get` permits `jobs delete`; finished, unknown, or
+    unparseable states are refused (the API's delete also drops finished
+    records — cancel never conflates the two).
   `check` reports `ready|not-installed|unauthenticated|unreachable|
-  quota|error` without wrapping so the failing layer stays visible.
+  quota|error`.
 
 `devices sync` now labels each device `unavailable` (transport/session)
 vs `rejected` (identity/policy); an unreachable node never blocks or

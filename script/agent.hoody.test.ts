@@ -18,7 +18,7 @@ set -u
 echo "hoody-node $*" >> "$STUB_DIR/argv.log"
 if [[ "$1" == ids ]]; then
   [[ -n "\${STUB_IDS_FAIL:-}" ]] && { echo "no device record" >&2; exit 1; }
-  echo "proj-1 computer-abc123"; exit 0
+  echo "proj-1 \${STUB_COMPUTER_ID:-computer-abc123}"; exit 0
 fi
 if [[ "$*" == *"agent dispatch"* ]]; then
   [[ -n "\${STUB_DISPATCH_FAIL:-}" ]] && { echo "preflight refused" >&2; exit 3; }
@@ -48,7 +48,7 @@ exit 0
     writeFileSync(p, '#!/usr/bin/env bash\nexit 0\n');
     chmodSync(p, 0o755);
   }
-  writeFileSync(join(dir, 'job-get.json'), '{"job":{"status":"running","outcome":"running"}}');
+  writeFileSync(join(dir, 'job-get.json'), '{"job_id":"' + JOB + '","status":"running"}');
   const env = {
     ...process.env,
     AGENT_HOODY_NODE: stub,
@@ -71,9 +71,13 @@ test('hoody dispatch records the job id and binds later operations', () => {
     expect(record.host).toBe('hoody');
     expect(record.cwd).toBe('/home/user/repo');
     expect(record.via).toBe('kit');
+    expect(record.version).toBe(2);
+    expect(record.model).toBe('hoody-ai/hoody-free');
+    expect(record.computerId).toBe('computer-abc123');
     const argv = readFileSync(join(s.dir, 'argv.log'), 'utf8');
     expect(argv).toContain('agent dispatch --cwd /home/user/repo --via kit');
     expect(argv).toContain('--prompt say PONG');
+    expect(argv).toContain('--model hoody-ai/hoody-free');
     expect(argv).toContain('-o json');
 
     const st = s.run(['status', JOB]);
@@ -107,17 +111,59 @@ test('hoody cancel refuses finished jobs and allows running ones', () => {
   const s = setup();
   try {
     s.run(['dispatch', '--cwd', '/home/user', '--prompt', 'x']);
-    // Default stub job-get reports outcome running -> cancel proceeds.
+    // Default stub job-get reports status running -> cancel proceeds.
     const c = s.run(['cancel', JOB]);
     expect(c.status).toBe(0);
     expect(c.stdout).toContain('canceled');
-    // Finished outcome -> refused before delete.
-    writeFileSync(join(s.dir, 'job-get.json'), '{"job":{"status":"ok","outcome":"completed"}}');
+    // Finished status -> refused before delete.
+    writeFileSync(join(s.dir, 'job-get.json'), '{"job_id":"' + JOB + '","status":"succeeded"}');
     const c2 = s.run(['cancel', JOB]);
     expect(c2.status).not.toBe(0);
-    expect(c2.stderr).toContain('already finished');
+    expect(c2.stderr).toContain('not');
+    expect(c2.stderr).toContain('cancellable');
     const argv = readFileSync(join(s.dir, 'argv.log'), 'utf8');
     expect(argv.match(/jobs delete/g)?.length).toBe(1);
+  } finally { s.cleanup(); }
+});
+
+test('hoody cancel fails closed on unknown or unparseable job state', () => {
+  const s = setup();
+  try {
+    s.run(['dispatch', '--cwd', '/home/user', '--prompt', 'x']);
+    for (const body of ['not-json', '{"status":"mystery"}', '{"job":{"status":"running"}}', '{}']) {
+      writeFileSync(join(s.dir, 'job-get.json'), body);
+      writeFileSync(join(s.dir, 'argv.log'), '');
+      const r = s.run(['cancel', JOB]);
+      expect(r.status).not.toBe(0);
+      const argv = readFileSync(join(s.dir, 'argv.log'), 'utf8');
+      expect(argv).not.toContain('jobs delete');
+    }
+  } finally { s.cleanup(); }
+});
+
+test('hoody job ops refuse records bound to a different computer', () => {
+  const s = setup();
+  try {
+    s.run(['dispatch', '--cwd', '/home/user', '--prompt', 'x']);
+    // Registry now resolves to another computer -> all remote ops refused.
+    const env = {STUB_COMPUTER_ID: 'computer-zzz999'};
+    for (const op of ['status', 'result', 'cancel']) {
+      const r = spawnSync(process.execPath, [AGENT, 'hoody', op, JOB], {
+        env: {...process.env, AGENT_HOODY_NODE: join(s.dir, 'bin', 'hoody-node'),
+          AGENT_STATE_DIR: s.state, AGENT_HOODY_NO_WRAP: '1', STUB_DIR: s.dir,
+          PATH: `${join(s.dir, 'bin')}:${process.env.PATH}`, ...env},
+        encoding: 'utf8',
+      });
+      expect(r.status).not.toBe(0);
+      expect(r.stderr).toContain('different computer');
+    }
+    // A pre-binding record (no computerId) is refused the same way.
+    const legacy = JSON.parse(readFileSync(join(s.state, 'hoody', `${JOB}.json`), 'utf8'));
+    delete legacy.computerId;
+    writeFileSync(join(s.state, 'hoody', `${JOB}.json`), JSON.stringify(legacy));
+    const r = s.run(['status', JOB]);
+    expect(r.status).not.toBe(0);
+    expect(r.stderr).toContain('no computer binding');
   } finally { s.cleanup(); }
 });
 
@@ -131,6 +177,21 @@ test('hoody dispatch validates args and passthrough rebinds', () => {
     expect(s.run(['dispatch', '--cwd', '/w', '--prompt', 'x', '--', '--stream']).status).not.toBe(0);
     expect(s.run(['dispatch', '--cwd', '/w', '--prompt', 'x', '--', '-cEVIL']).status).not.toBe(0);
     expect(s.run(['dispatch', '--cwd', '/w', '--prompt', 'x', '--', '-o', 'yaml']).status).not.toBe(0);
+    // Model/workflow/billing switches are refused before launch.
+    for (const args of [
+      ['--model', 'anthropic/claude-opus-4'],
+      ['--model=hoody-ai/hoody-free'],
+      ['--workflow', 'ci-triage'],
+    ]) {
+      const r = s.run(['dispatch', '--cwd', '/w', '--prompt', 'x', ...args]);
+      expect(r.status).not.toBe(0);
+      expect(r.stderr).toContain('refused');
+    }
+    for (const t of ['--model', '--model=x', '--workflow', '--workflow=x', '--inputs', '--agent-realm']) {
+      const r = s.run(['dispatch', '--cwd', '/w', '--prompt', 'x', '--', t, 'v']);
+      expect(r.status).not.toBe(0);
+      expect(r.stderr).toContain('rebind');
+    }
     const bad = s.run(['dispatch', '--cwd', '/w', '--prompt', 'x', '--via', 'carrier-pigeon']);
     expect(bad.status).not.toBe(0);
     expect(bad.stderr).toContain('--via');
@@ -173,5 +234,51 @@ test('hoody check classifies host states without wrapping', () => {
       encoding: 'utf8',
     });
     expect(JSON.parse(missing.stdout).state).toBe('not-installed');
+  } finally { s.cleanup(); }
+});
+
+test('hoody check self-wraps secrets and falls back when infisical cannot run', () => {
+  const s = setup();
+  try {
+    const base = join(s.dir, 'bin');
+    // Working infisical stub: exec the post-`--` payload with the secret set.
+    const wrapBin = join(s.dir, 'bin-wrap');
+    mkdirSync(wrapBin);
+    writeFileSync(join(wrapBin, 'infisical'), `#!/usr/bin/env bash
+while [[ $# -gt 0 ]]; do [[ "$1" == -- ]] && { shift; break; }; shift; done
+HOODY_PROXY_JWT_SECRET=dummy exec "$@"
+`);
+    writeFileSync(join(wrapBin, 'hoody'), '#!/usr/bin/env bash\nexit 0\n');
+    chmodSync(join(wrapBin, 'infisical'), 0o755);
+    chmodSync(join(wrapBin, 'hoody'), 0o755);
+    const wrapEnv: Record<string, string> = {
+      ...process.env as Record<string, string>,
+      AGENT_HOODY_NODE: join(base, 'hoody-node'),
+      AGENT_STATE_DIR: s.state,
+      STUB_DIR: s.dir,
+      PATH: `${wrapBin}:${base}:${process.env.PATH}`,
+    };
+    delete wrapEnv['AGENT_HOODY_NO_WRAP'];
+    delete wrapEnv['HOODY_PROXY_JWT_SECRET'];
+    const ok = spawnSync(process.execPath, [AGENT, 'hoody', 'check', '--json'], {env: wrapEnv, encoding: 'utf8'});
+    expect(ok.status).toBe(0);
+    expect(JSON.parse(ok.stdout).state).toBe('ready');
+
+    // infisical present but not authenticated -> wrap yields no agent
+    // output; the classifier still reports a state (here: unauthenticated
+    // because id resolution needs the device record).
+    const failBin = join(s.dir, 'bin-fail');
+    mkdirSync(failBin);
+    writeFileSync(join(failBin, 'infisical'), '#!/usr/bin/env bash\necho "infisical: not logged in" >&2\nexit 1\n');
+    writeFileSync(join(failBin, 'hoody'), '#!/usr/bin/env bash\nexit 0\n');
+    chmodSync(join(failBin, 'infisical'), 0o755);
+    chmodSync(join(failBin, 'hoody'), 0o755);
+    const fb = spawnSync(process.execPath, [AGENT, 'hoody', 'check', '--json'], {
+      env: {...wrapEnv, PATH: `${failBin}:${base}:${process.env.PATH}`, STUB_IDS_FAIL: '1'},
+      encoding: 'utf8',
+    });
+    expect(fb.status).not.toBe(0);
+    expect(JSON.parse(fb.stdout).state).toBe('unauthenticated');
+    expect(fb.stderr).toContain('not logged in');
   } finally { s.cleanup(); }
 });
