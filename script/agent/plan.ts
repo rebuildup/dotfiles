@@ -268,7 +268,17 @@ function planOpencode(plan: Plan, harness: Harness, provider: Provider, model: s
   if (passthru.length > 0 && !passthru[0].startsWith("-")) {
     const subcommand = passthru[0];
     if (subcommand === "run" || subcommand === "mini") {
-      plan.command = [plan.command[0], subcommand, "--server", OPENCODE_SERVER_MARKER, ...passthru.slice(1)];
+      // Resumed sessions keep their saved model unless the command-level model is explicit.
+      const modelRef = `${provider.opencode_id}/${model}`;
+      plan.command = [
+        plan.command[0],
+        subcommand,
+        "--server",
+        OPENCODE_SERVER_MARKER,
+        "--model",
+        modelRef,
+        ...passthru.slice(1),
+      ];
     }
     // Other subcommands (models, auth, ...) do not start a session.
     return;
