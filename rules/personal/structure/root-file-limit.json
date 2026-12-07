@@ -1,0 +1,39 @@
+{
+  "schema_version": 1,
+  "title": "Limit direct files at repository root",
+  "summary": "Reject a staged directory containing more than 20 direct tracked files.",
+  "scope": {
+    "include": [
+      "."
+    ]
+  },
+  "checks": [
+    {
+      "engine": "builtin",
+      "checker": "tree.child-count",
+      "granularity": "project-global",
+      "config": {
+        "max_children": 20,
+        "count_files": true,
+        "count_directories": false,
+        "include_root": true
+      }
+    }
+  ],
+  "examples": {
+    "valid": [
+      {
+        "path": "./",
+        "note": "20 direct staged files are permitted."
+      }
+    ],
+    "invalid": [
+      {
+        "path": "./",
+        "note": "21 direct staged files are rejected."
+      }
+    ]
+  },
+  "message": "{path}: too many direct files; group by responsibility or remove redundant files",
+  "required": true
+}
