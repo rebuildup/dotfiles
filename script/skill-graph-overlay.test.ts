@@ -1,0 +1,176 @@
+import { describe, expect, test } from "bun:test";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
+
+const REPO = dirname(dirname(fileURLToPath(import.meta.url)));
+const SCRIPT = join(REPO, "script", "skill-graph-overlay.sh");
+
+const LEGACY =
+  "SKILL_GRAPH_BIN='/x/shims/skill-graph' '/x/legacy/skill-graph-recommend-hook' prompt";
+const CURRENT = "/x/shims/skill-graph hook claude-code prompt # skill-graph-managed";
+
+/** A home with the live settings and the machine-local overlay.
+ *
+ * Self-contained on purpose: the shared baseline submodule is not
+ * checked out in every clone, and a fixture that reads it would fail
+ * for reasons that have nothing to do with the step under test. */
+function fixture(
+  live?: unknown,
+  overlay?: unknown,
+): { root: string; home: string; bin: string; overlay: string; live: string } {
+  const root = mkdtempSync(join(tmpdir(), "sg-overlay-"));
+  const home = join(root, "home");
+  const state = join(home, ".config", "dotfiles", "claude");
+  const bin = join(root, "bin");
+  mkdirSync(join(home, ".claude"), { recursive: true });
+  mkdirSync(state, { recursive: true });
+  mkdirSync(bin, { recursive: true });
+  if (live !== undefined) {
+    writeFileSync(join(home, ".claude", "settings.json"), JSON.stringify(live, null, 2));
+  }
+  if (overlay !== undefined) {
+    writeFileSync(join(state, "settings.local.json"), JSON.stringify(overlay, null, 2));
+  }
+  return { root, home, bin, overlay: join(state, "settings.local.json"), live: join(home, ".claude", "settings.json") };
+}
+
+/** A stand-in for the CLI: it reports the status of each runtime and
+ * records whether it was asked to enable one. */
+function fakeCli(dir: string, status: string, enableFails = false): { path: string; log: string } {
+  const path = join(dir, "skill-graph");
+  const log = join(dir, "calls.log");
+  writeFileSync(
+    path,
+    `#!/usr/bin/env bash
+set -euo pipefail
+if [ "\${1:-}" = "adapter" ] && [ "\${2:-}" = "status" ]; then
+  printf '%s\\n' '${status}'
+  exit 0
+fi
+if [ "\${1:-}" = "adapter" ] && [ "\${2:-}" = "enable" ]; then
+  printf 'enable %s\\n' "\${3:-}" >> "${log}"
+  ${enableFails ? 'echo "adapter enable failed" >&2; exit 1' : 'exit 0'}
+fi
+exit 0
+`,
+    { mode: 0o755 },
+  );
+  chmodSync(path, 0o755);
+  return { path, log };
+}
+
+async function run(f: ReturnType<typeof fixture>, cli?: string) {
+  const env = {
+    ...process.env,
+    HOME: f.home,
+    XDG_CONFIG_HOME: join(f.home, ".config"),
+    PATH: cli ? `${f.bin}:/usr/bin:/bin` : "/usr/bin:/bin",
+  };
+  const proc = Bun.spawn(["bash", SCRIPT], { env, stdout: "pipe", stderr: "pipe" });
+  return await proc.exited;
+}
+
+const hooks = (config: any) =>
+  (config.hooks ?? {})
+    .UserPromptSubmit?.flatMap((group: any) => group.hooks ?? [])
+    .map((h: any) => h.command) ?? [];
+
+describe("skill-graph-overlay", () => {
+  test("the stale registration goes, the current one stays, an unrelated hook stays", async () => {
+    const f = fixture(
+      { hooks: { UserPromptSubmit: [{ hooks: [{ type: "command", command: CURRENT }] }] } },
+      {
+        hooks: {
+          UserPromptSubmit: [
+            {
+              hooks: [
+                { type: "command", command: LEGACY },
+                { type: "command", command: CURRENT },
+                { type: "command", command: "echo keep" },
+              ],
+            },
+          ],
+        },
+      },
+    );
+    const cli = fakeCli(f.bin, "claude-code (--user): enabled — 2 entries in /x/settings.json");
+    expect(await run(f, cli.path)).toBe(0);
+    const overlay = JSON.parse(readFileSync(f.overlay, "utf8"));
+    const commands = hooks(overlay);
+    expect(commands).not.toContain(LEGACY);
+    expect(commands).toContain(CURRENT);
+    expect(commands).toContain("echo keep");
+    // Exactly one skill-graph registration is left.
+    expect(commands.filter((c: string) => c.includes("skill-graph"))).toHaveLength(1);
+  });
+
+  test("a route the machine did not opt in for is never enabled", async () => {
+    const f = fixture(
+      { hooks: { UserPromptSubmit: [{ hooks: [{ type: "command", command: "echo keep" }] }] } },
+      { hooks: { UserPromptSubmit: [{ hooks: [{ type: "command", command: "echo keep" }] }] } },
+    );
+    // The CLI reports the route as disabled with none of our entries:
+    // a plugin-only machine. Nothing may be enabled.
+    const cli = fakeCli(f.bin, "claude-code (--user): disabled — 0 entries in /x/settings.json");
+    expect(await run(f, cli.path)).toBe(0);
+    // The CLI was never asked to enable anything.
+    expect(existsSync(cli.log)).toBe(false);
+    // And the overlay gains no registration of its own.
+    const overlay = JSON.parse(readFileSync(f.overlay, "utf8"));
+    expect(hooks(overlay).filter((c: string) => c.includes("skill-graph"))).toHaveLength(0);
+  });
+
+  test("an opted-in route is refreshed", async () => {
+    const f = fixture(
+      { hooks: { UserPromptSubmit: [{ hooks: [{ type: "command", command: CURRENT }] }] } },
+      { hooks: { UserPromptSubmit: [{ hooks: [{ type: "command", command: CURRENT }] }] } },
+    );
+    const cli = fakeCli(f.bin, "claude-code (--user): enabled — 1 entry in /x/settings.json");
+    expect(await run(f, cli.path)).toBe(0);
+    expect(readFileSync(cli.log, "utf8")).toContain("enable claude-code");
+  });
+
+  test("a failed refresh is reported, not papered over", async () => {
+    const f = fixture(
+      { hooks: { UserPromptSubmit: [{ hooks: [{ type: "command", command: CURRENT }] }] } },
+      { hooks: { UserPromptSubmit: [{ hooks: [{ type: "command", command: CURRENT }] }] } },
+    );
+    const cli = fakeCli(f.bin, "claude-code (--user): enabled — 1 entry in /x/settings.json", true);
+    expect(await run(f, cli.path)).not.toBe(0);
+  });
+
+  test("without the CLI the registration is left alone and the step says so", async () => {
+    // The registration cannot be verified or refreshed without the CLI,
+    // and a stale one cannot be told from a current one: copying what the
+    // live file holds would be calling a stale registration a success.
+    const f = fixture(
+      { hooks: { UserPromptSubmit: [{ hooks: [{ type: "command", command: CURRENT }] }] } },
+      { hooks: { UserPromptSubmit: [{ hooks: [{ type: "command", command: LEGACY }] }] } },
+    );
+    const proc = Bun.spawn(["bash", SCRIPT], {
+      env: {
+        ...process.env,
+        HOME: f.home,
+        XDG_CONFIG_HOME: join(f.home, ".config"),
+        PATH: "/usr/bin:/bin",
+      },
+      stdout: "pipe",
+      stderr: "pipe",
+    });
+    expect(await proc.exited).toBe(0);
+    const out = await new Response(proc.stdout).text();
+    expect(out).toContain("no skill-graph CLI found");
+    const overlay = JSON.parse(readFileSync(f.overlay, "utf8"));
+    expect(hooks(overlay)).toContain(LEGACY);
+  });
+
+  test("the missing-baseline branch is harmless", async () => {
+    // No shared baseline and no live file: the step must not fail, and
+    // must not invent a registration.
+    const f = fixture();
+    expect(await run(f)).toBe(0);
+    expect(() => readFileSync(f.overlay, "utf8")).toThrow();
+  });
+});
