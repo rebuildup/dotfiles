@@ -2189,11 +2189,44 @@ test(
     });
     check(result2.exitCode === 0, result2.stderr.toString());
     const [argv2, env2] = fixture.child();
-    expectPrivateServer(argv2, ["run"], ["hello world"]);
+    expectPrivateServer(
+      argv2,
+      ["run"],
+      ["--model", "opencode/mimo-v2.6-flash-free", "hello world"],
+    );
     check(
       (JSON.parse(env2["OPENCODE_CONFIG_CONTENT"]) as Record<string, unknown>)["model"] ===
         "opencode/mimo-v2.6-flash-free",
       JSON.stringify(env2),
+    );
+
+    const overrideResult = fixture.run(
+      ["opencode", "zen", "--model", "big-pickle", "--", "run", "--session", "ses_existing", "resume this session"],
+      { config: REAL_CONFIG },
+    );
+    check(overrideResult.exitCode === 0, overrideResult.stderr.toString());
+    const [overrideArgv, overrideEnv] = fixture.child();
+    expectPrivateServer(
+      overrideArgv,
+      ["run"],
+      ["--model", "opencode/big-pickle", "--session", "ses_existing", "resume this session"],
+    );
+    check(
+      (JSON.parse(overrideEnv["OPENCODE_CONFIG_CONTENT"]) as Record<string, unknown>)["model"] ===
+        "opencode/big-pickle",
+      JSON.stringify(overrideEnv),
+    );
+
+    const miniResult = fixture.run(
+      ["opencode", "zen", "--", "mini", "--session", "ses_existing"],
+      { config: REAL_CONFIG },
+    );
+    check(miniResult.exitCode === 0, miniResult.stderr.toString());
+    const [miniArgv] = fixture.child();
+    expectPrivateServer(
+      miniArgv,
+      ["mini"],
+      ["--model", "opencode/mimo-v2.6-flash-free", "--session", "ses_existing"],
     );
 
     // TUI flags keep the root position, session subcommands are untouched,
