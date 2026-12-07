@@ -9,12 +9,16 @@
 
 import { constants as osConstants } from "node:os";
 import { accessSync, constants as fsConstants, existsSync } from "node:fs";
+import { Buffer } from "node:buffer";
+import { randomBytes } from "node:crypto";
+import { createServer } from "node:net";
 import { join } from "node:path";
 import { isPlainObject } from "./contract.ts";
 import { AgentError, EXIT_RUNTIME } from "./errors.ts";
 import { guardOmpCredentialSource, guardOmpImplicitSwitch } from "./omp.ts";
 import { IS_WINDOWS, which } from "./util.ts";
 import { dotfilesRepoRoot } from "./util.ts";
+import { resolveMaceParticipantId } from "./mace-participant.ts";
 import type { Plan } from "./plan.ts";
 
 // argv-safe assign marker handled inside the child stage: only the model id
@@ -32,6 +36,8 @@ export const PLUGIN_MARKER = "@@opencode-plugin:";
 // distinct from a bare `@` so real model ids that start with `@`
 // (e.g. Cloudflare's `@cf/...`) pass through as literal values.
 export const CRED_MARKER = "@@cred:";
+export const PARTICIPANT_MARKER = "@@mace-participant:";
+export const OPENCODE_SERVER_MARKER = "@@opencode-server-url@@";
 
 export function withSecretsPath(): string {
   return (
@@ -237,6 +243,153 @@ function readInlineConfig(env: Record<string, string>, name: string): Record<str
   return {};
 }
 
+const PRIVATE_SERVER_START_TIMEOUT_MS = 12_000;
+const PRIVATE_SERVER_POLL_INTERVAL_MS = 100;
+
+interface PrivateOpenCodeServer {
+  child: Bun.Subprocess;
+  url: string;
+}
+
+async function availableLoopbackPort(): Promise<number> {
+  const server = createServer();
+  return await new Promise<number>((resolve, reject) => {
+    server.once("error", reject);
+    server.listen(0, "127.0.0.1", () => {
+      const address = server.address();
+      if (!address || typeof address === "string") {
+        server.close();
+        reject(new AgentError("could not allocate a loopback port for OpenCode", EXIT_RUNTIME));
+        return;
+      }
+      const port = address.port;
+      server.close((error) => {
+        if (error) reject(new AgentError("could not release the OpenCode loopback port", EXIT_RUNTIME));
+        else resolve(port);
+      });
+    });
+  });
+}
+
+function delay(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+async function startPrivateOpenCodeServer(
+  resolvedCmd: string,
+  env: Record<string, string>,
+): Promise<PrivateOpenCodeServer> {
+  const port = await availableLoopbackPort();
+  const password = env["OPENCODE_PASSWORD"] || env["OPENCODE_SERVER_PASSWORD"] || randomBytes(32).toString("hex");
+  env["OPENCODE_PASSWORD"] = password;
+  const serverEnv = { ...env };
+  const cmd = launchArgv(resolvedCmd, ["serve", "--hostname", "127.0.0.1", "--port", String(port)], serverEnv);
+  let child: Bun.Subprocess;
+  try {
+    child = Bun.spawn({ cmd, env: serverEnv, stdin: "ignore", stdout: "ignore", stderr: "ignore" });
+  } catch {
+    throw new AgentError("could not start the private OpenCode server", EXIT_RUNTIME);
+  }
+  return { child, url: "http://127.0.0.1:" + port };
+}
+
+async function waitForPrivateOpenCodeServer(
+  server: PrivateOpenCodeServer,
+  password: string,
+): Promise<void> {
+  const deadline = Date.now() + PRIVATE_SERVER_START_TIMEOUT_MS;
+  const authorization = "Basic " + Buffer.from("opencode:" + password).toString("base64");
+  while (Date.now() < deadline) {
+    if (server.child.exitCode !== null) {
+      throw new AgentError(
+        "private OpenCode server exited before readiness (exit " + server.child.exitCode + ")",
+        EXIT_RUNTIME,
+      );
+    }
+    try {
+      const response = await fetch(server.url + "/api/info", {
+        headers: { Authorization: authorization },
+        signal: AbortSignal.timeout(750),
+      });
+      if (response.ok) return;
+      if (response.status === 401) {
+        throw new AgentError("private OpenCode server rejected its local readiness credential", EXIT_RUNTIME);
+      }
+      if (response.status < 500) {
+        throw new AgentError(
+          "private OpenCode server readiness returned HTTP " + response.status,
+          EXIT_RUNTIME,
+        );
+      }
+    } catch (error) {
+      if (error instanceof AgentError) throw error;
+    }
+    await delay(PRIVATE_SERVER_POLL_INTERVAL_MS);
+  }
+  throw new AgentError("private OpenCode server did not become ready within 12 seconds", EXIT_RUNTIME);
+}
+
+function forwardSignalsToPrivateServer(child: Bun.Subprocess): () => void {
+  const handlers = new Map<NodeJS.Signals, () => void>();
+  for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"] as NodeJS.Signals[]) {
+    const handler = () => {
+      try {
+        child.kill(signal);
+      } catch {
+        // already gone
+      }
+    };
+    handlers.set(signal, handler);
+    process.on(signal, handler);
+  }
+  const onExit = () => {
+    try {
+      child.kill("SIGKILL");
+    } catch {
+      // already gone
+    }
+  };
+  process.once("exit", onExit);
+  return () => {
+    for (const [signal, handler] of handlers) process.off(signal, handler);
+    process.off("exit", onExit);
+  };
+}
+
+async function stopPrivateOpenCodeServer(child: Bun.Subprocess): Promise<void> {
+  if (child.exitCode !== null) return;
+  if (IS_WINDOWS) {
+    // OpenCode may be launched through an npm .cmd shim. Kill only the process
+    // tree rooted at the exact server child created above, never the shared service.
+    try {
+      const killer = Bun.spawn({
+        cmd: ["taskkill.exe", "/PID", String(child.pid), "/T", "/F"],
+        stdin: "ignore",
+        stdout: "ignore",
+        stderr: "ignore",
+      });
+      await Promise.race([killer.exited, delay(1_500)]);
+    } catch {
+      // fall through to the exact child handle
+    }
+  } else {
+    try {
+      child.kill("SIGTERM");
+    } catch {
+      // already gone
+    }
+    const stopped = await Promise.race([child.exited.then(() => true), delay(1_000).then(() => false)]);
+    if (!stopped) {
+      try {
+        child.kill("SIGKILL");
+      } catch {
+        // already gone
+      }
+    }
+  }
+  await Promise.race([child.exited, delay(1_500)]);
+}
+
 export async function finalize(plan: ExecStagePlan): Promise<number> {
   const baseline = new Set(plan.baseline ?? Object.keys(process.env));
   const keep = plan.keep;
@@ -339,6 +492,11 @@ export async function finalize(plan: ExecStagePlan): Promise<number> {
         throw new AgentError(`missing credential ${source} for ${name}`, EXIT_RUNTIME);
       }
       env[name] = resolved;
+    } else if (value.startsWith(PARTICIPANT_MARKER)) {
+      const harness = value.slice(PARTICIPANT_MARKER.length);
+      const participantId = resolveMaceParticipantId(harness, env);
+      if (participantId) env[name] = participantId;
+      else delete env[name];
     } else {
       env[name] = value;
     }
@@ -352,7 +510,28 @@ export async function finalize(plan: ExecStagePlan): Promise<number> {
       EXIT_RUNTIME
     );
   }
-  return runInherited(launchArgv(resolvedCmd, command.slice(1), env), env);
+  const serverMarkers = command.flatMap((arg, index) => arg === OPENCODE_SERVER_MARKER ? [index] : []);
+  if (serverMarkers.length > 1) {
+    throw new AgentError("internal: multiple private OpenCode server markers", EXIT_RUNTIME);
+  }
+  if (serverMarkers.length === 0) {
+    return runInherited(launchArgv(resolvedCmd, command.slice(1), env), env);
+  }
+
+  let privateServer: PrivateOpenCodeServer | undefined;
+  let removeSignalHandlers: (() => void) | undefined;
+  try {
+    privateServer = await startPrivateOpenCodeServer(resolvedCmd, env);
+    removeSignalHandlers = forwardSignalsToPrivateServer(privateServer.child);
+    await waitForPrivateOpenCodeServer(privateServer, env["OPENCODE_PASSWORD"]);
+    const launchCommand = command.map((arg) =>
+      arg === OPENCODE_SERVER_MARKER ? privateServer!.url : arg,
+    );
+    return await runInherited(launchArgv(resolvedCmd, launchCommand.slice(1), env), env);
+  } finally {
+    if (privateServer) await stopPrivateOpenCodeServer(privateServer.child);
+    removeSignalHandlers?.();
+  }
 }
 
 interface ExecStagePlan {

@@ -51,6 +51,36 @@ agent task reconcile <task-id>        # resolve journal UNKNOWNs vs evidence
 Router execution contract (primary-first, classified verdicts, per-candidate
 worker and credential): [ADR-0019](adr/ADR-0019.md).
 
+## OpenCode session isolation and Mace attribution
+
+For session-starting routes, `agent opencode <provider>` starts a private
+OpenCode TCP server on `127.0.0.1`, waits up to 12 seconds for authenticated
+`GET /api/info`, then connects the client with `--server`. The server and client
+share the route's process-scoped config and credentials. The launcher stops
+only that private server after the client exits; the user's shared OpenCode
+service and its sessions are left running. The local server password is
+process-scoped and is not written to argv, logs, or files.
+
+An explicit `--server` or `--standalone` remains caller-owned. Commands that do
+not start a session, such as `models` and `auth`, do not start a private server.
+
+To bind Mace native sessions to a registered participant, store only its UUID
+in a machine-local file named `<harness>.id`, such as `opencode.id`:
+
+| Environment | Participant file location |
+|---|---|
+| Linux, macOS, WSL | `$XDG_CONFIG_HOME/dotfiles/mace/participants/<harness>.id`; otherwise `~/.config/dotfiles/mace/participants/<harness>.id` |
+| Windows | `%APPDATA%\dotfiles\mace\participants\<harness>.id`; `$XDG_CONFIG_HOME` takes precedence when set |
+
+The file contains one UUID line. Register the same ID with the Mace authority
+used by that environment (`mace participant register <JSON_FILE>`), then verify
+it with `mace participant inspect <UUID>`. The registration JSON uses
+`binding_kinds: ["opencode"]`, `wait_refs: []`,
+`capability_profile_ref: "dotfiles/opencode"`, and `status: "registered"`.
+An explicit `MACE_PARTICIPANT_ID` environment value takes precedence over the
+file. These identifiers are not credentials; keep per-device files in local
+config and do not commit them.
+
 ## Free-tier providers ($0, explicit opt-in)
 
 Policy: [ADR-0018](adr/ADR-0018.md). Measurements:
