@@ -20,6 +20,48 @@
       }
     }
   ],
+  "exceptions": [
+    {
+      "path": ".agents/**",
+      "reason": "Vendored Agent Skills package internals are owned by upstream skill packages.",
+      "contract": "vendored Agent Skills package layout"
+    },
+    {
+      "path": ".claude/**",
+      "reason": "Directories under .claude are managed by agent tooling, including vendored skill links.",
+      "contract": "agent tooling managed directory"
+    },
+    {
+      "path": ".devin/**",
+      "reason": "Directories under .devin are managed by agent tooling, including vendored skill links.",
+      "contract": "agent tooling managed directory"
+    },
+    {
+      "path": "docs/adr/**",
+      "reason": "Architecture Decision Records accumulate one file per decision in a flat archive.",
+      "contract": "ADR archive convention"
+    },
+    {
+      "path": "docs/evidence/**",
+      "reason": "Evidence archive directories group per-issue verification records.",
+      "contract": "evidence archive layout convention"
+    },
+    {
+      "path": "evals/**",
+      "reason": "Evaluation fixture trees mirror external repository states and are test data.",
+      "contract": "evaluation fixture data contract"
+    },
+    {
+      "path": "script/**",
+      "reason": "Script directories collect executable utilities as a flat namespace.",
+      "contract": "executable script collection convention"
+    },
+    {
+      "path": "templates/**",
+      "reason": "Template directories collect scaffold artifacts as a flat namespace.",
+      "contract": "template collection convention"
+    }
+  ],
   "examples": {
     "valid": [
       {
