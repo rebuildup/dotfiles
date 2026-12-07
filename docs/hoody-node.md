@@ -346,7 +346,7 @@ Two distinct daily surfaces now exist; they are not interchangeable:
   `herdr --session hoody server`, socket
   `/home/user/.config/herdr/sessions/hoody/herdr.sock`). SSH management
   lands as `root`; the session and all panes run as `user`. The unit is
-  managed state: `config/devnodes/hoody/hoody-herdr.service` is the
+  managed state: `config/hoody/herdr.service` is the
   checked-in definition and `script/hoody-node service install`
   converges it over SSH — byte-compares the remote unit, rewrites +
   `daemon-reload` + `enable` + `restart` only on drift, and starts the

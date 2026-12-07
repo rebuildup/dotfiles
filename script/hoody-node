@@ -80,7 +80,7 @@ usage: hoody-node <command>
                                       overrides); used by `agent hoody` to
                                       bind job commands to the computer
   service install                   Install/verify the checked-in node units
-                                      (config/devnodes/hoody/*.service) over
+                                      (config/hoody/*.service) over
                                       SSH; idempotent — restarts only on
                                       drift, converges enable+active state
   resources                       Report node CPU/memory/disk vs free-tier
@@ -577,13 +577,13 @@ cmd_ids() {
   printf '%s %s\n' "$PROJECT_ID" "$COMPUTER_ID"
 }
 
-# Install/verify the checked-in systemd units under config/devnodes/hoody/
+# Install/verify the checked-in systemd units under config/hoody/
 # on the node. Idempotent: the remote unit is compared byte-for-byte and
 # only rewritten on drift; enablement and active state are always
 # converged. The SSH target lands as root on the Hoody gateway node.
 cmd_service_install() {
   require_command ssh
-  local unit="$node_dir/hoody-herdr.service"
+  local unit="$node_dir/herdr.service"
   [[ -f "$unit" ]] || {
     printf 'hoody-node: missing unit definition %s\n' "$unit" >&2
     exit 1
