@@ -12,6 +12,10 @@ status=0
 # shellcheck source=script/lib/managed-targets.sh
 source "$repo_root/script/lib/managed-targets.sh"
 
+# Fail closed on any malformed, unsafe, duplicated, or missing manifest
+# entry before touching HOME.
+managed_validate "$source_root" || exit 1
+
 sources() {
   managed_sources "$source_root"
 }
@@ -28,11 +32,10 @@ while IFS= read -r -d '' entry; do
     if [[ "$current" == "$source" ]]; then
       continue
     fi
-    # A symlink into this repo's home/ payload is a stale dotfiles-managed
-    # link (the source layout moved, e.g. the manifest restructure): it is
-    # provably ours, so retarget instead of conflicting. Foreign symlinks
-    # still conflict.
-    if [[ "$current" == "$source_root" || "$current" == "$source_root"/* ]]; then
+    # Only a link to this destination's exact pre-manifest mirror source
+    # (home/<dest>) is a stale dotfiles-managed link worth retargeting;
+    # foreign symlinks still conflict.
+    if managed_is_stale_source "$target" "$source_root" "$relative"; then
       continue
     fi
     printf 'conflict %s -> %s (expected %s)\n' "$target" "$current" "$source" >&2
@@ -61,7 +64,7 @@ while IFS= read -r -d '' entry; do
       printf 'ok      %s\n' "$target"
       continue
     fi
-    if [[ "$current" == "$source_root" || "$current" == "$source_root"/* ]]; then
+    if managed_is_stale_source "$target" "$source_root" "$relative"; then
       rm "$target"
       ln -s "$source" "$target"
       printf 'relocated %s -> %s\n' "$target" "$source"

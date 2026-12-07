@@ -12,6 +12,8 @@ status=0
 # shellcheck source=script/lib/managed-targets.sh
 source "$repo_root/script/lib/managed-targets.sh"
 
+managed_validate "$source_root" || exit 1
+
 sources() {
   managed_sources "$source_root"
 }
@@ -33,7 +35,7 @@ while IFS= read -r -d '' entry; do
 
   current="$(readlink "$target")"
   if [[ "$current" != "$source" ]]; then
-    if [[ "$current" == "$source_root" || "$current" == "$source_root"/* ]]; then
+    if managed_is_stale_source "$target" "$source_root" "$relative"; then
       printf 'stale   %s -> %s (managed source moved; run script/link)\n' "$target" "$current" >&2
     else
       printf 'drift   %s -> %s (expected %s)\n' "$target" "$current" "$source" >&2

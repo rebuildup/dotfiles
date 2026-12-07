@@ -93,13 +93,63 @@ foreach ($line in $indexLines) {
     $indexModes[$path] = ($meta -split ' ')[0]
 }
 
-# home/manifest lines: <destination under $HOME><TAB><source under home/>.
-$entries = foreach ($line in (Get-Content -LiteralPath $ManifestPath)) {
-    if (-not $line -or $line.StartsWith('#')) { continue }
-    $dest, $src = $line -split "`t", 2
-    if (-not $dest -or -not $src) { continue }
-    [pscustomobject]@{ Relative = $dest; SourceRel = $src }
+# A relative path is safe only when every component is an ordinary name:
+# no absolute path, no empty/`.`/`..` component that could escape the root.
+function Test-SafeRelativePath {
+    param([string]$Path)
+    if (-not $Path -or [System.IO.Path]::IsPathRooted($Path)) { return $false }
+    foreach ($comp in ($Path -split '[\\/]')) {
+        if ($comp -eq '' -or $comp -eq '.' -or $comp -eq '..') { return $false }
+    }
+    return -not ($Path -match "[`t`n`r]")
 }
+
+# home/manifest lines: <destination under $HOME><TAB><source under home/>.
+# Fail closed on any malformed line, unsafe path, duplicate destination, or
+# missing source — same contract as managed_validate in
+# script/lib/managed-targets.sh. The same source may serve several
+# destinations, so only destinations must be unique.
+$entries = [System.Collections.Generic.List[object]]::new()
+$seenDests = @{}
+$manifestFailed = $false
+$lineNo = 0
+foreach ($line in (Get-Content -LiteralPath $ManifestPath)) {
+    $lineNo++
+    if (-not $line -or $line.StartsWith('#')) { continue }
+    $parts = $line -split "`t"
+    if ($parts.Count -ne 2 -or -not $parts[0] -or -not $parts[1]) {
+        [Console]::Error.WriteLine("manifest line ${lineNo}: expected <destination><TAB><source>")
+        $manifestFailed = $true
+        continue
+    }
+    $dest, $src = $parts
+    if (-not (Test-SafeRelativePath $dest)) {
+        [Console]::Error.WriteLine("manifest line ${lineNo}: unsafe destination '$dest'")
+        $manifestFailed = $true
+        continue
+    }
+    if (-not (Test-SafeRelativePath $src)) {
+        [Console]::Error.WriteLine("manifest line ${lineNo}: unsafe source '$src'")
+        $manifestFailed = $true
+        continue
+    }
+    if ($seenDests.ContainsKey($dest)) {
+        [Console]::Error.WriteLine("manifest line ${lineNo}: duplicate destination '$dest'")
+        $manifestFailed = $true
+        continue
+    }
+    $seenDests[$dest] = $true
+    $sourcePath = Join-Path $SourceRoot ($src -replace '/', '\')
+    # Get-Item (not Test-Path) so a symlink source whose target is an
+    # uninitialized submodule still counts as present.
+    if (-not (Get-Item -LiteralPath $sourcePath -Force -ErrorAction SilentlyContinue)) {
+        [Console]::Error.WriteLine("manifest line ${lineNo}: source missing: $sourcePath")
+        $manifestFailed = $true
+        continue
+    }
+    $entries.Add([pscustomobject]@{ Relative = $dest; SourceRel = $src })
+}
+if ($manifestFailed) { exit 1 }
 if ($entries.Count -eq 0) {
     [Console]::Error.WriteLine("managed target manifest is empty: $ManifestPath")
     exit 1
@@ -120,14 +170,15 @@ function Test-SameLinkTarget {
     return (& $normalize $Actual) -eq (& $normalize $Expected)
 }
 
-# True when $Actual resolves inside this repo's home/ payload — proof the
-# link was created by an earlier dotfiles layout and is safe to retarget.
-function Test-UnderSourceRoot {
-    param([string]$Actual)
+# True only when $Actual resolves to exactly this destination's pre-manifest
+# mirror source — home/<dest>, the path the old layout used for that same
+# managed entry. Anything else under home/ (another payload, a `..` detour)
+# or outside it is foreign and must keep conflicting.
+function Test-OldManagedSource {
+    param([string]$Actual, [string]$Relative)
     $normalize = { param($p) [System.IO.Path]::GetFullPath($p).TrimEnd('\').ToLowerInvariant() }
-    $root = & $normalize $SourceRoot
-    $path = & $normalize $Actual
-    return $path.StartsWith("$root\") -or $path -eq $root
+    $expected = & $normalize (Join-Path $SourceRoot ($Relative -replace '/', '\'))
+    return ((& $normalize $Actual) -eq $expected)
 }
 
 foreach ($entry in $entries) {
@@ -191,10 +242,10 @@ foreach ($entry in $entries) {
         if (Test-SameLinkTarget -Actual $actual -Expected $source) {
             Add-Result -State 'linked' -Relative $relative
         }
-        elseif (Test-UnderSourceRoot -Actual $actual) {
+        elseif (Test-OldManagedSource -Actual $actual -Relative $relative) {
             # Stale dotfiles-managed link: the source layout moved (e.g. the
-            # manifest restructure). It points inside this repo's home/
-            # payload, so it is provably ours and may be retargeted.
+            # manifest restructure). It points at this destination's exact
+            # pre-manifest mirror source, so it is provably ours.
             Add-Result -State 'stale' -Relative $relative -Source $source -Detail "points to $actual"
         }
         else {

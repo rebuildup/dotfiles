@@ -15,10 +15,136 @@ managed_is_platform_owned() {
   return 1
 }
 
+# A relative path is safe only when every component is an ordinary name:
+# no absolute path, no `.`/`..`/empty components that could escape the root.
+managed_is_safe_relative() {
+  local path="$1" comp remaining
+  [[ -n "$path" && "$path" != /* && "$path" != */ && "$path" != *$'\t'* && "$path" != *$'\n'* ]] || return 1
+  remaining="$path"
+  while [[ -n "$remaining" ]]; do
+    comp="${remaining%%/*}"
+    if [[ "$comp" == "$remaining" ]]; then
+      remaining=''
+    else
+      remaining="${remaining#*/}"
+    fi
+    case "$comp" in
+      ''|.|..) return 1 ;;
+    esac
+  done
+  return 0
+}
+
+# Fail-closed manifest validation. Runs in the caller's shell (not a process
+# substitution) so its exit status propagates: any malformed line, unsafe
+# path, duplicate destination, or missing source aborts link/check instead
+# of silently dropping a managed entry. The same source may serve several
+# destinations (documented in the manifest header), so only destinations
+# must be unique.
+managed_validate() {
+  local source_root="$1"
+  local manifest="$source_root/manifest"
+  local line_no=0 dest src source
+  local seen_dests='' failed=0
+
+  [[ -f "$manifest" ]] || { printf 'managed target manifest missing: %s\n' "$manifest" >&2; return 1; }
+
+  while IFS= read -r line || [[ -n "$line" ]]; do
+    line_no=$((line_no + 1))
+    [[ -z "$line" || "$line" == \#* ]] && continue
+    dest="${line%%$'\t'*}"
+    src="${line#*$'\t'}"
+    if [[ "$dest" == "$line" || "$src" == "$line" || -z "$dest" || -z "$src" || "$src" == *$'\t'* ]]; then
+      printf 'manifest line %d: expected <destination><TAB><source>\n' "$line_no" >&2
+      failed=1
+      continue
+    fi
+    if ! managed_is_safe_relative "$dest"; then
+      printf 'manifest line %d: unsafe destination %q\n' "$line_no" "$dest" >&2
+      failed=1
+      continue
+    fi
+    if ! managed_is_safe_relative "$src"; then
+      printf 'manifest line %d: unsafe source %q\n' "$line_no" "$src" >&2
+      failed=1
+      continue
+    fi
+    if printf '%s\n' "$seen_dests" | grep -qxF -- "$dest"; then
+      printf 'manifest line %d: duplicate destination %q\n' "$line_no" "$dest" >&2
+      failed=1
+      continue
+    fi
+    seen_dests="${seen_dests}${dest}"$'\n'
+    source="$source_root/$src"
+    if [[ ! -e "$source" && ! -L "$source" ]]; then
+      printf 'manifest line %d: source missing: %s\n' "$line_no" "$source" >&2
+      failed=1
+    fi
+  done < "$manifest"
+
+  return "$failed"
+}
+
+# Lexically normalize an absolute path: resolve `.` and `..` components
+# without touching the filesystem, so a dangling link still compares
+# correctly. `..` at the root clamps to the root.
+managed_normalize_path() {
+  local path="$1" comp remaining
+  local IFS='/'
+  local -a parts=()
+  remaining="${path#/}"
+  while [[ -n "$remaining" ]]; do
+    comp="${remaining%%/*}"
+    if [[ "$comp" == "$remaining" ]]; then
+      remaining=''
+    else
+      remaining="${remaining#*/}"
+    fi
+    case "$comp" in
+      ''|.) ;;
+      ..)
+        if ((${#parts[@]} > 0)); then unset 'parts[${#parts[@]}-1]'; fi
+        ;;
+      *) parts+=("$comp") ;;
+    esac
+  done
+  if ((${#parts[@]} == 0)); then
+    printf '/\n'
+  else
+    printf '/%s\n' "${parts[*]}"
+  fi
+}
+
+# Resolve a symlink's target to a canonical absolute path without requiring
+# the target to exist: the pre-manifest sources were removed by the
+# restructure, so old managed links are expected to dangle.
+managed_link_target() {
+  local link="$1" target dir
+  target="$(readlink "$link")"
+  if [[ "$target" != /* ]]; then
+    dir="$(cd -P "$(dirname "$link")" 2>/dev/null && pwd)" || return 1
+    target="$dir/$target"
+  fi
+  managed_normalize_path "$target"
+}
+
+# True only when the link at $1 resolves to exactly the pre-manifest mirror
+# source for destination $3 under $2 — i.e. home/<dest>, the path the old
+# layout used for that same managed entry. Anything else, including other
+# payloads under home/ or paths that reach it through `..`, is foreign and
+# must keep conflicting.
+managed_is_stale_source() {
+  local link="$1" source_root="$2" relative="$3"
+  local canonical expected
+  canonical="$(managed_link_target "$link")" || return 1
+  expected="$(managed_normalize_path "$source_root/$relative")"
+  [[ "$canonical" == "$expected" ]]
+}
+
 # Emit every managed entry as NUL-separated `absolute-source<TAB>destination`
-# records, in manifest order. Missing sources are reported on stderr and
-# skipped; script/check then reports the destination as missing/drifted, so a
-# manifest typo can never produce a silent unmanaged link.
+# records, in manifest order. Callers must run managed_validate first; the
+# existence check below is defensive only and can never be reached for a
+# validated manifest.
 managed_sources() {
   local source_root="$1"
   local dest src source

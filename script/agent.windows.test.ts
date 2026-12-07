@@ -231,7 +231,7 @@ describeWin("agent launcher Windows layers", () => {
       check(parsed.model === "gemini/gemini-4-hydrogen", JSON.stringify(parsed));
       check(parsed.plugins?.includes("existing-test-plugin"), JSON.stringify(parsed.plugins));
       check(
-        parsed.plugins?.includes(join(REPO, "script", "agent", "opencodeGeminiFreeTier.ts")),
+        parsed.plugins?.includes(join(REPO, "script", "agent", "opencodeGeminiFreeTier")),
         JSON.stringify(parsed.plugins),
       );
       check(

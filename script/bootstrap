@@ -6,6 +6,8 @@ local_git_config="${DOTFILES_GIT_LOCAL_CONFIG:-$HOME/.gitconfig.local}"
 infisical_config="$repo_root/.infisical.json"
 # shellcheck source=config/infisical.sh
 source "$repo_root/config/infisical.sh"
+# shellcheck source=script/lib/managed-targets.sh
+source "$repo_root/script/lib/managed-targets.sh"
 
 require_command() {
   if ! command -v "$1" >/dev/null 2>&1; then
@@ -38,6 +40,13 @@ preflight_managed_target_migration() {
 
   if [[ -L "$target" ]]; then
     if [[ "$(readlink "$target")" == "$source" ]]; then
+      return
+    fi
+    # A link to this destination's exact pre-manifest mirror source
+    # (home/<dest>) is a stale dotfiles-managed link: script/link retargets
+    # it later in this same bootstrap run, so it is not a conflict.
+    local relative="${target#"$HOME"/}"
+    if managed_is_stale_source "$target" "$repo_root/home" "$relative"; then
       return
     fi
     printf 'conflict %s -> %s (expected %s)\n' "$target" "$(readlink "$target")" "$source" >&2

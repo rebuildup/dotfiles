@@ -97,7 +97,7 @@ git submodule status --recursive
 ## Principles
 
 - Keep only configuration that I actually use or need to reproduce.
-- `home/` mirrors `$HOME`; managed files are linked individually into the real home directory. An entry may be a regular file or a symlink into an agent submodule.
+- `home/` groups managed sources by responsibility; `home/manifest` maps each `$HOME` destination to its source, and managed files are linked individually into the real home directory. An entry may be a regular file or a symlink into an agent submodule.
 - Linking is idempotent and non-destructive. `script/link` never overwrites unmanaged targets; `script/bootstrap` only adopts known legacy Git targets after preserving backups and migrating user-owned state.
 - Secret values are not Git state. The self-hosted Infisical instance at `https://secrets.rebuildup.dev` is the canonical secret source of truth.
 - Prefer process-scoped `infisical run` injection over global exports or persistent plaintext `.env` files.
@@ -118,7 +118,7 @@ git submodule status --recursive
 │   ├── claude/
 │   ├── codex/
 │   └── opencode/
-├── home/                 # files/symlinks that mirror paths below $HOME
+├── home/                 # managed sources grouped by responsibility + manifest map
 ├── script/
 │   ├── bootstrap         # fresh-machine identity/auth/project bootstrap
 │   ├── agent/            # per-provider process-scoped runtime entrypoints
@@ -276,6 +276,7 @@ entry point; the configuration itself lives once under `home/vimfiles/`:
 - [`ADR-0010`](docs/adr/ADR-0010.md) — effective Claude settings composed from the shared submodule baseline and a machine-local overlay
 - [`ADR-0011`](docs/adr/ADR-0011.md) — one owner per global Agent Skill placement (dotfiles, app updaters, projects)
 - [`ADR-0024`](docs/adr/ADR-0024.md) — boundary between dotfiles and the independent global development-rules enforcement tool
+- [`ADR-0025`](docs/adr/ADR-0025.md) — responsibility-grouped `home/` sources with manifest-driven `$HOME` mapping
 - [`dotfiles survey`](docs/research/dotfiles-survey.md)
 
 ### デバイスへの SSH / Herdr 接続

@@ -31,7 +31,7 @@ import {
   GEMINI_MODEL_ID,
   GEMINI_PROVIDER_ID,
   isGeminiQuota429,
-} from "./agent/gemini-quota.ts";
+} from "./agent/opencodeGeminiFreeTier/model.ts";
 
 const REPO = dirname(dirname(realpathSync(import.meta.path)));
 const LAUNCHER = join(REPO, "script", "agent.ts");
@@ -3744,14 +3744,14 @@ test("test_gemini_hydrogen_free_tier_route", withFixture((fixture) => {
   check(hydrogen?.settings?.reasoningEffort === "xhigh", JSON.stringify(hydrogen));
   check(
     parsed.plugins?.includes("existing-test-plugin") &&
-      parsed.plugins.includes(join(REPO, "script", "agent", "opencodeGeminiFreeTier.ts")),
+      parsed.plugins.includes(join(REPO, "script", "agent", "opencodeGeminiFreeTier")),
     JSON.stringify(parsed.plugins),
   );
 
   // experimental.model.resolve replaces the whole Model.Ref; mutating its
   // fields is silently ignored, so the pin must be an assignment.
   const pluginSource = readFileSync(
-    join(REPO, "script", "agent", "opencodeGeminiFreeTier.ts"),
+    join(REPO, "script", "agent", "opencodeGeminiFreeTier", "server.ts"),
     "utf8",
   );
   check(pluginSource.includes("event.model ="), "model pin must assign event.model");

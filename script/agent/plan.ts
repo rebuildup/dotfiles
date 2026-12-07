@@ -249,7 +249,7 @@ function planOpencode(plan: Plan, harness: Harness, provider: Provider, model: s
         configEnv,
         PLUGIN_MARKER +
           JSON.stringify(
-            join(dotfilesRepoRoot(), "script", "agent", "opencodeGeminiFreeTier.ts"),
+            join(dotfilesRepoRoot(), "script", "agent", "opencodeGeminiFreeTier"),
           ),
       ]);
     }

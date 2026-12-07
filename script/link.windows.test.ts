@@ -169,6 +169,33 @@ describeWin("link.ps1 (Windows adoption adapter)", () => {
     });
   });
 
+  test("a symlink to a different home/ payload is a conflict, not stale", () => {
+    withTemp((root) => {
+      const repo = makeRepo(root, { initSubmodule: true });
+      const home = join(root, "home");
+      mkdirSync(home);
+      const wrong = join(repo, "home", "bin", "agent");
+      Bun.spawnSync(["pwsh", "-NoProfile", "-Command", `New-Item -ItemType SymbolicLink -Path '${join(home, ".gitconfig")}' -Target '${wrong}' | Out-Null`]);
+      const r = link(repo, home, "-Apply");
+      expect(r.code).toBe(1);
+      expect(r.out).toContain("conflict   .gitconfig");
+      expect(readlinkSync(join(home, ".gitconfig"))).toContain("agent");
+    });
+  });
+
+  test("a malformed manifest fails closed instead of dropping entries", () => {
+    withTemp((root) => {
+      const repo = makeRepo(root, { initSubmodule: true });
+      writeFileSync(join(repo, "home", "manifest"), ".gitconfig git/gitconfig\n");
+      const home = join(root, "home");
+      mkdirSync(home);
+      const r = link(repo, home, "-Apply");
+      expect(r.code).toBe(1);
+      expect(r.err).toContain("expected <destination><TAB><source>");
+      expect(existsSync(join(home, ".gitconfig"))).toBe(false);
+    });
+  });
+
   test("an uninitialized submodule unit is skipped, not linked to an empty directory", () => {
     withTemp((root) => {
       const repo = makeRepo(root, { initSubmodule: false });

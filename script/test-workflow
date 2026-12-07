@@ -139,7 +139,19 @@ case "${1:-}" in
 esac
 EOF
 
-chmod +x "$fake_bin/gh" "$fake_bin/infisical"
+# res convergence is per-device opt-in and its agent-plugin installs mutate
+# the live ~/.claude/settings.json through the real agent CLIs. On a machine
+# that has res/claude installed that external write lands between the two
+# bootstrap runs and the composer correctly treats it as an unmanaged change
+# (a second legacy backup), breaking the idempotency assertion for reasons
+# unrelated to dotfiles. A no-op stub keeps the fixture hermetic; res.ts
+# itself is covered by res.test.ts.
+cat > "$fake_bin/res" <<'EOF'
+#!/usr/bin/env bash
+exit 0
+EOF
+
+chmod +x "$fake_bin/gh" "$fake_bin/infisical" "$fake_bin/res"
 
 mkdir -p "$home/.config/git"
 cat > "$home/.gitconfig" <<EOF
