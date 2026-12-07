@@ -140,9 +140,14 @@ foreach ($line in (Get-Content -LiteralPath $ManifestPath)) {
     }
     $seenDests[$dest] = $true
     $sourcePath = Join-Path $SourceRoot ($src -replace '/', '\')
+    $indexPath = "home/$($src -replace '\\', '/')"
     # Get-Item (not Test-Path) so a symlink source whose target is an
-    # uninitialized submodule still counts as present.
-    if (-not (Get-Item -LiteralPath $sourcePath -Force -ErrorAction SilentlyContinue)) {
+    # uninitialized submodule still counts as present. A source tracked in
+    # the git index but absent from the working copy (sparse checkout,
+    # deleted file) is not corruption: the plan stage skips it, so it must
+    # not fail validation either.
+    $sourcePresent = [bool](Get-Item -LiteralPath $sourcePath -Force -ErrorAction SilentlyContinue)
+    if (-not $sourcePresent -and -not $indexModes.ContainsKey($indexPath)) {
         [Console]::Error.WriteLine("manifest line ${lineNo}: source missing: $sourcePath")
         $manifestFailed = $true
         continue
@@ -225,6 +230,13 @@ foreach ($entry in $entries) {
         continue
     }
     else {
+        # Same rule as the 120000 branch: an index-tracked source whose
+        # working copy is absent (sparse checkout, deleted file) skips the
+        # entry instead of linking to a nonexistent payload.
+        if (-not (Get-Item -LiteralPath $workingCopy -Force -ErrorAction SilentlyContinue)) {
+            Add-Result -State 'skip' -Relative $relative -Detail "working copy missing: $sourceRel"
+            continue
+        }
         $source = $workingCopy
     }
 

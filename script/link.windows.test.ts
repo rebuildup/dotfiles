@@ -236,6 +236,20 @@ describeWin("link.ps1 (Windows adoption adapter)", () => {
     });
   });
 
+  test("a regular-file source whose working copy is missing is skipped, not fatal", () => {
+    withTemp((root) => {
+      const repo = makeRepo(root, { initSubmodule: true });
+      rmSync(join(repo, "home", "git", "gitconfig"));
+      const home = join(root, "home");
+      mkdirSync(home);
+      const r = link(repo, home, "-Apply");
+      expect(r.code).toBe(0);
+      expect(r.out).toContain("skip       .gitconfig");
+      expect(existsSync(join(home, ".gitconfig"))).toBe(false);
+      expect(isLink(join(home, ".config", "git", "ignore"))).toBe(true);
+    });
+  });
+
   test("a target that cannot be read is a conflict, not fatal", () => {
     withTemp((root) => {
       const repo = makeRepo(root, { initSubmodule: true });
