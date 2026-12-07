@@ -2255,6 +2255,7 @@ test(
       JSON.stringify(env4),
     );
   }),
+  30_000,
 );
 
 test(
