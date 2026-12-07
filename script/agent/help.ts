@@ -727,12 +727,9 @@ subcommands:
                              reads the worker's status afterwards)
   agent task status|reconcile <task-id> durable state / resolve journal UNKNOWNs
   agent hoody dispatch --cwd <ws> (--prompt <t>|--workflow <w>)
-      [--fix] [--via ssh|kit] [--model <id>] [--timeout-ms <ms>]
-      start a Hoody dev-node headless job (free model, server-owned);
-      --via kit is required where SSH is unavailable (e.g. WSL)
-  agent hoody status|result|cancel <job-id>   job lifecycle via local record
-  agent hoody list|check [--json]             recorded jobs / host probe
-      (ready|not-installed|unauthenticated|unreachable|quota|error)
+      [--fix] [--via ssh|kit] [--model <id>] [--timeout-ms <ms>] [-- <args>]
+      Hoody dev-node job (free model); --via kit where SSH is unavailable;
+      status|result|cancel <job-id> via local record; list; check [--json]
   agent review run                     single-shot agy visual review in an
                              isolated, read-only-verified workdir; prints a
                              classified result JSON (exit 0 only on
