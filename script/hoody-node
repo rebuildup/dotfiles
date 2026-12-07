@@ -267,6 +267,11 @@ validate_workspace() {
     *) printf 'hoody-node: workspace must be an absolute path: %s\n' "$ws" >&2; return 1 ;;
   esac
   case "$ws" in
+    *$'\n'*|*$'\r'*)
+      printf 'hoody-node: workspace path contains control characters\n' >&2
+      return 1 ;;
+  esac
+  case "$ws" in
     *[\'\"\`\$\;\&\|\<\>\(\)\{\}\[\]\*\?]*)
       printf 'hoody-node: workspace path contains unsafe characters: %s\n' "$ws" >&2
       return 1 ;;
@@ -336,6 +341,10 @@ agent_preflight() {
   if [[ "$via" == kit ]]; then resolve_ids; fi
   if ! resolved="$(resolve_remote_paths "$ws" "$via")"; then
     printf 'hoody-node: cannot resolve workspace %s on remote (%s)\n' "$ws" "$via" >&2
+    return 1
+  fi
+  if [[ "$(printf '%s\n' "$resolved" | grep -c .)" != 2 ]]; then
+    printf 'hoody-node: remote path resolution for %s did not return exactly two paths\n' "$ws" >&2
     return 1
   fi
   rws="$(printf '%s\n' "$resolved" | sed -n '1p')"

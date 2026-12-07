@@ -67,7 +67,8 @@ if [[ "$*" == *"terminal commands run"* ]]; then
       rws="$(printf '%s\n' "$paths" | sed -n '1p')"
       rroot="$(printf '%s\n' "$paths" | sed -n '2p')"
     fi
-    printf '{"exit_code": %s, "stdout": "%s\\\\n%s\\\\n"}\n' "\${KIT_REALPATH_RC:-0}" "$rws" "$rroot"
+    jq -n --argjson rc "\${KIT_REALPATH_RC:-0}" \
+      --arg out "$rws"$'\n'"$rroot"$'\n' '{exit_code: $rc, stdout: $out}'
   elif [[ "$cmd" == *chown* ]]; then
     echo "{\\"exit_code\\": \${CHOWN_RC:-0}}"
   else
@@ -374,6 +375,15 @@ test('preflight canonicalizes remote paths and refuses escapes', () => {
       {KIT_RWS: '/etc', KIT_RROOT: '/home/user'}, s.dir);
     expect(link.status).toBe(1);
     expect(link.stderr).toContain('escapes root');
+    // Resolution output that is not exactly two lines fails closed.
+    const extra = run(['agent', 'preflight', '/home/user/work', '--via', 'kit'],
+      {KIT_RWS: '/home/user/work\n/injected', KIT_RROOT: '/home/user'}, s.dir);
+    expect(extra.status).toBe(1);
+    expect(extra.stderr).toContain('exactly two paths');
+    // Control characters in the workspace arg are rejected up front.
+    const ctl = run(['agent', 'preflight', '/home/user/x\ny', '--via', 'kit'], {}, s.dir);
+    expect(ctl.status).toBe(1);
+    expect(ctl.stderr).toContain('control characters');
     // Resolved path still inside the root passes; --fix chowns the
     // canonical path, not the raw input.
     const ok = run(['agent', 'preflight', '/home/user/./work', '--fix', '--via', 'kit'],
