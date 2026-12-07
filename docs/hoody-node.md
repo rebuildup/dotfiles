@@ -331,6 +331,52 @@ Mac-independent over Kit HTTPS + Infisical-injected secrets:
   management API) — that remains a Mac/operator-machine operation; the
   day-to-day Kit/agent path does not need it.
 
+## Herdr machine profile + `agent hoody` entry (#320, verified 2026-12-07)
+
+Two distinct daily surfaces now exist; they are not interchangeable:
+
+- **Interactive work** — Herdr remote machine. The node runs a non-root
+  Herdr server as systemd unit `hoody-herdr.service`
+  (`User=user`, `Restart=on-failure`,
+  `herdr --session hoody server`, socket
+  `/home/user/.config/herdr/sessions/hoody/herdr.sock`). SSH management
+  lands as `root`; the session and all panes run as `user`. `devices
+  sync` registers it like any other device (`DEVICE_HOODY.session =
+  "hoody"`); `devices herdr hoody` and `herdr --machine <profile>` reach
+  the same session. Verified live: `api snapshot`, workspace create /
+  list / close, `pane send-text`+`send-keys`+`read` executing
+  `echo HOODY_PANE_OK; hostname; id -un` → `user@hoody-54lpcq` / `user`.
+- **Hoody headless jobs** — `agent hoody` (script/agent/hoody.ts). The
+  job is owned server-side by the Hoody computer on the free model
+  (`hoody-ai/hoody-free`); it is NOT a Herdr pane worker and NOT an
+  agents.toml route. Commands: `dispatch --cwd <ws> [--fix] [--via
+  ssh|kit] (--prompt <t>|--workflow <w>)`, `status|result|cancel
+  <job-id>`, `list`, `check [--json]`. All transport/preflight/id
+  resolution/kit auth delegates to `script/hoody-node`; Kit credentials
+  self-wrap via `infisical run --path /hoody` when
+  `HOODY_PROXY_JWT_SECRET` is not already injected, so daily use is a
+  single command. Job records under `~/.local/state/agent/hoody/` bind
+  job id → workspace/via/model; `cancel` refuses finished jobs.
+  `check` reports `ready|not-installed|unauthenticated|unreachable|
+  quota|error` without wrapping so the failing layer stays visible.
+
+`devices sync` now labels each device `unavailable` (transport/session)
+vs `rejected` (identity/policy); an unreachable node never blocks or
+disables other devices' registrations and sync still exits non-zero.
+
+**WSL native Herdr — measured failure, documented alternative.** WSL has
+`herdr` and the managed `device-hoody` alias, but `ssh device-hoody`
+fails `Permission denied (publickey)` (verified 2026-12-07): the
+computer's single `ssh_public_key` slot holds the Mac's devices key and
+key duplication/ProxyJump end-to-end auth are prohibited. Herdr machine
+profiles are SSH-only, so a native remote Herdr session from WSL cannot
+be established without violating those constraints — it is not claimed.
+The required Mac-independent path is the existing agent entry:
+`agent hoody dispatch|status|result|cancel` over Kit HTTPS (verified
+from `device-wsl` 2026-12-07: dispatch → job `a17529ce…`, status
+`completed`, result `PONG2`, running-job cancel → `{"canceled":true}`),
+or `agent hoody`/`hoody-node` commands inside any Herdr pane on WSL.
+
 ## Reboot persistence (2026-12-05 measured)
 
 A `computers restart` returned the computer to `running` within ~2 min;
