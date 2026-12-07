@@ -17,6 +17,27 @@ export XDG_CONFIG_HOME
 HOME="$clean_home" "$repo_root/script/link"
 HOME="$clean_home" bun "$repo_root/script/claude-settings.ts" compose
 HOME="$clean_home" "$repo_root/script/check"
+
+# A skill-graph registration in the overlay must not survive as a second
+# copy: the CLI owns the live file's entry and the composer appends the
+# overlay's — a stale or duplicate entry is how a hook came to name a file
+# that no longer exists (rebuildup/skill-graph#600).
+overlay="$clean_home/.config/dotfiles/claude/settings.local.json"
+mkdir -p "$(dirname "$overlay")"
+cat > "$overlay" <<'JSON'
+{"hooks": {"UserPromptSubmit": [{"hooks": [
+  {"type": "command", "command": "SKILL_GRAPH_BIN='/x/shims/skill-graph' '/x/legacy/skill-graph-recommend-hook' prompt"},
+  {"type": "command", "command": "echo keep"}]}]}}
+JSON
+HOME="$clean_home" "$repo_root/script/skill-graph-overlay.sh"
+if grep -q "skill-graph-recommend-hook" "$overlay"; then
+  printf 'the overlay still names the legacy skill-graph hook\n' >&2
+  exit 1
+fi
+if ! grep -q "echo keep" "$overlay"; then
+  printf 'the overlay lost an unrelated hook\n' >&2
+  exit 1
+fi
 HOME="$clean_home" "$repo_root/script/link"
 HOME="$clean_home" bun "$repo_root/script/claude-settings.ts" compose
 HOME="$clean_home" "$repo_root/script/check"

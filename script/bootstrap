@@ -329,6 +329,11 @@ if ! command -v bun >/dev/null 2>&1; then
   printf 'missing required command: bun (install via mise; bun is required to compose ~/.claude/settings.json)\n' >&2
   exit 1
 fi
+# One skill-graph registration, owned by the CLI: clear the overlay's copies
+# first, so the compose imports the live file's current one instead of
+# appending a stale or duplicate entry (rebuildup/skill-graph#600).
+bash "$repo_root/script/skill-graph-overlay.sh"
+
 bun "$repo_root/script/claude-settings.ts" compose
 
 "$repo_root/script/check"
