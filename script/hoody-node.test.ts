@@ -80,17 +80,21 @@ exit 0
 `);
   writeFileSync(join(bin, 'ssh'), `#!/usr/bin/env bash
 echo "ssh $*" >> "$STUB_DIR/argv.log"
-if [[ "$*" == *"cat /etc/systemd/system/hoody-herdr.service 2>/dev/null"* ]]; then
+if [[ "$*" == *"cat /etc/systemd/system/herdr.service 2>/dev/null"* ]]; then
   printf '%s' "\${STUB_UNIT:-}"
   exit 0
 fi
-if [[ "$*" == *"cat > /etc/systemd/system/hoody-herdr.service.new"* ]]; then
+if [[ "$*" == *"cat > /etc/systemd/system/herdr.service.new"* ]]; then
   cat > "$STUB_DIR/installed-unit"
   exit 0
 fi
 if [[ "$*" == *"is-enabled"* && "$*" == *"is-active"* ]]; then
   printf '%s\n%s\n' "\${STUB_ENABLED:-enabled}" "\${STUB_ACTIVE:-active}"
   exit 0
+fi
+if [[ "$*" == *"systemctl cat hoody-herdr.service"* ]]; then
+  [[ -n "\${STUB_LEGACY:-}" ]] && exit 0
+  exit 1
 fi
 if [[ "$*" == *is-active* ]]; then
   echo "\${STUB_ACTIVE:-active}"
@@ -500,7 +504,7 @@ test('service install converges the herdr unit idempotently', () => {
     expect(readFileSync(join(s.dir, 'installed-unit'), 'utf8')).toBe(unit);
     let argv = readFileSync(join(s.dir, 'argv.log'), 'utf8');
     expect(argv).toContain('daemon-reload');
-    expect(argv).toContain('restart hoody-herdr.service');
+    expect(argv).toContain('restart herdr.service');
 
     // Converged -> unchanged, no rewrite, no restart.
     writeFileSync(join(s.dir, 'argv.log'), '');
@@ -518,6 +522,15 @@ test('service install converges the herdr unit idempotently', () => {
     expect(r.stdout).toContain('started');
     argv = readFileSync(join(s.dir, 'argv.log'), 'utf8');
     expect(argv).not.toContain('cat >');
-    expect(argv).toContain('start hoody-herdr.service');
+    expect(argv).toContain('start herdr.service');
+
+    // Legacy pre-rename unit present -> converged away, never left running.
+    writeFileSync(join(s.dir, 'argv.log'), '');
+    r = run(['service', 'install'], {HOODY_NODE_DIR: cfg, STUB_UNIT: unit, STUB_LEGACY: '1'}, s.dir);
+    expect(r.status).toBe(0);
+    expect(r.stdout).toContain('legacy hoody-herdr.service removed');
+    argv = readFileSync(join(s.dir, 'argv.log'), 'utf8');
+    expect(argv).toContain('disable --now hoody-herdr.service');
+    expect(argv).toContain('rm -f /etc/systemd/system/hoody-herdr.service');
   } finally { s.cleanup(); }
 });

@@ -263,6 +263,12 @@ HOODY_PROXY_JWT_SECRET=dummy exec "$@"
     const ok = spawnSync(process.execPath, [AGENT, 'hoody', 'check', '--json'], {env: wrapEnv, encoding: 'utf8'});
     expect(ok.status).toBe(0);
     expect(JSON.parse(ok.stdout).state).toBe('ready');
+    // Plain `check` must render the wrapped child's state in human form —
+    // the child is always asked for --json internally.
+    const okHuman = spawnSync(process.execPath, [AGENT, 'hoody', 'check'], {env: wrapEnv, encoding: 'utf8'});
+    expect(okHuman.status).toBe(0);
+    expect(okHuman.stdout).toMatch(/^hoody: ready — /);
+    expect(okHuman.stdout).not.toContain('"state"');
 
     // infisical present but not authenticated -> wrap yields no agent
     // output; the classifier still reports a state (here: unauthenticated
@@ -280,5 +286,26 @@ HOODY_PROXY_JWT_SECRET=dummy exec "$@"
     expect(fb.status).not.toBe(0);
     expect(JSON.parse(fb.stdout).state).toBe('unauthenticated');
     expect(fb.stderr).toContain('not logged in');
+    // Plain-check fallback renders human form too.
+    const fbHuman = spawnSync(process.execPath, [AGENT, 'hoody', 'check'], {
+      env: {...wrapEnv, PATH: `${failBin}:${base}:${process.env.PATH}`, STUB_IDS_FAIL: '1'},
+      encoding: 'utf8',
+    });
+    expect(fbHuman.status).not.toBe(0);
+    expect(fbHuman.stdout).toMatch(/^hoody: unauthenticated — /);
+
+    // Auth failure through a working wrap stays fail-closed in both formats.
+    const authJson = spawnSync(process.execPath, [AGENT, 'hoody', 'check', '--json'], {
+      env: {...wrapEnv, STUB_WHOAMI_ERR: 'Error [401] unauthorized: invalid token'},
+      encoding: 'utf8',
+    });
+    expect(authJson.status).not.toBe(0);
+    expect(JSON.parse(authJson.stdout).state).toBe('unauthenticated');
+    const authHuman = spawnSync(process.execPath, [AGENT, 'hoody', 'check'], {
+      env: {...wrapEnv, STUB_WHOAMI_ERR: 'Error [401] unauthorized: invalid token'},
+      encoding: 'utf8',
+    });
+    expect(authHuman.status).not.toBe(0);
+    expect(authHuman.stdout).toMatch(/^hoody: unauthenticated — /);
   } finally { s.cleanup(); }
 });

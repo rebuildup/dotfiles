@@ -589,20 +589,26 @@ cmd_service_install() {
     exit 1
   }
   local remote
-  remote="$(ssh "$SSH_TARGET" 'cat /etc/systemd/system/hoody-herdr.service 2>/dev/null' || true)"
+  remote="$(ssh "$SSH_TARGET" 'cat /etc/systemd/system/herdr.service 2>/dev/null' || true)"
   if [[ "$remote" == "$(cat "$unit")" ]]; then
-    printf 'hoody-node: hoody-herdr.service unchanged\n'
+    printf 'hoody-node: herdr.service unchanged\n'
   else
-    ssh "$SSH_TARGET" 'cat > /etc/systemd/system/hoody-herdr.service.new && mv /etc/systemd/system/hoody-herdr.service.new /etc/systemd/system/hoody-herdr.service && systemctl daemon-reload && systemctl enable hoody-herdr.service && systemctl restart hoody-herdr.service' < "$unit"
-    printf 'hoody-node: hoody-herdr.service installed\n'
+    ssh "$SSH_TARGET" 'cat > /etc/systemd/system/herdr.service.new && mv /etc/systemd/system/herdr.service.new /etc/systemd/system/herdr.service && systemctl daemon-reload && systemctl enable herdr.service && systemctl restart herdr.service' < "$unit"
+    printf 'hoody-node: herdr.service installed\n'
   fi
   # Converge enablement and running state; a healthy unit is not restarted.
-  ssh "$SSH_TARGET" 'systemctl enable hoody-herdr.service'
-  if [[ "$(ssh "$SSH_TARGET" 'systemctl is-active hoody-herdr.service 2>/dev/null || true')" != "active" ]]; then
-    ssh "$SSH_TARGET" 'systemctl start hoody-herdr.service'
-    printf 'hoody-node: hoody-herdr.service was not active; started\n'
+  ssh "$SSH_TARGET" 'systemctl enable herdr.service'
+  if [[ "$(ssh "$SSH_TARGET" 'systemctl is-active herdr.service 2>/dev/null || true')" != "active" ]]; then
+    ssh "$SSH_TARGET" 'systemctl start herdr.service'
+    printf 'hoody-node: herdr.service was not active; started\n'
   fi
-  ssh "$SSH_TARGET" 'systemctl is-enabled hoody-herdr.service; systemctl is-active hoody-herdr.service'
+  ssh "$SSH_TARGET" 'systemctl is-enabled herdr.service; systemctl is-active herdr.service'
+  # The pre-rename managed unit is ours; converge it away so the node never
+  # runs two herdr servers contending for the same session socket.
+  if ssh "$SSH_TARGET" 'systemctl cat hoody-herdr.service >/dev/null 2>&1'; then
+    ssh "$SSH_TARGET" 'systemctl disable --now hoody-herdr.service && rm -f /etc/systemd/system/hoody-herdr.service && systemctl daemon-reload'
+    printf 'hoody-node: legacy hoody-herdr.service removed\n'
+  fi
 }
 
 cmd_resources() {

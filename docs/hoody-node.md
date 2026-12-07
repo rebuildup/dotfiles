@@ -341,7 +341,7 @@ Mac-independent over Kit HTTPS + Infisical-injected secrets:
 Two distinct daily surfaces now exist; they are not interchangeable:
 
 - **Interactive work** — Herdr remote machine. The node runs a non-root
-  Herdr server as systemd unit `hoody-herdr.service`
+  Herdr server as systemd unit `herdr.service`
   (`User=user`, `Restart=on-failure`,
   `herdr --session hoody server`, socket
   `/home/user/.config/herdr/sessions/hoody/herdr.sock`). SSH management
