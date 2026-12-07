@@ -447,7 +447,7 @@ function cmdList(): number {
  * the wrap cannot produce agent output (no infisical session, missing
  * path), return null and let the unwrapped classifier report why.
  */
-function tryWrappedCheck(args: string[]): number | null {
+function tryWrappedCheck(json: boolean): number | null {
   if (
     process.env["HOODY_PROXY_JWT_SECRET"] ||
     process.env["HOODY_NODE_DEVICE_JSON"] ||
@@ -461,26 +461,42 @@ function tryWrappedCheck(args: string[]): number | null {
   } catch {
     return null;
   }
+  // Always ask the child for --json so the result is machine-readable
+  // regardless of the caller's requested format; render it ourselves.
   const child = spawnSync(
     infisical,
     [
       "run",
       `--domain=${meta.api}`, `--projectId=${meta.project}`, `--env=${meta.env}`,
       "--path=/hoody", "--silent", "--",
-      process.execPath, AGENT_TS, "hoody", "check", ...args,
+      process.execPath, AGENT_TS, "hoody", "check", "--json",
     ],
     { encoding: "utf8", timeout: 300_000 },
   );
   if (child.error) return null;
   const out = child.stdout ?? "";
   // infisical run failing before exec (expired session etc.) leaves no
-  // agent JSON — surface its stderr and fall back to the classifier.
-  if (!/"state"\s*:/.test(out)) {
+  // agent output — surface its stderr and fall back to the classifier.
+  let parsed: { state?: unknown; detail?: unknown } | null = null;
+  try {
+    const p: unknown = JSON.parse(out.trim());
+    if (typeof p === "object" && p !== null) {
+      parsed = p as { state?: unknown; detail?: unknown };
+    }
+  } catch {
+    parsed = null;
+  }
+  if (!parsed || typeof parsed.state !== "string") {
     if (child.stderr) process.stderr.write(child.stderr);
     return null;
   }
-  process.stdout.write(out);
-  if (!out.endsWith("\n")) process.stdout.write("\n");
+  if (json) {
+    process.stdout.write(out);
+    if (!out.endsWith("\n")) process.stdout.write("\n");
+  } else {
+    const detail = typeof parsed.detail === "string" ? parsed.detail : "";
+    console.log(`hoody: ${parsed.state} — ${detail}`);
+  }
   if (child.stderr) process.stderr.write(child.stderr);
   return child.status ?? 1;
 }
@@ -563,7 +579,7 @@ export async function cmdHoody(args: string[]): Promise<number> {
     // Self-wrap like the other commands so a fresh shell with a valid
     // Infisical session reports `ready`; fall back to the classifier
     // (which reports the auth/transport state) when the wrap can't run.
-    const wrapped = tryWrappedCheck(rest);
+    const wrapped = tryWrappedCheck(json);
     if (wrapped !== null) return wrapped;
     return cmdCheck(json);
   }
