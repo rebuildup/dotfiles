@@ -13,33 +13,28 @@
 #
 # The skill-graph CLI owns its own registration: `adapter enable` writes it
 # into the live file and removes what it wrote before. This step refreshes
-# that registration where the CLI is installed, and then makes the
-# overlay's copy the live file's — so the composer imports nothing new,
-# the composed file matches the live file, and the next run is identical.
+# that registration — but ONLY where the machine already opted in: the
+# status counts the CLI's OWN entries, so a disabled route, a plugin-only
+# route or a route with no binary is left alone, and a second integration
+# is never created. A refresh that fails is reported and stops the step;
+# it is never papered over by copying whatever the live file happens to
+# hold.
 #
 # It touches only skill-graph entries: every other hook, plugin and
 # setting in the overlay is left alone. It is idempotent.
 set -euo pipefail
 
-live="$HOME/.claude/settings.json"
 overlay="${XDG_CONFIG_HOME:-$HOME/.config}/dotfiles/claude/settings.local.json"
-
-# 1. The CLI writes the registration into the live file; it also removes
-#    the ones it wrote before (an older release's hook binary, a
-#    registration that carried an environment prefix).
-if command -v skill-graph >/dev/null 2>&1; then
-  for runtime in claude-code codex opencode; do
-    if skill-graph adapter status "$runtime" --user 2>/dev/null | grep -q "skill-graph"; then
-      skill-graph adapter enable "$runtime" --user >/dev/null 2>&1 || true
-    fi
-  done
-fi
-
-[ -f "$overlay" ] || exit 0
-[ -f "$live" ] || exit 0
+live="$HOME/.claude/settings.json"
 
 python3 - "$overlay" "$live" <<'PY'
-import json, sys
+import json, os, re, shutil, subprocess, sys
+
+overlay_path, live_path = sys.argv[1], sys.argv[2]
+
+RUNTIMES = ("claude-code", "codex", "opencode")
+# The CLI's status line: "<runtime> (--user): enabled — 2 entries in <path>".
+STATUS = re.compile(r":\s*(enabled|disabled|broken)\s+—\s+(\d+)\s+entr")
 
 
 def is_ours(command: str) -> bool:
@@ -53,14 +48,68 @@ def is_ours(command: str) -> bool:
     return False
 
 
-overlay_path, live_path = sys.argv[1], sys.argv[2]
+def refresh(binary: str) -> list[str]:
+    """Refresh the registration of the runtimes this machine opted in.
+
+    The status counts the CLI's OWN entries: a route with none of them is
+    not ours to touch, so a disabled route, a plugin-only route and a
+    route whose binary is missing are all left alone — a second
+    integration is never created. A refresh that fails is an error."""
+    refreshed = []
+    for runtime in RUNTIMES:
+        probe = subprocess.run(
+            [binary, "adapter", "status", runtime, "--user"],
+            capture_output=True, text=True,
+        )
+        match = STATUS.search(probe.stdout)
+        if not match:
+            # No config file, or an unexpected shape: nothing to do.
+            continue
+        state, count = match.group(1), int(match.group(2))
+        if state != "enabled" or count < 1:
+            # Not enabled, broken, or carrying none of our entries: this
+            # machine has not opted in for this runtime.
+            continue
+        result = subprocess.run(
+            [binary, "adapter", "enable", runtime, "--user"],
+            capture_output=True, text=True,
+        )
+        if result.returncode != 0:
+            sys.stderr.write(
+                "skill-graph adapter enable %s failed: %s\n"
+                % (runtime, (result.stderr or result.stdout).strip())
+            )
+            sys.exit(1)
+        refreshed.append(runtime)
+    return refreshed
+
+
+binary = shutil.which("skill-graph")
+if not binary:
+    # Without the CLI the registration cannot be verified or refreshed,
+    # and a stale one cannot be told from a current one. Touching the
+    # overlay now would copy whatever the live file happens to hold and
+    # call it success — so the step says what it did and stops.
+    print("no skill-graph CLI found: the adapter registration was left alone")
+    sys.exit(0)
+refreshed = refresh(binary)
+
+if not os.path.exists(overlay_path) or not os.path.exists(live_path):
+    # Nothing to reconcile: the composer will import the live file's
+    # registration on the next run.
+    for runtime in refreshed:
+        print("refreshed the skill-graph adapter: %s" % runtime)
+    sys.exit(0)
+
 with open(overlay_path, encoding="utf-8") as fh:
     overlay = json.load(fh)
 with open(live_path, encoding="utf-8") as fh:
     live = json.load(fh)
 
 # The live file's skill-graph groups: the current registration, in the
-# shape the CLI writes it.
+# shape the CLI writes it. Only the LAST one is kept — the CLI writes its
+# own last, and a registration left over from an older release is the
+# earlier one.
 live_groups = {}
 for event, groups in (live.get("hooks") or {}).items():
     if not isinstance(groups, list):
@@ -77,8 +126,6 @@ for event, groups in (live.get("hooks") or {}).items():
         if hooks:
             picked.append(dict(group, hooks=hooks))
     if picked:
-        # ONE registration per event: the CLI writes its own last, and a
-        # registration left over from an older release is the earlier one.
         last = picked[-1]
         last["hooks"] = last["hooks"][-1:]
         live_groups[event] = [last]
@@ -112,11 +159,11 @@ for event, groups in list(hooks.items()):
         changed = True
     hooks[event] = kept
 
-if not changed:
-    sys.exit(0)
-
-with open(overlay_path, "w", encoding="utf-8") as fh:
-    json.dump(overlay, fh, indent=2)
-    fh.write("\n")
-print(f"reconciled the overlay's skill-graph registrations: {overlay_path}")
+if changed:
+    with open(overlay_path, "w", encoding="utf-8") as fh:
+        json.dump(overlay, fh, indent=2)
+        fh.write("\n")
+    print("reconciled the overlay's skill-graph registrations: %s" % overlay_path)
+for runtime in refreshed:
+    print("refreshed the skill-graph adapter: %s" % runtime)
 PY
