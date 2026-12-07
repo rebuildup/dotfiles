@@ -175,7 +175,7 @@ describeWin("link.ps1 (Windows adoption adapter)", () => {
         env: envWithPath(dirname(pwsh)), stdout: "pipe", stderr: "pipe",
       });
       expect(r.exitCode).toBe(1);
-      expect(r.stderr.toString()).toContain("cannot read managed entries");
+      expect(r.stderr.toString()).toContain("cannot read the git index");
       expect(r.stderr.toString()).not.toContain("CommandNotFoundException");
     });
   });
