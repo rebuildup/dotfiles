@@ -27,6 +27,11 @@ fake_bin="$(cd "$fake_bin" && pwd -P)"
 
 git -C "$source_root" archive HEAD | tar -x -C "$repo"
 git -C "$repo" init -q -b main
+# Fixture commits must not run the operator's global hooks (e.g. guard):
+# the archived tree is a test scaffold, not a conformance candidate, and
+# `git archive` drops submodule gitlinks so agents/ legitimately differs.
+mkdir -p "$tmp/empty-hooks"
+git -C "$repo" config core.hooksPath "$tmp/empty-hooks"
 git -C "$repo" config user.name 'Test Committer'
 git -C "$repo" config user.email 'committer@example.invalid'
 git -C "$repo" add .
