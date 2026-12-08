@@ -122,6 +122,7 @@ class WinFixture {
       AGENT_TEST_BUN: process.execPath,
       AGENT_TEST_OPENCODE_SERVER_SCRIPT: this.serverScript,
       AGENT_TEST_OPENCODE_SERVER_STARTED: this.serverStarted,
+      XDG_CONFIG_HOME: "",
       ...extra,
     };
   }
