@@ -294,10 +294,10 @@ function requireSession(n:Device,home:string){
 // down); `rejected` = registry, identity or profile policy refused the
 // device. Other devices still sync either way; the sync exits non-zero so
 // the partial state is never mistaken for fully converged.
-function syncFailureKind(e:unknown):'unavailable'|'rejected'{
+export function syncFailureKind(e:unknown):'unavailable'|'rejected'{
  if(e instanceof IdentityMismatch)return 'rejected';
  const msg=String(e).replace(/^Error: /,'');
- if(/^(ssh|herdr) \S+ failed/.test(msg)||msg.includes('start Herdr locally first'))return 'unavailable';
+ if(/^ssh \S+ failed/.test(msg)||msg.includes('start Herdr locally first'))return 'unavailable';
  return 'rejected';
 }
 function sync(nodes:Device[],home:string,state:string){

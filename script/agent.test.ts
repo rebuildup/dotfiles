@@ -2243,6 +2243,17 @@ test(
       if (expected) expect(argv3).toEqual(expected);
       else expectPrivateServer(argv3, [], ["--continue"]);
     }
+    const promptServerFlag = fixture.run(
+      ["opencode", "zen", "--", "run", "--", "--server=example"],
+      { config: REAL_CONFIG },
+    );
+    check(promptServerFlag.exitCode === 0, promptServerFlag.stderr.toString());
+    const [promptArgv] = fixture.child();
+    expectPrivateServer(
+      promptArgv,
+      ["run"],
+      ["--model", "opencode/mimo-v2.6-flash-free", "--", "--server=example"],
+    );
     // explicit --model wins over the provider default
     const result4 = fixture.run(["opencode", "zen", "--model", "big-pickle"], {
       config: REAL_CONFIG,

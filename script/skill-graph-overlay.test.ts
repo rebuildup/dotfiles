@@ -3,12 +3,14 @@ import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSy
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { compose } from "./claude-settings";
 
 const REPO = dirname(dirname(fileURLToPath(import.meta.url)));
 const SCRIPT = join(REPO, "script", "skill-graph-overlay.sh");
 
 const LEGACY =
   "SKILL_GRAPH_BIN='/x/shims/skill-graph' '/x/legacy/skill-graph-recommend-hook' prompt";
+const STALE = "'/x/legacy/skill-graph-recommend-hook' hook claude-code prompt";
 const CURRENT = "/x/shims/skill-graph hook claude-code prompt # skill-graph-managed";
 
 /** A home with the live settings and the machine-local overlay.
@@ -53,6 +55,7 @@ function fakeCli(
 async function run(
   f: ReturnType<typeof fixture>,
   cli?: { path: string; log: string; status: string; runtime: string; enableFails: boolean },
+  mode = "all",
 ) {
   const env = {
     ...process.env,
@@ -68,7 +71,7 @@ async function run(
         }
       : {}),
   };
-  const proc = Bun.spawn(["bash", SCRIPT], { env, stdout: "pipe", stderr: "pipe" });
+  const proc = Bun.spawn(["bash", SCRIPT, mode], { env, stdout: "pipe", stderr: "pipe" });
   return await proc.exited;
 }
 
@@ -139,7 +142,7 @@ describe("skill-graph-overlay", () => {
     const override =
       "SKILL_GRAPH_BIN='/state/candidate/skill-graph' '/state/candidate/skill-graph' hook claude-code prompt # skill-graph-managed";
     const f = fixture(
-      { hooks: { UserPromptSubmit: [{ hooks: [{ type: "command", command: override }] }] } },
+      { hooks: { UserPromptSubmit: [{ hooks: [{ type: "command", command: CURRENT }] }] } },
       { hooks: { UserPromptSubmit: [{ hooks: [{ type: "command", command: override }] }] } },
     );
     const cli = fakeCli(f.bin, "claude-code (--user): enabled — 1 entry in /x/settings.json");
@@ -147,6 +150,44 @@ describe("skill-graph-overlay", () => {
     expect(existsSync(cli.log)).toBe(false);
     const overlay = JSON.parse(readFileSync(f.overlay, "utf8"));
     expect(hooks(overlay)).toContain(override);
+    expect(hooks(overlay)).not.toContain(CURRENT);
+  });
+
+  test("an opted-in adapter with no live settings file does not abort", async () => {
+    const f = fixture(undefined, { hooks: { UserPromptSubmit: [{ hooks: [{ type: "command", command: "echo keep" }] }] } });
+    const cli = fakeCli(f.bin, "claude-code (--user): enabled — 1 entry in /x/settings.json");
+    expect(await run(f, cli)).toBe(0);
+    expect(readFileSync(cli.log, "utf8")).toContain("enable claude-code");
+    expect(existsSync(f.live)).toBe(false);
+  });
+
+  test("composing after reconciliation does not re-import a mixed stale group", async () => {
+    const unrelated = "echo keep";
+    const f = fixture(
+      {
+        hooks: {
+          UserPromptSubmit: [
+            { hooks: [{ type: "command", command: STALE }, { type: "command", command: unrelated }] },
+            { hooks: [{ type: "command", command: CURRENT }] },
+          ],
+        },
+      },
+      { hooks: { UserPromptSubmit: [{ hooks: [{ type: "command", command: STALE }, { type: "command", command: unrelated }] }] } },
+    );
+    const shared = join(f.root, "shared.json");
+    writeFileSync(shared, JSON.stringify({ hooks: { UserPromptSubmit: [] } }));
+    const paths = { shared, overlay: f.overlay, target: f.live, stateFile: join(f.root, "compose.sha256") };
+    const cli = fakeCli(f.bin, "claude-code (--user): enabled — 2 entries in /x/settings.json");
+    expect(await run(f, cli, "refresh")).toBe(0);
+    compose(paths);
+    expect(await run(f, cli, "reconcile")).toBe(0);
+    compose(paths);
+
+    const effective = JSON.parse(readFileSync(f.live, "utf8"));
+    const commands = hooks(effective);
+    expect(commands).not.toContain(STALE);
+    expect(commands.filter((command: string) => command === unrelated)).toHaveLength(1);
+    expect(commands.filter((command: string) => command === CURRENT)).toHaveLength(1);
   });
 
   test("a failed refresh is reported, not papered over", async () => {

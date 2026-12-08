@@ -1,5 +1,5 @@
 import {expect, test} from 'bun:test';
-import {validateNode, validateRegistry, renderSSH, assertIdentity,preflightSSH,installSSH,identityCommand,localInstance,includeDirective,managedIncludeState,replaceManagedInclude,isTemporaryDeviceFailure,TEMPORARY_DEVICE_EXIT_CODE} from './devices';
+import {validateNode, validateRegistry, renderSSH, assertIdentity,preflightSSH,installSSH,identityCommand,localInstance,includeDirective,managedIncludeState,replaceManagedInclude,isTemporaryDeviceFailure,syncFailureKind,TEMPORARY_DEVICE_EXIT_CODE} from './devices';
 const node = {id:'wsl',label:'Ubuntu',os:'linux',instanceId:'306ab9474cff458ca563e7807ded1da5',host:'100.118.123.62',port:2222,user:'basic',hostKey:'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIB7vsV/ZP4V/Z1+MyVUCRAomZRpDsMWUm6A2rzOFv7ce',session:'default'};
 const node2 = {id:'hoody',label:'Hoody',os:'linux',instanceId:'aa11bb22cc33dd44ee55ff66aa77bb88',host:'hoody.example.ts.net',port:22,user:'root',hostKey:'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIB7vsV/ZP4V/Z1+MyVUCRAomZRpDsMWUm6A2rzOFv7cf',session:'hoody'};
 test('rejects SSH config and command injection before effects',()=>{
@@ -227,5 +227,7 @@ test('a device failure is temporary only when the other machine explains it',()=
   'wsl: ssh -F failed: exit code 255 with no stderr output',
   'wsl: foreign target or label collision; no adoption',
  ])expect(isTemporaryDeviceFailure(text)).toBe(false);
+ expect(syncFailureKind(new Error('herdr machine list failed: Operation timed out after 30000ms'))).toBe('rejected');
+ expect(syncFailureKind(new Error('ssh -F failed: Operation timed out after 30000ms'))).toBe('unavailable');
  expect(TEMPORARY_DEVICE_EXIT_CODE).toBe(75);
 });

@@ -27,10 +27,13 @@ set -euo pipefail
 overlay="${XDG_CONFIG_HOME:-$HOME/.config}/dotfiles/claude/settings.local.json"
 live="$HOME/.claude/settings.json"
 
-python3 - "$overlay" "$live" <<'PY'
+python3 - "$overlay" "$live" "${1:-all}" <<'PY'
 import json, os, re, shutil, subprocess, sys
 
-overlay_path, live_path = sys.argv[1], sys.argv[2]
+overlay_path, live_path, mode = sys.argv[1], sys.argv[2], sys.argv[3]
+if mode not in {"all", "refresh", "reconcile"}:
+    sys.stderr.write("usage: skill-graph-overlay.sh [all|refresh|reconcile]\n")
+    sys.exit(2)
 
 RUNTIMES = ("claude-code", "codex", "opencode")
 # The CLI's status line: "<runtime> (--user): enabled — 2 entries in <path>".
@@ -46,6 +49,14 @@ def is_ours(command: str) -> bool:
         if word.strip("\"'").rsplit("/", 1)[-1] == "skill-graph-recommend-hook":
             return True
     return False
+
+
+def hook_runtime(command: str):
+    words = command.split()
+    if "hook" not in words:
+        return None
+    index = words.index("hook")
+    return words[index + 1] if index + 1 < len(words) else None
 
 
 def has_explicit_override(config) -> set[str]:
@@ -67,16 +78,13 @@ def has_explicit_override(config) -> set[str]:
                 command = str(hook.get("command", ""))
                 if "SKILL_GRAPH_BIN=" not in command:
                     continue
-                # The command names its runtime: "<bin> hook <runtime> <mode>".
-                words = command.split()
-                if "hook" in words:
-                    index = words.index("hook")
-                    if index + 1 < len(words):
-                        out.add(words[index + 1])
+                runtime = hook_runtime(command)
+                if runtime:
+                    out.add(runtime)
     return out
 
 
-def refresh(binary: str, live_config) -> list[str]:
+def refresh(binary: str, live_config, overlay_config) -> list[str]:
     """Refresh the registration of the runtimes this machine opted in.
 
     The status counts the CLI's OWN entries: a route with none of them is
@@ -84,7 +92,7 @@ def refresh(binary: str, live_config) -> list[str]:
     route whose binary is missing are all left alone — a second
     integration is never created. A refresh that fails is an error."""
     refreshed = []
-    overridden = has_explicit_override(live_config)
+    overridden = has_explicit_override(live_config) | has_explicit_override(overlay_config)
     for runtime in RUNTIMES:
         probe = subprocess.run(
             [binary, "adapter", "status", runtime, "--user"],
@@ -125,9 +133,19 @@ if not binary:
     # call it success — so the step says what it did and stops.
     print("no skill-graph CLI found: the adapter registration was left alone")
     sys.exit(0)
-with open(live_path, encoding="utf-8") as fh:
-    live_config = json.load(fh)
-refreshed = refresh(binary, live_config)
+live_config = {}
+if os.path.exists(live_path):
+    with open(live_path, encoding="utf-8") as fh:
+        live_config = json.load(fh)
+overlay_config = {}
+if os.path.exists(overlay_path):
+    with open(overlay_path, encoding="utf-8") as fh:
+        overlay_config = json.load(fh)
+refreshed = [] if mode == "reconcile" else refresh(binary, live_config, overlay_config)
+if mode == "refresh":
+    for runtime in refreshed:
+        print("refreshed the skill-graph adapter: %s" % runtime)
+    sys.exit(0)
 
 if not os.path.exists(overlay_path) or not os.path.exists(live_path):
     # Nothing to reconcile: the composer will import the live file's
@@ -141,6 +159,7 @@ with open(overlay_path, encoding="utf-8") as fh:
 with open(live_path, encoding="utf-8") as fh:
     live = json.load(fh)
 
+overlay_overrides = has_explicit_override(overlay)
 # The live file's skill-graph groups: the current registration, in the
 # shape the CLI writes it. Only the LAST one is kept — the CLI writes its
 # own last, and a registration left over from an older release is the
@@ -157,6 +176,10 @@ for event, groups in (live.get("hooks") or {}).items():
             h
             for h in group.get("hooks", [])
             if isinstance(h, dict) and is_ours(str(h.get("command", "")))
+        ]
+        hooks = [
+            h for h in hooks
+            if hook_runtime(str(h.get("command", ""))) not in overlay_overrides
         ]
         if hooks:
             picked.append(dict(group, hooks=hooks))
@@ -181,7 +204,14 @@ for event, groups in list(hooks.items()):
         rest = [
             h
             for h in group["hooks"]
-            if not (isinstance(h, dict) and is_ours(str(h.get("command", ""))))
+            if not (
+                isinstance(h, dict)
+                and is_ours(str(h.get("command", "")))
+                and not (
+                    "SKILL_GRAPH_BIN=" in str(h.get("command", ""))
+                    and hook_runtime(str(h.get("command", "")))
+                )
+            )
         ]
         if len(rest) != len(group["hooks"]):
             changed = True

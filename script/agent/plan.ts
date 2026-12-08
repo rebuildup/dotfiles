@@ -262,7 +262,9 @@ function planOpencode(plan: Plan, harness: Harness, provider: Provider, model: s
   // server with this process environment and connect through its authenticated
   // TCP API. Explicit server choices remain caller-owned.
   const passthru = plan.command.slice(1);
-  if (passthru.some((arg) => arg === "--standalone" || arg === "--server" || arg.startsWith("--server="))) {
+  const optionBoundary = passthru.indexOf("--");
+  const routeOptions = optionBoundary < 0 ? passthru : passthru.slice(0, optionBoundary);
+  if (routeOptions.some((arg) => arg === "--standalone" || arg === "--server" || arg.startsWith("--server="))) {
     return;
   }
   // OpenCode v2.4.5's root help, version, and completion options print and
