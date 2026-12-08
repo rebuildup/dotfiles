@@ -272,6 +272,8 @@ export function skillGraphCandidate(): string | undefined {
   if (!newest) return undefined;
   const binary = join(root, newest, "skill-graph");
   return existsSync(binary) ? binary : undefined;
+}
+
 const PRIVATE_SERVER_START_TIMEOUT_MS = 12_000;
 const PRIVATE_SERVER_POLL_INTERVAL_MS = 100;
 
