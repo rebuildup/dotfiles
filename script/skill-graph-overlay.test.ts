@@ -7,6 +7,7 @@ import { compose } from "./claude-settings";
 
 const REPO = dirname(dirname(fileURLToPath(import.meta.url)));
 const SCRIPT = join(REPO, "script", "skill-graph-overlay.sh");
+const describePosix = process.platform === "win32" ? describe.skip : describe;
 
 const LEGACY =
   "SKILL_GRAPH_BIN='/x/shims/skill-graph' '/x/legacy/skill-graph-recommend-hook' prompt";
@@ -80,7 +81,7 @@ const hooks = (config: any) =>
     .UserPromptSubmit?.flatMap((group: any) => group.hooks ?? [])
     .map((h: any) => h.command) ?? [];
 
-describe("skill-graph-overlay", () => {
+describePosix("skill-graph-overlay", () => {
   test("the stale registration goes, the current one stays, an unrelated hook stays", async () => {
     const f = fixture(
       { hooks: { UserPromptSubmit: [{ hooks: [{ type: "command", command: CURRENT }] }] } },
