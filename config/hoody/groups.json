@@ -1,0 +1,12 @@
+{
+  "owner-jwt": {
+    "type": "jwt",
+    "algorithm": "HS256",
+    "sources": [
+      "header:Authorization"
+    ],
+    "secret": {
+      "$env": "HOODY_PROXY_JWT_SECRET"
+    }
+  }
+}

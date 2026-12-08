@@ -1,0 +1,11 @@
+{
+  "id": "hoody",
+  "label": "Hoody dev node",
+  "os": "linux",
+  "instanceId": "<machine-id>",
+  "host": "<project-id>-<computer-id>-ssh.<server>.computers.hoody.com",
+  "port": 22,
+  "user": "root",
+  "hostKey": "ssh-ed25519 <base64-host-key>",
+  "session": "hoody"
+}
