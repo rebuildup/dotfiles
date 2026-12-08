@@ -56,7 +56,10 @@ is the reproducible channel.
   created with least scope (no financial, no token-issuance rights).
 - On headless hosts the Hoody token itself is fetched from Infisical
   (`/hoody/HOODY_CLI_TOKEN`) and injected per process — never stored in
-  plaintext on the node.
+  plaintext on the node. Do not inject the token or other secrets until
+  [proxy lockdown](#proxy-lockdown-default-deny-verified-2026-12-06) is
+  applied and unauthenticated access has been rechecked: before lockdown,
+  a holder of a Kit URL can reach a sudo-capable terminal.
 
 ## SSH access (canonical: `script/devices`)
 
