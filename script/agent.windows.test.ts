@@ -62,21 +62,53 @@ else { [IO.File]::WriteAllText(\u0024env:AGENT_TEST_OUT + '.ambient', 'absent') 
 exit \u0024LASTEXITCODE
 `;
 
+const FAKE_OPENCODE_SERVER = [
+  "import { Buffer } from 'node:buffer';",
+  "import { writeFileSync } from 'node:fs';",
+  "const port = Number(process.env['AGENT_TEST_OPENCODE_SERVER_PORT']);",
+  "const password = process.env['OPENCODE_PASSWORD'] ?? '';",
+  "const authorization = 'Basic ' + Buffer.from('opencode:' + password).toString('base64');",
+  "const server = Bun.serve({",
+  "  hostname: '127.0.0.1',",
+  "  port,",
+  "  fetch(request) {",
+  "    if (request.headers.get('authorization') !== authorization) return new Response('unauthorized', { status: 401 });",
+  "    return Response.json({ ready: true });",
+  "  },",
+  "});",
+  "writeFileSync(process.env['AGENT_TEST_OPENCODE_SERVER_STARTED']!, 'ready');",
+  "process.on('SIGTERM', () => { void server.stop(false); });",
+].join(String.fromCharCode(10)) + String.fromCharCode(10);
 class WinFixture {
   tmp: string;
   bindir: string;
   out: string;
   config: string;
+  serverScript: string;
+  serverStarted: string;
 
   constructor() {
     this.tmp = mkdtempSync(join(tmpdir(), "agent-win-test-"));
     this.bindir = join(this.tmp, "bin");
     mkdirSync(this.bindir, { recursive: true });
     this.out = join(this.tmp, "child.txt");
+    this.serverScript = join(this.tmp, "fake-opencode-server.ts");
+    this.serverStarted = join(this.tmp, "opencode.server.started");
+    writeFileSync(this.serverScript, FAKE_OPENCODE_SERVER);
     writeFileSync(join(this.bindir, "winpassthru.cmd"), ARGV_CAPTURE);
     writeFileSync(
       join(this.bindir, "opencode.cmd"),
-      `@echo off\n> "%AGENT_TEST_OUT%" echo %OPENCODE_CONFIG_CONTENT%\n>> "%AGENT_TEST_OUT%" echo %GEMINI_API_KEY%\n`,
+      [
+        "@echo off",
+        "if \"%1\"==\"serve\" (",
+        "  set AGENT_TEST_OPENCODE_SERVER_PORT=%5",
+        "  \"%AGENT_TEST_BUN%\" \"%AGENT_TEST_OPENCODE_SERVER_SCRIPT%\"",
+        "  exit /b 0",
+        ")",
+        "> \"%AGENT_TEST_OUT%\" echo %OPENCODE_CONFIG_CONTENT%",
+        ">> \"%AGENT_TEST_OUT%\" echo %GEMINI_API_KEY%",
+        ">> \"%AGENT_TEST_OUT%\" echo %MACE_PARTICIPANT_ID%",
+      ].join(String.fromCharCode(10)) + String.fromCharCode(10),
     );
     this.config = join(this.tmp, "config.toml");
     writeFileSync(this.config, WIN_CONFIG);
@@ -87,12 +119,17 @@ class WinFixture {
       ...withPath(process.env, `${this.bindir};${process.env.Path || process.env.PATH || ""}`),
       AGENT_CONFIG: this.config,
       AGENT_TEST_OUT: this.out,
+      AGENT_TEST_BUN: process.execPath,
+      AGENT_TEST_OPENCODE_SERVER_SCRIPT: this.serverScript,
+      AGENT_TEST_OPENCODE_SERVER_STARTED: this.serverStarted,
+      XDG_CONFIG_HOME: "",
       ...extra,
     };
   }
 
   run(args: string[], extraEnv?: Record<string, string>) {
     if (existsSync(this.out)) rmSync(this.out);
+    if (existsSync(this.serverStarted)) rmSync(this.serverStarted);
     return Bun.spawnSync({
       cmd: [process.execPath, LAUNCHER, ...args],
       env: this.env(extraEnv),
@@ -221,18 +258,27 @@ describeWin("agent launcher Windows layers", () => {
   test("test_windows_gemini_route_keeps_infisical_and_xhigh_contract", () => {
     const fixture = new WinFixture();
     const wrapper = join(fixture.tmp, "fake-with-secrets.ps1");
+    const appData = join(fixture.tmp, "appdata");
+    const participantId = "550e8400-e29b-41d4-a716-446655440000";
+    const participantDir = join(appData, "dotfiles", "mace", "participants");
+    mkdirSync(participantDir, { recursive: true });
+    writeFileSync(join(participantDir, "opencode.id"), participantId);
     writeFileSync(wrapper, GEMINI_STUB_WRAPPER);
     try {
       const result = fixture.run(["opencode", "gemini"], {
         AGENT_CONFIG: join(REPO, "config", "agents.toml"),
         AGENT_WITH_SECRETS: wrapper,
         GEMINI_API_KEY: "stale-ambient-value",
+        APPDATA: appData,
+        MACE_PARTICIPANT_ID: "",
         OPENCODE_CONFIG_CONTENT: JSON.stringify({ plugins: ["existing-test-plugin"] }),
       });
       check(result.exitCode === 0, `Gemini route failed: ${result.stderr.toString()}`);
       check(readFileSync(fixture.out + ".ambient", "utf8") === "absent", "ambient key reached wrapper");
-      const [content, key] = readFileSync(fixture.out, "utf8").replace(/\r\n/g, "\n").trim().split("\n");
+      const [content, key, actualParticipantId] = readFileSync(fixture.out, "utf8").replace(/\r\n/g, "\n").trim().split("\n");
       check(key === "test-infisical-gemini-key", "stub Infisical key did not reach OpenCode");
+      check(actualParticipantId === participantId, "APPDATA participant config did not reach OpenCode");
+      check(existsSync(fixture.serverStarted), "private OpenCode server did not become ready");
       check(!content.includes("test-infisical-gemini-key"), "secret leaked into inline config");
       const parsed = JSON.parse(content) as {
         model?: string;

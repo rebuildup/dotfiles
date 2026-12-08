@@ -73,7 +73,39 @@ set -euo pipefail
 } > "\${AGENT_TEST_OUT:?}"
 `;
 
-// Simulates `infisical run --env dev`: injects every secret of the project.
+// Fake OpenCode client and private TCP server for launcher tests.
+const FAKE_OPENCODE = [
+  "#!/usr/bin/env bun",
+  "import { Buffer } from 'node:buffer';",
+  "import { writeFileSync } from 'node:fs';",
+  "const args = process.argv.slice(2);",
+  "if (args[0] === 'serve') {",
+  "  const portIndex = args.indexOf('--port');",
+  "  const port = Number(args[portIndex + 1]);",
+  "  const password = process.env['OPENCODE_PASSWORD'] ?? '';",
+  "  const authorization = 'Basic ' + Buffer.from('opencode:' + password).toString('base64');",
+  "  if (process.env['AGENT_TEST_OPENCODE_SERVER_MODE'] === 'exit') process.exit(23);",
+  "  const started = process.env['AGENT_TEST_OPENCODE_SERVER_STARTED']!;",
+  "  const stopped = process.env['AGENT_TEST_OPENCODE_SERVER_STOPPED']!;",
+  "  const server = Bun.serve({",
+  "    hostname: '127.0.0.1',",
+  "    port,",
+  "    fetch(request) {",
+  "      if (request.headers.get('authorization') !== authorization) return new Response('unauthorized', { status: 401 });",
+  "      return Response.json({ ready: true });",
+  "    },",
+  "  });",
+  "  writeFileSync(started, JSON.stringify({ password, participant: process.env['MACE_PARTICIPANT_ID'] ?? null }));",
+  "  process.on('SIGTERM', () => {",
+  "    writeFileSync(stopped, 'stopped');",
+  "    void server.stop(false);",
+  "  });",
+  "} else {",
+  "  const lines = ['ARGV', ...args, 'ARGV-END', ...Object.entries(process.env).map(([name, value]) => name + '=' + value).sort()];",
+  "  writeFileSync(process.env['AGENT_TEST_OUT']!, lines.join(String.fromCharCode(10)) + String.fromCharCode(10));",
+  "}",
+].join(String.fromCharCode(10)) + String.fromCharCode(10);
+// Simulates Infisical run with a fake secret set.
 const FAKE_WITH_SECRETS = `#!/usr/bin/env bash
 set -euo pipefail
 if [[ -n "\${AGENT_TEST_MARKER:-}" ]]; then
@@ -242,6 +274,8 @@ class Fixture {
   wrapper_argv: string;
   wrapper_env: string;
   wrapper: string;
+  serverStarted: string;
+  serverStopped: string;
 
   constructor() {
     this.tmp = mkdtempSync(join(tmpdir(), "agent-launcher-test-"));
@@ -252,10 +286,13 @@ class Fixture {
     this.wrapper_argv = join(this.tmp, "wrapper.argv");
     this.wrapper_env = join(this.tmp, "wrapper.env");
     this.wrapper = join(this.tmp, "with-secrets");
+    this.serverStarted = join(this.tmp, "opencode.server.started");
+    this.serverStopped = join(this.tmp, "opencode.server.stopped");
+    symlinkSync(process.execPath, join(this.bindir, "bun"));
     this.writeWrapper(FAKE_WITH_SECRETS);
     for (const harness of HARNESSES) {
       const path = join(this.bindir, harness);
-      writeFileSync(path, FAKE_HARNESS);
+      writeFileSync(path, harness === "opencode" ? FAKE_OPENCODE : FAKE_HARNESS);
       chmodSync(path, 0o755);
     }
   }
@@ -311,6 +348,8 @@ class Fixture {
       AGENT_TEST_MARKER: this.marker,
       AGENT_TEST_WRAPPER_ARGV: this.wrapper_argv,
       AGENT_TEST_WRAPPER_ENV: this.wrapper_env,
+      AGENT_TEST_OPENCODE_SERVER_STARTED: this.serverStarted,
+      AGENT_TEST_OPENCODE_SERVER_STOPPED: this.serverStopped,
     };
     if (extra) {
       Object.assign(env, extra);
@@ -319,7 +358,7 @@ class Fixture {
   }
 
   private clearDumps(): void {
-    for (const path of [this.out, this.marker, this.wrapper_argv, this.wrapper_env]) {
+    for (const path of [this.out, this.marker, this.wrapper_argv, this.wrapper_env, this.serverStarted, this.serverStopped]) {
       if (existsSync(path)) {
         unlinkSync(path);
       }
@@ -393,6 +432,22 @@ function check(condition: unknown, message: string): void {
   if (!condition) {
     throw new Error(message);
   }
+}
+function expectPrivateServer(argv: string[], prefix: string[] = [], suffix: string[] = []): string {
+  check(
+    JSON.stringify(argv.slice(0, prefix.length)) === JSON.stringify(prefix),
+    "unexpected OpenCode command prefix: " + JSON.stringify(argv),
+  );
+  const serverFlag = prefix.length;
+  check(argv[serverFlag] === "--server", JSON.stringify(argv));
+  const url = argv[serverFlag + 1] ?? "";
+  check(url.startsWith("http://127.0.0.1:"), JSON.stringify(argv));
+  check(Number(new URL(url).port) > 0, JSON.stringify(argv));
+  check(
+    JSON.stringify(argv.slice(serverFlag + 2)) === JSON.stringify(suffix),
+    "unexpected OpenCode command tail: " + JSON.stringify(argv),
+  );
+  return url;
 }
 
 /** Run one test body with a fresh fixture, cleaning up afterwards. */
@@ -1833,8 +1888,15 @@ test(
     const result2 = fixture.runShortcut("opencode-zen", [], { config: REAL_CONFIG });
     check(result2.exitCode === 0, result2.stderr.toString());
     const [argv, env] = fixture.child();
-    expect(argv, `argv ${JSON.stringify(argv)} != ${JSON.stringify(refArgv)}`).toEqual(refArgv);
-    expect(env, "shortcut child env must equal the agent-form env").toEqual(refEnv);
+    expectPrivateServer(refArgv);
+    expectPrivateServer(argv);
+    expect(argv.slice(0, 1)).toEqual(refArgv.slice(0, 1));
+    expect(argv.slice(2)).toEqual(refArgv.slice(2));
+    const refComparable = { ...refEnv };
+    const comparable = { ...env };
+    delete refComparable["OPENCODE_PASSWORD"];
+    delete comparable["OPENCODE_PASSWORD"];
+    expect(comparable, "shortcut child env must equal the agent-form env except for its private password").toEqual(refComparable);
     check(
       (env["OPENCODE_CONFIG_CONTENT"] ?? "").endsWith('"opencode/mimo-v2.6-flash-free"}'),
       `model selection differs: ${env["OPENCODE_CONFIG_CONTENT"]}`,
@@ -1860,11 +1922,7 @@ test(
       });
       check(result2.exitCode === 0, result2.stderr.toString());
       [argv, env] = fixture.child();
-      expect(argv, `launcher flag leaked into argv: ${JSON.stringify(argv)}`).toEqual([
-        "--standalone",
-        "-p",
-        "hi",
-      ]);
+      expectPrivateServer(argv, [], ["-p", "hi"]);
       check(
         (env["OPENCODE_CONFIG_CONTENT"] ?? "").includes("deepseek/deepseek-v4-pro"),
         env["OPENCODE_CONFIG_CONTENT"],
@@ -2110,7 +2168,7 @@ test(
     });
     check(result.exitCode === 0, result.stderr.toString());
     let [argv, env] = fixture.child();
-    expect(argv, JSON.stringify(argv)).toEqual(["--standalone"]);
+    expectPrivateServer(argv);
     check(env["OPENCODE_API_KEY"] === "secret-opencode", JSON.stringify(env));
     const content = JSON.parse(env["OPENCODE_CONFIG_CONTENT"]) as Record<string, unknown>;
     check(content["model"] === "opencode/mimo-v2.6-flash-free", JSON.stringify(content));
@@ -2131,26 +2189,60 @@ test(
     });
     check(result2.exitCode === 0, result2.stderr.toString());
     const [argv2, env2] = fixture.child();
-    expect(argv2, JSON.stringify(argv2)).toEqual(["run", "--standalone", "hello world"]);
+    expectPrivateServer(
+      argv2,
+      ["run"],
+      ["--model", "opencode/mimo-v2.6-flash-free", "hello world"],
+    );
     check(
       (JSON.parse(env2["OPENCODE_CONFIG_CONTENT"]) as Record<string, unknown>)["model"] ===
         "opencode/mimo-v2.6-flash-free",
       JSON.stringify(env2),
     );
 
+    const overrideResult = fixture.run(
+      ["opencode", "zen", "--model", "big-pickle", "--", "run", "--session", "ses_existing", "resume this session"],
+      { config: REAL_CONFIG },
+    );
+    check(overrideResult.exitCode === 0, overrideResult.stderr.toString());
+    const [overrideArgv, overrideEnv] = fixture.child();
+    expectPrivateServer(
+      overrideArgv,
+      ["run"],
+      ["--model", "opencode/big-pickle", "--session", "ses_existing", "resume this session"],
+    );
+    check(
+      (JSON.parse(overrideEnv["OPENCODE_CONFIG_CONTENT"]) as Record<string, unknown>)["model"] ===
+        "opencode/big-pickle",
+      JSON.stringify(overrideEnv),
+    );
+
+    const miniResult = fixture.run(
+      ["opencode", "zen", "--", "mini", "--session", "ses_existing"],
+      { config: REAL_CONFIG },
+    );
+    check(miniResult.exitCode === 0, miniResult.stderr.toString());
+    const [miniArgv] = fixture.child();
+    expectPrivateServer(
+      miniArgv,
+      ["mini"],
+      ["--model", "opencode/mimo-v2.6-flash-free", "--session", "ses_existing"],
+    );
+
     // TUI flags keep the root position, session subcommands are untouched,
     // and an explicit --standalone/--server is never duplicated.
     for (const [passthru, expected] of [
-      [["--continue"], ["--standalone", "--continue"]],
+      [["--continue"], null],
       [["models"], ["models"]],
       [["--standalone", "run", "x"], ["--standalone", "run", "x"]],
-    ] as Array<[string[], string[]]>) {
+      [["--server", "https://explicit.example"], ["--server", "https://explicit.example"]],
+    ] as Array<[string[], string[] | null]>) {
       const result3 = fixture.run(["opencode", "zen", "--", ...passthru], { config: REAL_CONFIG });
-      check(result3.exitCode === 0, `${passthru.join(" ")}: ${result3.stderr.toString()}`);
+      check(result3.exitCode === 0, passthru.join(" ") + ": " + result3.stderr.toString());
       const [argv3] = fixture.child();
-      expect(argv3, `${passthru.join(" ")} -> ${JSON.stringify(argv3)}`).toEqual(expected);
+      if (expected) expect(argv3).toEqual(expected);
+      else expectPrivateServer(argv3, [], ["--continue"]);
     }
-
     // explicit --model wins over the provider default
     const result4 = fixture.run(["opencode", "zen", "--model", "big-pickle"], {
       config: REAL_CONFIG,
@@ -2163,6 +2255,7 @@ test(
       JSON.stringify(env4),
     );
   }),
+  30_000,
 );
 
 test(
@@ -2171,7 +2264,7 @@ test(
     const result = fixture.run(["opencode", "deepseek"], { config: REAL_CONFIG });
     check(result.exitCode === 0, result.stderr.toString());
     const [argv, env] = fixture.child();
-    expect(argv, JSON.stringify(argv)).toEqual(["--standalone"]);
+    expectPrivateServer(argv);
     check(env["DEEPSEEK_API_KEY"] === "secret-deepseek", JSON.stringify(env));
     check(
       (JSON.parse(env["OPENCODE_CONFIG_CONTENT"]) as Record<string, unknown>)["model"] ===
@@ -2195,7 +2288,7 @@ test(
     const result = fixture.run(["opencode", "logfare"], { config: REAL_CONFIG });
     check(result.exitCode === 0, result.stderr.toString());
     const [argv, env] = fixture.child();
-    expect(argv, JSON.stringify(argv)).toEqual(["--standalone"]);
+    expectPrivateServer(argv);
     check(existsSync(fixture.marker), "with-secrets wrapper must run (no ambient key)");
     const content = env["OPENCODE_CONFIG_CONTENT"];
     check(typeof content === "string", `OPENCODE_CONFIG_CONTENT missing: ${JSON.stringify(env)}`);
@@ -3011,7 +3104,7 @@ test("test_mistral_education_routes", withFixture((fixture) => {
   });
   check(oc.exitCode === 0, oc.stderr.toString());
   let [argv, env] = fixture.child();
-  expect(argv).toEqual(["--standalone"]);
+  expectPrivateServer(argv);
   check(existsSync(fixture.marker), "must use Infisical plan key");
   check(env["MISTRAL_API_KEY"] === "secret-mistral-plan", JSON.stringify(env));
   check(!("OPENROUTER_API_KEY" in env), "other provider secret leaked");
@@ -3220,7 +3313,7 @@ test("test_anonymous_provider_is_credential_free", withFixture((fixture) => {
   check(result.exitCode === 0, result.stderr.toString());
   check(!existsSync(fixture.marker), "an anonymous route must not run with-secrets");
   const [argv, env] = fixture.child();
-  check(argv.includes("--standalone"), JSON.stringify(argv));
+  expectPrivateServer(argv);
   const parsed = JSON.parse(env["OPENCODE_CONFIG_CONTENT"] as string) as OcInlineConfig;
   check(parsed.model === "ovhcloud/gpt-oss-120b", JSON.stringify(parsed.model));
   const block = parsed.provider?.["ovhcloud"];
@@ -3713,7 +3806,7 @@ test("test_gemini_hydrogen_free_tier_route", withFixture((fixture) => {
   check(!wrapperEnv.includes("stale-ambient-value"), "ambient Gemini key reached the wrapper");
 
   const [argv, env] = fixture.child();
-  expect(argv, JSON.stringify(argv)).toEqual(["--standalone"]);
+  expectPrivateServer(argv);
   check(env["GEMINI_API_KEY"] === "secret-gemini", "Infisical Gemini key did not reach OpenCode");
   const content = env["OPENCODE_CONFIG_CONTENT"];
   check(typeof content === "string", "OpenCode inline config is missing");
@@ -3796,4 +3889,67 @@ test("test_gemini_quota_guard_is_terminal", () => {
     "the quota guard must not match another provider",
   );
 });
+});
+describePosix("OpenCode private route and Mace participant", () => {
+test(
+  "test_opencode_route_uses_private_loopback_server",
+  withFixture((fixture) => {
+    const result = fixture.run(["opencode", "zen"], { config: REAL_CONFIG });
+    check(result.exitCode === 0, result.stderr.toString());
+    const [argv, env] = fixture.child();
+    check(argv[0] === "--server", JSON.stringify(argv));
+    const serverUrl = argv[1] ?? "";
+    check(serverUrl.startsWith("http://127.0.0.1:"), JSON.stringify(argv));
+    check(Number(new URL(serverUrl).port) > 0, JSON.stringify(argv));
+    const server = JSON.parse(readFileSync(fixture.serverStarted, "utf8")) as { password: string; participant: string | null };
+    check(server.password === env["OPENCODE_PASSWORD"], "server and client must share the private password");
+    check(existsSync(fixture.serverStopped), "private server must stop after the route exits");
+    check(!JSON.stringify(argv).includes(server.password), "server password must not enter argv");
+  }),
+);
+
+test(
+  "test_opencode_private_server_exit_is_reported_before_client",
+  withFixture((fixture) => {
+    const result = fixture.run(["opencode", "zen"], {
+      config: REAL_CONFIG,
+      env: { AGENT_TEST_OPENCODE_SERVER_MODE: "exit" },
+    });
+    check(result.exitCode === 1, result.stderr.toString());
+    check(result.stderr.toString().includes("exited before readiness"), result.stderr.toString());
+    check(!existsSync(fixture.out), "the OpenCode client must not start before server readiness");
+    check(!result.stderr.toString().includes("secret-opencode"), "provider credentials leaked in error output");
+  }),
+);
+
+test(
+  "test_opencode_route_reads_user_local_mace_participant_id",
+  withFixture((fixture) => {
+    const id = "550e8400-e29b-41d4-a716-446655440000";
+    const configDir = join(fixture.tmp, ".config", "dotfiles", "mace", "participants");
+    mkdirSync(configDir, { recursive: true });
+    writeFileSync(join(configDir, "opencode.id"), id + "\n");
+    const result = fixture.run(["opencode", "zen"], { config: REAL_CONFIG });
+    check(result.exitCode === 0, result.stderr.toString());
+    const [, env] = fixture.child();
+    check(env["MACE_PARTICIPANT_ID"] === id, JSON.stringify(env["MACE_PARTICIPANT_ID"]));
+    const server = JSON.parse(readFileSync(fixture.serverStarted, "utf8")) as { participant: string | null };
+    check(server.participant === id, "private server must receive the route participant ID");
+
+    const explicitId = "123e4567-e89b-42d3-a456-426614174000";
+    const explicit = fixture.run(["opencode", "zen"], {
+      config: REAL_CONFIG,
+      env: { MACE_PARTICIPANT_ID: explicitId },
+    });
+    check(explicit.exitCode === 0, explicit.stderr.toString());
+    const [, explicitEnv] = fixture.child();
+    check(explicitEnv["MACE_PARTICIPANT_ID"] === explicitId, "explicit participant ID must win over the file");
+
+    writeFileSync(join(configDir, "opencode.id"), "not-a-uuid\\n");
+    const invalid = fixture.run(["opencode", "zen"], { config: REAL_CONFIG });
+    check(invalid.exitCode === 1, invalid.stderr.toString());
+    check(invalid.stderr.toString().includes("expected a UUID"), invalid.stderr.toString());
+    check(!existsSync(fixture.out), "invalid participant config must fail before the client starts");
+  }),
+);
 });
