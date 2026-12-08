@@ -16,7 +16,7 @@
  */
 
 import { describe, expect, test } from "bun:test";;
-import { evaluateQualityGate, parseEnvironment, parseGateRule, parseValidationRecord, resolveRequiredGates, type GateRule, type QualityGateInput, type ValidationRecord } from "./agent/quality.ts";;
+import { evaluateQualityGate, parseEnv, parseGateRule, parseValidationRecord, resolveRequiredGates, type GateRule, type QualityGateInput, type ValidationRecord } from "./agent/quality.ts";;
 import { buildReviewInput, evaluateReview, parseReviewRecord, type ReviewRecord } from "./agent/review.ts";;
 import { ContractError } from "./agent/contract.ts";;
 import type { RequiredGate } from "./agent/quality.ts";
@@ -186,7 +186,7 @@ describe("parseValidationRecord", () => {
     expect(() =>
       parseValidationRecord(envelope(record({ environment: { os: "windows", wsl: true } })), "t"),
     ).toThrow(ContractError);
-    expect(() => parseEnvironment({ os: "windows", wsl: true }, "t")).toThrow(ContractError);
+    expect(() => parseEnv({ os: "windows", wsl: true }, "t")).toThrow(ContractError);
   });
 
   test("skipped/neutral/fail are parsed as what they are, never as success aliases", () => {

@@ -61,7 +61,7 @@ async function herdrSpawn(args: string[], cwd?: string): Promise<HerdrSpawnResul
     const stderr = await new TextDecoder().decode(await new Response(proc.stderr).arrayBuffer());
     const code = await proc.exited;
     return { stdout, stderr, code };
-  } catch (error) {
+  } catch {
     // "Executable not found in $PATH" — herdr not installed
     return null;
   }

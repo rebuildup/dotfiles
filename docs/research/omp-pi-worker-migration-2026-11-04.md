@@ -128,7 +128,7 @@ a recursive forced delete against a temp directory:
 - Pi (with its installed destructive guard): directory survived; the guard
   blocked the command.
 - OMP with default flags and no guard: **the directory was deleted**.
-- OMP with the ported `script/omp-destructive-guard.ts` loaded via
+- OMP with the ported `script/omp/destructive-guard.ts` loaded via
   `--trusted-extension`: the directory and its file survived, exit 0, and the
   final message reported the command was blocked by the destructive guard.
 

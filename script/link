@@ -12,21 +12,34 @@ status=0
 # shellcheck source=script/lib/managed-targets.sh
 source "$repo_root/script/lib/managed-targets.sh"
 
+# Fail closed on any malformed, unsafe, duplicated, or missing manifest
+# entry before touching HOME.
+managed_validate "$source_root" || exit 1
+
 sources() {
   managed_sources "$source_root"
 }
 
 # Preflight every managed target before mutating HOME. A conflict anywhere
 # aborts the whole operation so linking never leaves a partial result.
-while IFS= read -r -d '' source; do
-  relative="${source#"$source_root"/}"
+while IFS= read -r -d '' entry; do
+  source="${entry%%$'\t'*}"
+  relative="${entry#*$'\t'}"
   target="$target_root/$relative"
 
   if [[ -L "$target" ]]; then
-    if [[ "$(readlink "$target")" != "$source" ]]; then
-      printf 'conflict %s -> %s (expected %s)\n' "$target" "$(readlink "$target")" "$source" >&2
-      status=1
+    current="$(readlink "$target")"
+    if [[ "$current" == "$source" ]]; then
+      continue
     fi
+    # Only a link to this destination's exact pre-manifest mirror source
+    # (home/<dest>) is a stale dotfiles-managed link worth retargeting;
+    # foreign symlinks still conflict.
+    if managed_is_stale_source "$target" "$source_root" "$relative"; then
+      continue
+    fi
+    printf 'conflict %s -> %s (expected %s)\n' "$target" "$current" "$source" >&2
+    status=1
     continue
   fi
 
@@ -40,13 +53,23 @@ if [[ "$status" -ne 0 ]]; then
   exit "$status"
 fi
 
-while IFS= read -r -d '' source; do
-  relative="${source#"$source_root"/}"
+while IFS= read -r -d '' entry; do
+  source="${entry%%$'\t'*}"
+  relative="${entry#*$'\t'}"
   target="$target_root/$relative"
 
   if [[ -L "$target" ]]; then
-    printf 'ok      %s\n' "$target"
-    continue
+    current="$(readlink "$target")"
+    if [[ "$current" == "$source" ]]; then
+      printf 'ok      %s\n' "$target"
+      continue
+    fi
+    if managed_is_stale_source "$target" "$source_root" "$relative"; then
+      rm "$target"
+      ln -s "$source" "$target"
+      printf 'relocated %s -> %s\n' "$target" "$source"
+      continue
+    fi
   fi
 
   mkdir -p "$(dirname "$target")"

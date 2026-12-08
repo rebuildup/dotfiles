@@ -2,10 +2,10 @@
 
 `pc-setup` installs the `ocr` binary (official GitHub Release via mise). `dotfiles` owns only the user configuration and the credential bridge.
 
-- Config: `home/.opencodereview/config.json` → `~/.opencodereview/config.json` via `script/link` (POSIX) or `script/link.ps1 -Apply` (Windows).
+- Config: `home/config/opencodereview.json` → `~/.opencodereview/config.json` via `script/link` (POSIX) or `script/link.ps1 -Apply` (Windows).
 - Default provider: built-in `minimax`, model `MiniMax-M3.1-Flash`. Auth and model selection follow `config/agents.toml` `[providers.minimax]` (`MINIMAX_M_PLAN_KEY` secret, `MiniMax-M3.1-Flash` default). The built-in preset targets `https://api.minimax.io/v1` with the OpenAI protocol; the M Plan key was verified live against it on 2026-11-26.
 - OpenCode Go stays selectable: `custom_providers.opencode-go` keeps the `https://opencode.ai/inference/go/v1` endpoint, `mimo-v2.6-flash`, and the `x-opencode-session: {ocr_session_key}` header (OpenCode Go rejects requests without that header, HTTP 400 `MissingSessionID`). Switch with `ocr config set provider opencode-go`. There is no automatic fallback between providers; a failed default fails closed.
-- Credential: `api_key_cmd` runs `ocr-key <provider>` (`minimax` or `opencode-go`), resolved by OCR's shell from `PATH`. POSIX and Windows launchers in `home/.local/bin/` run `script/ocr-key.ts` with Bun. That script maps the provider to its Infisical secret (`MINIMAX_M_PLAN_KEY` / `OPENCODE_API_KEY`), strips an ambient copy of that variable, then invokes the existing self-hosted Infisical `script/with-secrets` / `script/with-secrets.ps1` boundary and prints only the freshly injected key. Unknown provider names fail before any lookup. No secret value is stored in Git or OCR config.
+- Credential: `api_key_cmd` runs `ocr-key <provider>` (`minimax` or `opencode-go`), resolved by OCR's shell from `PATH`. POSIX and Windows launchers in `home/bin/` run `script/ocr-key.ts` with Bun. That script maps the provider to its Infisical secret (`MINIMAX_M_PLAN_KEY` / `OPENCODE_API_KEY`), strips an ambient copy of that variable, then invokes the existing self-hosted Infisical `script/with-secrets` / `script/with-secrets.ps1` boundary and prints only the freshly injected key. Unknown provider names fail before any lookup. No secret value is stored in Git or OCR config.
 
 ## Apply and verify
 

@@ -1,0 +1,81 @@
+{
+  "schema_version": 1,
+  "title": "Limit direct files in a directory",
+  "summary": "Reject a staged directory containing more than 10 direct tracked files.",
+  "scope": {
+    "include": [
+      "**"
+    ]
+  },
+  "checks": [
+    {
+      "engine": "builtin",
+      "checker": "tree.child-count",
+      "granularity": "project-global",
+      "config": {
+        "max_children": 10,
+        "count_files": true,
+        "count_directories": false,
+        "include_root": false
+      }
+    }
+  ],
+  "exceptions": [
+    {
+      "path": ".agents/**",
+      "reason": "Vendored Agent Skills package internals are owned by upstream skill packages.",
+      "contract": "vendored Agent Skills package layout"
+    },
+    {
+      "path": ".claude/**",
+      "reason": "Directories under .claude are managed by agent tooling, including vendored skill links.",
+      "contract": "agent tooling managed directory"
+    },
+    {
+      "path": ".devin/**",
+      "reason": "Directories under .devin are managed by agent tooling, including vendored skill links.",
+      "contract": "agent tooling managed directory"
+    },
+    {
+      "path": "docs/adr/**",
+      "reason": "Architecture Decision Records accumulate one file per decision in a flat archive.",
+      "contract": "ADR archive convention"
+    },
+    {
+      "path": "docs/evidence/**",
+      "reason": "Evidence archive directories group per-issue verification records.",
+      "contract": "evidence archive layout convention"
+    },
+    {
+      "path": "evals/**",
+      "reason": "Evaluation fixture trees mirror external repository states and are test data.",
+      "contract": "evaluation fixture data contract"
+    },
+    {
+      "path": "script/**",
+      "reason": "Script directories collect executable utilities as a flat namespace.",
+      "contract": "executable script collection convention"
+    },
+    {
+      "path": "templates/**",
+      "reason": "Template directories collect scaffold artifacts as a flat namespace.",
+      "contract": "template collection convention"
+    }
+  ],
+  "examples": {
+    "valid": [
+      {
+        "path": "src/components/",
+        "note": "10 direct staged files are permitted."
+      }
+    ],
+    "invalid": [
+      {
+        "path": "src/components/",
+        "note": "11 direct staged files are rejected."
+      }
+    ]
+  },
+  "message": "{path}: too many direct files; group by responsibility or remove redundant files",
+  "required": true
+}

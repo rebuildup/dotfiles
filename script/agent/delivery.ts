@@ -360,7 +360,6 @@ export async function reconcileTicket(
   options: { baseBranch?: string; repo?: string } = {}
 ): Promise<ReconcileResult> {
   const baseBranch = options.baseBranch || "release-0-4-0";
-  const repo = options.repo;
   const ticketBranch = String(issueNumber);
 
   // Get PR for this issue

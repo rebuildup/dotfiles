@@ -3,6 +3,9 @@
 
 [tools]
 bun = "1.4.2"
+# oxlint backs the guard lint-baseline rule; guard runs it inside a
+# materialized index, so the pin must live in this file to resolve there.
+"npm:oxlint" = "1.96.0"
 
 [tasks.skills-list]
 description = "List Agent Skills available from rebuildup/aude-skills (formerly rebuildup/project-init)"

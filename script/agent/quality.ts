@@ -251,7 +251,7 @@ export interface ValidationRecord {
 }
 
 /** Parse the environment block of a validation record. */
-export function parseEnvironment(raw: unknown, where: string): ExecutionEnvironment {
+export function parseEnv(raw: unknown, where: string): ExecutionEnvironment {
   if (!isPlainObject(raw)) {
     throw new ContractError("schema", `${where}: object expected`);
   }
@@ -297,7 +297,7 @@ export function parseValidationRecord(raw: unknown, where: string): ValidationRe
       `${where}.source: '${source}' is not a validation source (self-reports and herdr markers are never validation)`,
     );
   }
-  const environment = parseEnvironment(payload["environment"], `${where}.environment`);
+  const env = parseEnv(payload["environment"], `${where}.environment`);
   const at = requireIsoTime(payload["at"], `${where}.at`);
   const note = optionalStr(payload, "note", where);
   if (note !== null && looksLikeSecretValue(note)) {
@@ -308,7 +308,7 @@ export function parseValidationRecord(raw: unknown, where: string): ValidationRe
     sha,
     status,
     source,
-    environment,
+    environment: env,
     at,
     note,
   };
@@ -386,7 +386,7 @@ export function evaluateQualityGate(input: unknown): QualityDecision {
   if (maxAgeMs <= 0) {
     throw new ContractError("schema", "evaluateQualityGate.maxEvidenceAgeMs must be positive");
   }
-  const localEnvironment = parseEnvironment(
+  const localEnv = parseEnv(
     input["localEnvironment"],
     "evaluateQualityGate.localEnvironment",
   );
@@ -403,7 +403,7 @@ export function evaluateQualityGate(input: unknown): QualityDecision {
   const recordsList: unknown[] = recordsRaw;
   const required: RequiredGate[] = [];
   const seen = new Set<string>();
-  for (const [i, gate] of requiredList.entries()) {
+  for (const gate of requiredList) {
     if (
       !isPlainObject(gate) ||
       !isOneOf(gate["kind"], GATE_KINDS) ||
@@ -478,7 +478,7 @@ export function evaluateQualityGate(input: unknown): QualityDecision {
         // and same WSL-ness); anything else is a misreported environment
         // (e.g. a WSL run labelled as windows native).
         (r.source === "ci" ||
-          (r.environment.os === localEnvironment.os && r.environment.wsl === localEnvironment.wsl)),
+          (r.environment.os === localEnv.os && r.environment.wsl === localEnv.wsl)),
     );
     if (passing) {
       satisfied.push(gate.name);

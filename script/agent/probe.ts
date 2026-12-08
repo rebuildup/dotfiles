@@ -788,7 +788,6 @@ export async function probeRoute(options: ProbeOptions): Promise<ProbeReport> {
   }
   const mode = options.mode ?? "static";
   const ttlMs = options.ttlMs ?? PROBE_TTL_MS;
-  const cooldownMs = options.cooldownMs ?? PROBE_COOLDOWN_MS;
   const timeoutMs = options.timeoutMs ?? PROBE_TIMEOUT_MS;
   const transport = options.transport ?? httpTransport(timeoutMs);
   const env = options.env ?? process.env;
@@ -988,7 +987,7 @@ export async function probeRoute(options: ProbeOptions): Promise<ProbeReport> {
     return finish(layers, options.target.route, model, mode, transport, quotaScope, now, started, secrets);
   }
 
-  let live: ProbeLayerResult[] = [];
+  const live: ProbeLayerResult[] = [];
   // -- provider-reachable --------------------------------------------------
   if (!baseUrl) {
     live.push({

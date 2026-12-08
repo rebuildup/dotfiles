@@ -26,18 +26,18 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { checkCommand } from "./omp-destructive-guard";
+import { checkCommand } from "./omp/destructive-guard.ts";
 import {
   GEMINI_MODEL_ID,
   GEMINI_PROVIDER_ID,
   isGeminiQuota429,
-} from "./agent/gemini-quota.ts";
+} from "./agent/opencodeGeminiFreeTier/model.ts";
 
 const REPO = dirname(dirname(realpathSync(import.meta.path)));
 const LAUNCHER = join(REPO, "script", "agent.ts");
 const REAL_CONFIG = join(REPO, "config", "agents.toml");
-const OMP_GUARD = realpathSync(join(REPO, "script", "omp-destructive-guard.ts"));
-const OMP_OVERLAY = realpathSync(join(REPO, "script", "omp-worker-overlay.yml"));
+const OMP_GUARD = realpathSync(join(REPO, "script", "omp", "destructive-guard.ts"));
+const OMP_OVERLAY = realpathSync(join(REPO, "script", "omp", "worker-overlay.yml"));
 const OMP_WORKER_ARGV = [
   "--tools",
   "read,bash,edit,write",
@@ -630,7 +630,7 @@ test(
   withFixture((fixture) => {
     let result = fixture.run(["models", "deepseek"], { config: REAL_CONFIG });
     check(result.exitCode === 0, result.stderr.toString());
-    let stdout = result.stdout.toString();
+    const stdout = result.stdout.toString();
     check(stdout.includes("DEEPSEEK_API_KEY"), stdout);
     check(stdout.includes("deepseek-flash"), stdout);
     check(stdout.includes("https://api.deepseek.com/anthropic"), stdout);
@@ -2109,7 +2109,7 @@ test(
       config: REAL_CONFIG,
     });
     check(result.exitCode === 0, result.stderr.toString());
-    let [argv, env] = fixture.child();
+    const [argv, env] = fixture.child();
     expect(argv, JSON.stringify(argv)).toEqual(["--standalone"]);
     check(env["OPENCODE_API_KEY"] === "secret-opencode", JSON.stringify(env));
     const content = JSON.parse(env["OPENCODE_CONFIG_CONTENT"]) as Record<string, unknown>;
@@ -3744,14 +3744,14 @@ test("test_gemini_hydrogen_free_tier_route", withFixture((fixture) => {
   check(hydrogen?.settings?.reasoningEffort === "xhigh", JSON.stringify(hydrogen));
   check(
     parsed.plugins?.includes("existing-test-plugin") &&
-      parsed.plugins.includes(join(REPO, "script", "agent", "opencode-gemini-free-tier")),
+      parsed.plugins.includes(join(REPO, "script", "agent", "opencodeGeminiFreeTier")),
     JSON.stringify(parsed.plugins),
   );
 
   // experimental.model.resolve replaces the whole Model.Ref; mutating its
   // fields is silently ignored, so the pin must be an assignment.
   const pluginSource = readFileSync(
-    join(REPO, "script", "agent", "opencode-gemini-free-tier", "server.ts"),
+    join(REPO, "script", "agent", "opencodeGeminiFreeTier", "server.ts"),
     "utf8",
   );
   check(pluginSource.includes("event.model ="), "model pin must assign event.model");

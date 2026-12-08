@@ -67,17 +67,6 @@ function configWith(catalogToml: string): string {
   return path;
 }
 
-const TOOL_CALL_OK = `
-[catalog.providers.testprov.models."test-model".tool_call]
-value = true
-status = "verified-live"
-provenance = "measured"
-[catalog.providers.testprov.models."test-model".tool_call.evidence]
-at = "2026-11-01T00:00:00Z"
-source = "live-e2e"
-note = "fixture"
-`;
-
 describe("loadCatalog: real config", () => {
   beforeAll(() => {
     catalog = loadCatalog(REAL_CONFIG);

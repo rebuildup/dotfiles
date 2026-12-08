@@ -39,8 +39,6 @@ import { agentStateDir } from "./agent/contract.ts";
 // Test setup
 // ---------------------------------------------------------------------------
 
-const TEST_TASK_DIR = join(agentStateDir(), "tasks");
-
 beforeAll(() => {
   // Clean up any existing test state
   const testFiles = ["test-task-1", "test-task-2", "test-task-fallback", "test-status-1", "test-status-2", "test-status-3", "test-start-1", "test-collect-1", "test-fallback-1", "test-max-attempts", "test-dispatch-1", "test-invalid-route", "test-invalid-model", "test-profile-mismatch", "test-fallback-1", "test-fallback-2"];

@@ -27,19 +27,24 @@ fake_bin="$(cd "$fake_bin" && pwd -P)"
 
 git -C "$source_root" archive HEAD | tar -x -C "$repo"
 git -C "$repo" init -q -b main
+# Fixture commits must not run the operator's global hooks (e.g. guard):
+# the archived tree is a test scaffold, not a conformance candidate, and
+# `git archive` drops submodule gitlinks so agents/ legitimately differs.
+mkdir -p "$tmp/empty-hooks"
+git -C "$repo" config core.hooksPath "$tmp/empty-hooks"
 git -C "$repo" config user.name 'Test Committer'
 git -C "$repo" config user.email 'committer@example.invalid'
 git -C "$repo" add .
 git -C "$repo" commit -qm 'test fixture'
 
-cat >> "$repo/home/.gitconfig" <<'EOF'
+cat >> "$repo/home/git/gitconfig" <<'EOF'
 
 [user]
 	name = Migrated User
 	email = migrated@example.invalid
 EOF
 
-git -C "$repo" add home/.gitconfig
+git -C "$repo" add home/git/gitconfig
 git -C "$repo" commit -qm 'fixture: misplaced managed identity'
 
 # Materialize a shared Claude baseline inside the test repo. `git archive` does
@@ -134,7 +139,19 @@ case "${1:-}" in
 esac
 EOF
 
-chmod +x "$fake_bin/gh" "$fake_bin/infisical"
+# res convergence is per-device opt-in and its agent-plugin installs mutate
+# the live ~/.claude/settings.json through the real agent CLIs. On a machine
+# that has res/claude installed that external write lands between the two
+# bootstrap runs and the composer correctly treats it as an unmanaged change
+# (a second legacy backup), breaking the idempotency assertion for reasons
+# unrelated to dotfiles. A no-op stub keeps the fixture hermetic; res.ts
+# itself is covered by res.test.ts.
+cat > "$fake_bin/res" <<'EOF'
+#!/usr/bin/env bash
+exit 0
+EOF
+
+chmod +x "$fake_bin/gh" "$fake_bin/infisical" "$fake_bin/res"
 
 mkdir -p "$home/.config/git"
 cat > "$home/.gitconfig" <<EOF
@@ -180,9 +197,9 @@ EOF
 # Exported once for both bootstrap runs and the post-rerun check.
 export XDG_CONFIG_HOME="$home/.config"
 
-HOME="$home" PATH="$fake_bin:$PATH" FAKE_GH_LOG="$gh_log" FAKE_GH_STATE="$gh_state" FAKE_INFISICAL_LOG="$infisical_log" FAKE_INFISICAL_STATE="$infisical_state" FAKE_INFISICAL_VAULT_STATE="$infisical_vault_state" WSL_DISTRO_NAME=Ubuntu DOTFILES_GIT_NAME='Fallback User' DOTFILES_GIT_EMAIL='fallback@example.invalid' DOTFILES_ALLOW_INTERACTIVE_AUTH=1 DOTFILES_SKIP_AGENT_SUBMODULES=1 "$repo/script/bootstrap"
+HOME="$home" PATH="$fake_bin:$PATH" FAKE_GH_LOG="$gh_log" FAKE_GH_STATE="$gh_state" FAKE_INFISICAL_LOG="$infisical_log" FAKE_INFISICAL_STATE="$infisical_state" FAKE_INFISICAL_VAULT_STATE="$infisical_vault_state" WSL_DISTRO_NAME=Ubuntu DOTFILES_GIT_NAME='Fallback User' DOTFILES_GIT_EMAIL='fallback@example.invalid' DOTFILES_ALLOW_INTERACTIVE_AUTH=1 DOTFILES_SKIP_AGENT_SUBMODULES=1 GUARD_SYNC_UNMANAGED=1 "$repo/script/bootstrap"
 
-if [[ ! -L "$home/.gitconfig" || "$(readlink "$home/.gitconfig")" != "$repo/home/.gitconfig" ]]; then
+if [[ ! -L "$home/.gitconfig" || "$(readlink "$home/.gitconfig")" != "$repo/home/git/gitconfig" ]]; then
   printf 'bootstrap did not adopt ~/.gitconfig as the managed symlink\n' >&2
   exit 1
 fi
@@ -197,7 +214,7 @@ if [[ "$(git config --file "$home/.gitconfig.local" --get alias.co)" != 'checkou
   exit 1
 fi
 
-if [[ ! -L "$home/.config/git/ignore" || "$(readlink "$home/.config/git/ignore")" != "$repo/home/.config/git/ignore" ]]; then
+if [[ ! -L "$home/.config/git/ignore" || "$(readlink "$home/.config/git/ignore")" != "$repo/home/git/ignore" ]]; then
   printf 'bootstrap did not adopt the global ignore as the managed symlink\n' >&2
   exit 1
 fi
@@ -229,8 +246,8 @@ if [[ "$(git config --file "$home/.gitconfig.local" --get user.email)" != 'migra
   exit 1
 fi
 
-if git config --file "$repo/home/.gitconfig" --get user.name >/dev/null 2>&1 ||
-   git config --file "$repo/home/.gitconfig" --get user.email >/dev/null 2>&1; then
+if git config --file "$repo/home/git/gitconfig" --get user.name >/dev/null 2>&1 ||
+   git config --file "$repo/home/git/gitconfig" --get user.email >/dev/null 2>&1; then
   printf 'bootstrap left identity in managed .gitconfig\n' >&2
   exit 1
 fi
@@ -250,7 +267,7 @@ if [[ "$(git config --file "$home/.gitconfig.local" --get credential.https://git
   exit 1
 fi
 
-if git config --file "$repo/home/.gitconfig" --get credential.https://github.com.helper >/dev/null 2>&1; then
+if git config --file "$repo/home/git/gitconfig" --get credential.https://github.com.helper >/dev/null 2>&1; then
   printf 'bootstrap leaked the GitHub credential helper into managed .gitconfig\n' >&2
   exit 1
 fi
@@ -317,7 +334,7 @@ if ! grep -q 'localOnly' "$legacy_backup"; then
   exit 1
 fi
 
-HOME="$home" PATH="$fake_bin:$PATH" FAKE_GH_LOG="$gh_log" FAKE_GH_STATE="$gh_state" FAKE_INFISICAL_LOG="$infisical_log" FAKE_INFISICAL_STATE="$infisical_state" FAKE_INFISICAL_VAULT_STATE="$infisical_vault_state" WSL_DISTRO_NAME=Ubuntu DOTFILES_ALLOW_INTERACTIVE_AUTH=1 DOTFILES_SKIP_AGENT_SUBMODULES=1 "$repo/script/bootstrap"
+HOME="$home" PATH="$fake_bin:$PATH" FAKE_GH_LOG="$gh_log" FAKE_GH_STATE="$gh_state" FAKE_INFISICAL_LOG="$infisical_log" FAKE_INFISICAL_STATE="$infisical_state" FAKE_INFISICAL_VAULT_STATE="$infisical_vault_state" WSL_DISTRO_NAME=Ubuntu DOTFILES_ALLOW_INTERACTIVE_AUTH=1 DOTFILES_SKIP_AGENT_SUBMODULES=1 GUARD_SYNC_UNMANAGED=1 "$repo/script/bootstrap"
 
 if [[ "$(find "$home" -maxdepth 1 -name '.gitconfig.pre-dotfiles*' -type f | wc -l)" -ne 1 ]]; then
   printf 'bootstrap created duplicate ~/.gitconfig migration backups on rerun\n' >&2

@@ -66,14 +66,16 @@ $PosixOnly = @{
 }
 
 $SourceRoot = Join-Path $RepoRoot 'home'
-if (-not (Test-Path -LiteralPath $SourceRoot)) {
-    [Console]::Error.WriteLine("missing managed source root: $SourceRoot")
+$ManifestPath = Join-Path $SourceRoot 'manifest'
+if (-not (Test-Path -LiteralPath $ManifestPath)) {
+    [Console]::Error.WriteLine("missing managed target manifest: $ManifestPath")
     exit 1
 }
 
-# `git` missing from PATH is a terminating error under -Stop, so catch it and
-# fail through the same path as an unreadable index.
-$indexLines = @()
+# Git index modes are still needed to recognize committed symlink entries
+# (mode 120000): with core.symlinks=false they are checked out as plain files
+# holding the link text. A missing/unreadable index is a terminating error.
+$indexModes = @{}
 $gitOk = $false
 try {
     $indexLines = @(& git -C $RepoRoot ls-files -s -- home 2>$null)
@@ -82,23 +84,93 @@ try {
 catch {
     $gitOk = $false
 }
-if (-not $gitOk -or $indexLines.Count -eq 0) {
-    [Console]::Error.WriteLine("cannot read managed entries from the git index of $RepoRoot")
+if (-not $gitOk) {
+    [Console]::Error.WriteLine("cannot read the git index of $RepoRoot")
     exit 1
 }
-
-# <mode> <sha> <stage>\t<path>
-$entries = foreach ($line in $indexLines) {
+foreach ($line in $indexLines) {
     $meta, $path = $line -split "`t", 2
-    [pscustomobject]@{ Mode = ($meta -split ' ')[0]; Relative = $path.Substring('home/'.Length) }
+    $indexModes[$path] = ($meta -split ' ')[0]
+}
+
+# A relative path is safe only when every component is an ordinary name:
+# no absolute path, no empty/`.`/`..` component that could escape the root.
+function Test-SafeRelativePath {
+    param([string]$Path)
+    if (-not $Path -or [System.IO.Path]::IsPathRooted($Path)) { return $false }
+    foreach ($comp in ($Path -split '[\\/]')) {
+        if ($comp -eq '' -or $comp -eq '.' -or $comp -eq '..') { return $false }
+    }
+    return -not ($Path -match "[`t`n`r]")
+}
+
+# home/manifest lines: <destination under $HOME><TAB><source under home/>.
+# Fail closed on any malformed line, unsafe path, duplicate destination, or
+# missing source — same contract as managed_validate in
+# script/lib/managed-targets.sh. The same source may serve several
+# destinations, so only destinations must be unique.
+$entries = [System.Collections.Generic.List[object]]::new()
+$seenDests = @{}
+$manifestFailed = $false
+$lineNo = 0
+foreach ($line in (Get-Content -LiteralPath $ManifestPath)) {
+    $lineNo++
+    if (-not $line -or $line.StartsWith('#')) { continue }
+    $parts = $line -split "`t"
+    if ($parts.Count -ne 2 -or -not $parts[0] -or -not $parts[1]) {
+        [Console]::Error.WriteLine("manifest line ${lineNo}: expected <destination><TAB><source>")
+        $manifestFailed = $true
+        continue
+    }
+    $dest, $src = $parts
+    if (-not (Test-SafeRelativePath $dest)) {
+        [Console]::Error.WriteLine("manifest line ${lineNo}: unsafe destination '$dest'")
+        $manifestFailed = $true
+        continue
+    }
+    if (-not (Test-SafeRelativePath $src)) {
+        [Console]::Error.WriteLine("manifest line ${lineNo}: unsafe source '$src'")
+        $manifestFailed = $true
+        continue
+    }
+    # The validator accepts both separator styles, but `$HomeDir` joins and
+    # the duplicate check below treat `.config/git/ignore` and
+    # `.config\git\ignore` as the same Windows path. Normalize to `/` before
+    # either use so equivalent spellings are rejected up front.
+    $dest = $dest -replace '\\', '/'
+    if ($seenDests.ContainsKey($dest)) {
+        [Console]::Error.WriteLine("manifest line ${lineNo}: duplicate destination '$dest'")
+        $manifestFailed = $true
+        continue
+    }
+    $seenDests[$dest] = $true
+    $sourcePath = Join-Path $SourceRoot ($src -replace '/', '\')
+    $indexPath = "home/$($src -replace '\\', '/')"
+    # Get-Item (not Test-Path) so a symlink source whose target is an
+    # uninitialized submodule still counts as present. A source tracked in
+    # the git index but absent from the working copy (sparse checkout,
+    # deleted file) is not corruption: the plan stage skips it, so it must
+    # not fail validation either.
+    $sourcePresent = [bool](Get-Item -LiteralPath $sourcePath -Force -ErrorAction SilentlyContinue)
+    if (-not $sourcePresent -and -not $indexModes.ContainsKey($indexPath)) {
+        [Console]::Error.WriteLine("manifest line ${lineNo}: source missing: $sourcePath")
+        $manifestFailed = $true
+        continue
+    }
+    $entries.Add([pscustomobject]@{ Relative = $dest; SourceRel = $src })
+}
+if ($manifestFailed) { exit 1 }
+if ($entries.Count -eq 0) {
+    [Console]::Error.WriteLine("managed target manifest is empty: $ManifestPath")
+    exit 1
 }
 
 $results = [System.Collections.Generic.List[object]]::new()
 
 function Add-Result {
-    param([string]$State, [string]$Relative, [string]$Detail = '', [string]$Source = '', [bool]$IsDirectory = $false)
+    param([string]$State, [string]$Relative, [string]$Detail = '', [string]$Source = '', [bool]$IsDirectory = $false, [string]$LinkTarget = '')
     $results.Add([pscustomobject]@{
-            State = $State; Relative = $Relative; Detail = $Detail; Source = $Source; IsDirectory = $IsDirectory
+            State = $State; Relative = $Relative; Detail = $Detail; Source = $Source; IsDirectory = $IsDirectory; LinkTarget = $LinkTarget
         })
 }
 
@@ -108,18 +180,32 @@ function Test-SameLinkTarget {
     return (& $normalize $Actual) -eq (& $normalize $Expected)
 }
 
+# True only when $Actual resolves to exactly this destination's pre-manifest
+# mirror source — home/<dest>, the path the old layout used for that same
+# managed entry. Anything else under home/ (another payload, a `..` detour)
+# or outside it is foreign and must keep conflicting.
+function Test-OldManagedSource {
+    param([string]$Actual, [string]$Relative)
+    $normalize = { param($p) [System.IO.Path]::GetFullPath($p).TrimEnd('\').ToLowerInvariant() }
+    $expected = & $normalize (Join-Path $SourceRoot ($Relative -replace '/', '\'))
+    return ((& $normalize $Actual) -eq $expected)
+}
+
 foreach ($entry in $entries) {
     $relative = $entry.Relative
+    $sourceRel = $entry.SourceRel
 
     if ($PosixOnly.ContainsKey($relative)) {
         Add-Result -State 'skip' -Relative $relative -Detail $PosixOnly[$relative]
         continue
     }
 
-    $workingCopy = Join-Path $SourceRoot ($relative -replace '/', '\')
+    $workingCopy = Join-Path $SourceRoot ($sourceRel -replace '/', '\')
+    $indexPath = "home/$($sourceRel -replace '\\', '/')"
+    $mode = $indexModes[$indexPath]
     $isDirectoryLink = $false
 
-    if ($entry.Mode -eq '120000') {
+    if ($mode -eq '120000') {
         if ($relative.Contains('/')) {
             Add-Result -State 'skip' -Relative $relative -Detail 'nested symlink entries are not supported by the Windows adapter'
             continue
@@ -145,10 +231,17 @@ foreach ($entry in $entries) {
         $source = $resolved
         $isDirectoryLink = $true
     }
-    elseif ($entry.Mode -eq '160000') {
+    elseif ($mode -eq '160000') {
         continue
     }
     else {
+        # Same rule as the 120000 branch: an index-tracked source whose
+        # working copy is absent (sparse checkout, deleted file) skips the
+        # entry instead of linking to a nonexistent payload.
+        if (-not (Get-Item -LiteralPath $workingCopy -Force -ErrorAction SilentlyContinue)) {
+            Add-Result -State 'skip' -Relative $relative -Detail "working copy missing: $sourceRel"
+            continue
+        }
         $source = $workingCopy
     }
 
@@ -165,6 +258,12 @@ foreach ($entry in $entries) {
         if (-not [System.IO.Path]::IsPathRooted($actual)) { $actual = Join-Path (Split-Path -Parent $target) $actual }
         if (Test-SameLinkTarget -Actual $actual -Expected $source) {
             Add-Result -State 'linked' -Relative $relative
+        }
+        elseif (Test-OldManagedSource -Actual $actual -Relative $relative) {
+            # Stale dotfiles-managed link: the source layout moved (e.g. the
+            # manifest restructure). It points at this destination's exact
+            # pre-manifest mirror source, so it is provably ours.
+            Add-Result -State 'stale' -Relative $relative -Source $source -Detail "points to $actual" -LinkTarget $actual
         }
         else {
             Add-Result -State 'conflict' -Relative $relative -Detail "symlink points to $actual (expected $source)"
@@ -208,6 +307,52 @@ foreach ($result in $results) {
             }
         }
         'linked' { Write-Host ("ok         {0}" -f $line) }
+        'stale' {
+            if (-not $Apply) {
+                Write-Host ("would-link {0} (relocate stale managed link)" -f $line)
+                break
+            }
+            $target = Join-Path $HomeDir ($line -replace '/', '\')
+            # Planning ran earlier in this same invocation; re-read the
+            # destination and require it to still be the recorded stale
+            # managed link before removing it.
+            $current = Get-Item -LiteralPath $target -Force -ErrorAction SilentlyContinue
+            $stillStale = $false
+            if ($current -and $current.LinkType -eq 'SymbolicLink') {
+                $actualNow = [string]($current.Target | Select-Object -First 1)
+                if (-not [System.IO.Path]::IsPathRooted($actualNow)) { $actualNow = Join-Path (Split-Path -Parent $target) $actualNow }
+                $stillStale = (Test-SameLinkTarget -Actual $actualNow -Expected $result.LinkTarget)
+            }
+            if (-not $stillStale) {
+                Write-Host ("conflict   {0}  (changed since plan; left untouched)" -f $line)
+                $failed++
+                break
+            }
+            # Build the replacement at a sibling temp path first: if symlink
+            # creation is not permitted the existing link stays untouched,
+            # and a later failure leaves a recoverable link instead of an
+            # absent destination.
+            $tmpLink = "$target.dotfiles-tmp-$([guid]::NewGuid().ToString('N'))"
+            try {
+                New-Item -ItemType SymbolicLink -Path $tmpLink -Target $result.Source -ErrorAction Stop | Out-Null
+            }
+            catch {
+                Write-Host ("error      {0}: {1} (existing link preserved; enable Developer Mode or use an elevated shell)" -f $line, $_.Exception.Message)
+                $failed++
+                break
+            }
+            try {
+                Remove-Item -LiteralPath $target -Force -ErrorAction Stop
+                Move-Item -LiteralPath $tmpLink -Destination $target -ErrorAction Stop
+                Write-Host ("relocated {0} -> {1}" -f $line, $result.Source)
+            }
+            catch {
+                $kept = Test-Path -LiteralPath $tmpLink
+                $hint = if ($kept) { "; replacement preserved at $tmpLink" } else { '' }
+                Write-Host ("error      {0}: {1}$hint (enable Developer Mode or use an elevated shell)" -f $line, $_.Exception.Message)
+                $failed++
+            }
+        }
         'identical' { Write-Host ("identical  {0}  ({1})" -f $line, $result.Detail) }
         'skip' { Write-Host ("skip       {0}  ({1})" -f $line, $result.Detail) }
         'conflict' { Write-Host ("conflict   {0}  ({1})" -f $line, $result.Detail); $failed++ }

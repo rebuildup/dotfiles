@@ -6,6 +6,8 @@ local_git_config="${DOTFILES_GIT_LOCAL_CONFIG:-$HOME/.gitconfig.local}"
 infisical_config="$repo_root/.infisical.json"
 # shellcheck source=config/infisical.sh
 source "$repo_root/config/infisical.sh"
+# shellcheck source=script/lib/managed-targets.sh
+source "$repo_root/script/lib/managed-targets.sh"
 
 require_command() {
   if ! command -v "$1" >/dev/null 2>&1; then
@@ -40,6 +42,13 @@ preflight_managed_target_migration() {
     if [[ "$(readlink "$target")" == "$source" ]]; then
       return
     fi
+    # A link to this destination's exact pre-manifest mirror source
+    # (home/<dest>) is a stale dotfiles-managed link: script/link retargets
+    # it later in this same bootstrap run, so it is not a conflict.
+    local relative="${target#"$HOME"/}"
+    if managed_is_stale_source "$target" "$repo_root/home" "$relative"; then
+      return
+    fi
     printf 'conflict %s -> %s (expected %s)\n' "$target" "$(readlink "$target")" "$source" >&2
     return 1
   fi
@@ -51,8 +60,8 @@ preflight_managed_target_migration() {
 }
 
 preflight_git_migrations() {
-  local managed_gitconfig="$repo_root/home/.gitconfig"
-  local managed_ignore="$repo_root/home/.config/git/ignore"
+  local managed_gitconfig="$repo_root/home/git/gitconfig"
+  local managed_ignore="$repo_root/home/git/ignore"
 
   preflight_managed_target_migration "$managed_gitconfig" "$HOME/.gitconfig"
   preflight_managed_target_migration "$managed_ignore" "$HOME/.config/git/ignore"
@@ -107,7 +116,7 @@ migrate_unmanaged_gitconfig() {
 
 migrate_unmanaged_gitignore() {
   local target="$HOME/.config/git/ignore"
-  local managed="$repo_root/home/.config/git/ignore"
+  local managed="$repo_root/home/git/ignore"
   local local_ignore="$HOME/.config/git/ignore.local"
   local backup
   local temp
@@ -148,7 +157,7 @@ migrate_unmanaged_gitignore() {
 }
 
 refresh_local_gitignore_override() {
-  local managed="$repo_root/home/.config/git/ignore"
+  local managed="$repo_root/home/git/ignore"
   local local_ignore="$HOME/.config/git/ignore.local"
   local configured_excludes
   local temp
@@ -234,8 +243,8 @@ migrate_unmanaged_gitconfig
 migrate_unmanaged_gitignore
 refresh_local_gitignore_override
 
-managed_name="$(git config --file "$repo_root/home/.gitconfig" --get user.name 2>/dev/null || true)"
-managed_email="$(git config --file "$repo_root/home/.gitconfig" --get user.email 2>/dev/null || true)"
+managed_name="$(git config --file "$repo_root/home/git/gitconfig" --get user.name 2>/dev/null || true)"
+managed_email="$(git config --file "$repo_root/home/git/gitconfig" --get user.email 2>/dev/null || true)"
 
 if [[ -n "$managed_name" || -n "$managed_email" ]]; then
   printf 'migrating Git identity out of managed ~/.gitconfig into %s\n' "$local_git_config"
@@ -247,8 +256,8 @@ if [[ -n "$managed_name" || -n "$managed_email" ]]; then
     git config --file "$local_git_config" user.email "$managed_email"
   fi
 
-  git config --file "$repo_root/home/.gitconfig" --unset-all user.name 2>/dev/null || true
-  git config --file "$repo_root/home/.gitconfig" --unset-all user.email 2>/dev/null || true
+  git config --file "$repo_root/home/git/gitconfig" --unset-all user.name 2>/dev/null || true
+  git config --file "$repo_root/home/git/gitconfig" --unset-all user.email 2>/dev/null || true
   printf 'warning managed Git config changed while removing local identity; review git diff before committing\n' >&2
 fi
 
@@ -330,6 +339,14 @@ if ! command -v bun >/dev/null 2>&1; then
   exit 1
 fi
 bun "$repo_root/script/claude-settings.ts" compose
+
+# Adopt guard rules and the global pre-commit hook once the pc-setup-provisioned
+# binary is on PATH. The sync is idempotent, keeps the last complete common
+# rules adoption on fetch/validation failure, and skips explicitly on unmanaged
+# environments (ADR-0026).
+if command -v bun >/dev/null 2>&1; then
+  bun "$repo_root/script/guard-sync.ts" sync
+fi
 
 "$repo_root/script/check"
 

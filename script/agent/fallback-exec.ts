@@ -172,7 +172,7 @@ export async function executeWithFallback(
   // (resolution.rejected stays available for callers that want the audit.)
 
   const primaryRouteRef = parseRouteId(profile.primaryRoute);
-  let state: FallbackExecutionState = {
+  const state: FallbackExecutionState = {
     profileId,
     primaryRoute: primaryRouteRef,
     primaryModel: "",

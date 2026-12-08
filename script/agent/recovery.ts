@@ -17,9 +17,9 @@
  *   - Per-account circuit breaker with explicit next action for waiting.
  */
 
-import { type Lease, type AttemptStore, readAttempt, acquireLease, isoTime } from "./attempts.ts";
+import { type AttemptStore, readAttempt, acquireLease, isoTime } from "./attempts.ts";
 import { type JournalStore, pendingSideEffects, type SideEffectPending } from "./checkpoint.ts";
-import { type LimitClassification, CATEGORY_FACTS, workerRecovery, limitsStateDir } from "./limits.ts";
+import { type LimitClassification, CATEGORY_FACTS, limitsStateDir } from "./limits.ts";
 import { isPlainObject } from "./contract.ts";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -366,7 +366,6 @@ export function planRecovery(input: RecoveryInput): RecoveryPlan {
 
   // 9. Classify the failure and decide
   const facts = CATEGORY_FACTS[classification.category];
-  const wr = workerRecovery(classification);
 
   // Terminal failure categories (auth, billing, context, model-invalid, unknown)
   if (!facts.transient && !facts.resetPossible) {

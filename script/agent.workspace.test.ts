@@ -416,7 +416,7 @@ describe("MOCK: workspace record validation", () => {
 describe("MOCK: failed workspace setup cleans up partial state (injected runner)", () => {
   test("git failure removes the worktree dir and record; the id is immediately reusable", () => {
     const root = mkdtempSync(join(tmpdir(), "agent-workspace-fail-"));
-    let calls: string[][] = [];
+    const calls: string[][] = [];
     const failing: Runner = (cmd) => {
       calls.push(cmd);
       if (cmd[1] === "worktree" && cmd[2] === "add") {
@@ -439,7 +439,7 @@ describe("MOCK: failed workspace setup cleans up partial state (injected runner)
     expect(existsSync(join(root, "w1.json"))).toBe(false);
     expect(calls.some((c) => c[2] === "prune")).toBe(true);
     // Reuse: the same id now succeeds with a working runner.
-    const ok: Runner = (cmd) => ({ exitCode: 0, stdout: "", stderr: "" });
+    const ok: Runner = (_cmd) => ({ exitCode: 0, stdout: "", stderr: "" });
     const rec = createWorkspace({
       id: "w1",
       ref: SHA1,
@@ -455,7 +455,7 @@ describe("MOCK: failed workspace setup cleans up partial state (injected runner)
 
   test("double claim of one workspace id fails closed for the loser", () => {
     const root = mkdtempSync(join(tmpdir(), "agent-workspace-claim-"));
-    const run: Runner = (cmd) => ({ exitCode: 0, stdout: "", stderr: "" });
+    const run: Runner = (_cmd) => ({ exitCode: 0, stdout: "", stderr: "" });
     createWorkspace({ id: "w1", ref: SHA1, rootDir: root, run, env: { os: "linux", wsl: false, arch: "x86_64" }, now: NOW });
     expect(() =>
       createWorkspace({ id: "w1", ref: SHA1, rootDir: root, run, env: { os: "linux", wsl: false, arch: "x86_64" }, now: NOW }),
@@ -466,7 +466,7 @@ describe("MOCK: failed workspace setup cleans up partial state (injected runner)
 
   test("env.arch is validated at creation: a created record must survive its own read-back", () => {
     const root = mkdtempSync(join(tmpdir(), "agent-workspace-arch-"));
-    const run: Runner = (cmd) => ({ exitCode: 0, stdout: "", stderr: "" });
+    const run: Runner = (_cmd) => ({ exitCode: 0, stdout: "", stderr: "" });
     for (const badArch of ["x86 64", "a".repeat(33), "", "x86/64"]) {
       expect(() =>
         createWorkspace({ id: "w1", ref: SHA1, rootDir: root, run, env: { os: "linux", wsl: false, arch: badArch }, now: NOW }),
@@ -490,7 +490,7 @@ describe("MOCK: failed workspace setup cleans up partial state (injected runner)
     const outside = mkdtempSync(join(tmpdir(), "agent-workspace-outside-"));
     const sentinel = join(outside, "sentinel.txt");
     writeFileSync(sentinel, "keep");
-    const noop: Runner = (cmd) => ({ exitCode: 0, stdout: "", stderr: "" });
+    const noop: Runner = (_cmd) => ({ exitCode: 0, stdout: "", stderr: "" });
     createWorkspace({ id: "w1", ref: SHA1, rootDir: root, run: noop, env: { os: "linux", wsl: false, arch: "x86_64" }, now: NOW });
     // Tamper the record so the worktree path points outside rootDir.
     const recPath = join(root, "w1.json");

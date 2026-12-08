@@ -372,10 +372,10 @@ export function cmdExec(argv: string[]): Promise<number> {
   let baseline: string[] | null = null;
   let keep = new Set<string>();
   let drop: string[] = [];
-  let unset: string[] = [];
-  let copy: Array<[string, string]> = [];
-  let assign: Array<[string, string]> = [];
-  let cred: Array<[string, string]> = [];
+  const unset: string[] = [];
+  const copy: Array<[string, string]> = [];
+  const assign: Array<[string, string]> = [];
+  const cred: Array<[string, string]> = [];
   let ompGuardId: string | null = null;
   let ompGuardEnv: string | null = null;
   let ompGuardAgentDir: string | null = null;
