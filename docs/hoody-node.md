@@ -7,7 +7,7 @@ credentialed Kit path, and post-restart checks verified 2026-12-06.
 
 Environment identifiers (project id, computer id, SSH hostname, server
 name) are **not** committed. They live only in the Infisical `/devices`
-record `DEVICE_HOODY`; `config/devnodes/hoody/device.example.json` is the
+record `DEVICE_HOODY`; `config/hoody/device.example.json` is the
 schema. Resolve them at runtime via `script/hoody-node`.
 
 ## Verified platform facts (2026-12-05)
@@ -62,7 +62,7 @@ is the reproducible channel.
 
 The node is registered as a standard dotfiles device (`DEVICE_HOODY` in
 Infisical `/devices`, id `hoody`; schema:
-`config/devnodes/hoody/device.example.json` is the schema — populate a
+`config/hoody/device.example.json` is the schema — populate a
 copy with the real record and publish via
 `script/hoody-node device register <node.json>`), so `bun
 script/devices.ts sync` on a client generates `device-hoody` /
@@ -114,7 +114,7 @@ raw response prints them. `hoody-node` performs this whole flow without
 disclosing secrets: it resolves `$env` markers into a 0600 temp file,
 skips the write when converged, fails closed on ETag conflict, and
 suppresses secret-bearing CLI output. The desired state is checked in under
-`config/devnodes/hoody/` (`groups.json` — JWT secret intentionally a
+`config/hoody/` (`groups.json` — JWT secret intentionally a
 `{"$env": ...}` placeholder resolved at apply time — and
 `permissions.json`); `script/hoody-node permissions check` diffs live vs.
 repo (group secrets compared without disclosure) and `permissions apply`
@@ -208,7 +208,7 @@ added.
 | Operator CLI (`hoody`) | `npm:hoody-sdk` in this repo's `mise.toml` with explicit `allow_low_downloads` exception (below the 1000 weekly-download npm threshold); `mise install` in a dotfiles checkout provides `hoody` — verified on macOS arm64 and WSL2. The node's own `/usr/bin/hoody` is the platform-injected CLI (1.0.3), not ours to manage. |
 | Node bootstrap | Existing dotfiles path: clone repo to `~/.dotfiles`, run `script/bootstrap` (links `home/` into `$HOME`, Infisical wrappers). Verified live: `/home/user/.gitconfig -> .dotfiles/home/.gitconfig`, `.config/*` links applied. |
 | Device identity / SSH aliases | `script/devices.ts` + Infisical `/devices` (`DEVICE_HOODY`); `hoody-node device register` publishes schema-shaped records. |
-| Proxy desired state | `config/devnodes/hoody/` + `hoody-node permissions check\|apply` — run both scopes (`--project` for the project document, default for the computer document); ETag-guarded, converged-no-write, fail-closed. |
+| Proxy desired state | `config/hoody/` + `hoody-node permissions check\|apply` — run both scopes (`--project` for the project document, default for the computer document); ETag-guarded, converged-no-write, fail-closed. |
 | Kit credential | `hoody-node token` / `exec` — HS256 JWT minted locally, secret via `HOODY_PROXY_JWT_SECRET` env only. |
 | Agent dispatch safety | `hoody-node agent preflight\|dispatch` — writable-workspace gate bounded to `/home/<agent-user>` over SSH or Kit terminal; passthrough args cannot rebind cwd/computer. |
 | Resource guard | No cgroup-level guard exists on the free slice and none was added. Observation maps to the existing `res` device utility (`script/res.ts` convergence) — not installed on the node since it is not a mise-managed device. Enforcement evidence: measured limits above + the preflight refusal gate + `hoody-node resources` reporting. Constraint proof is behavioral (agent job evidence, EAGAIN/task-cap notes), not a new monitoring mechanism. |
