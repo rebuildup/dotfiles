@@ -269,6 +269,17 @@ function requireSession(n:Device,home:string){
  const result=run(['ssh','-F',join(home,'.ssh/devices.conf'),'-o','BatchMode=yes',`device-${n.id}`,command]);
  if(!/^status: running$/m.test(result.replaceAll('\r','')))throw Error(`${n.id}: start Herdr locally first; refusing remote server startup`);
 }
+// Per-device sync outcome classes: `unavailable` = the remote endpoint or its
+// Herdr session could not be reached/verified (transport, auth, service
+// down); `rejected` = registry, identity or profile policy refused the
+// device. Other devices still sync either way; the sync exits non-zero so
+// the partial state is never mistaken for fully converged.
+function syncFailureKind(e:unknown):'unavailable'|'rejected'{
+ if(e instanceof IdentityMismatch)return 'rejected';
+ const msg=String(e).replace(/^Error: /,'');
+ if(/^(ssh|herdr) \S+ failed/.test(msg)||msg.includes('start Herdr locally first'))return 'unavailable';
+ return 'rejected';
+}
 function sync(nodes:Device[],home:string,state:string){
  const file=join(state,'profiles.json');
  const owned:Owned={};
@@ -317,7 +328,11 @@ function sync(nodes:Device[],home:string,state:string){
    const added=profiles().filter(p=>p.target===`device-${n.id}`&&p.session===n.session);
    if(added.length!==1)throw Error('unexpected Herdr registration result');
    owned[n.id]={profileId:added[0].id,node:n};saveOwned(file,owned); console.log(`${n.id}: registered`);
-  }catch(e){if(e instanceof IdentityMismatch && owned[n.id]?.profileId){try{run(['herdr','machine','disable',owned[n.id].profileId]);}catch(disableError){console.error(String(disableError));}}console.error(`${n.id}: ${String(e)}`);failed=true;}
+  }catch(e){
+   const kind=syncFailureKind(e);
+   if(e instanceof IdentityMismatch&&owned[n.id]?.profileId){try{run(['herdr','machine','disable',owned[n.id].profileId]);}catch(disableError){console.error(String(disableError));}}
+   console.error(`${n.id}: ${kind} — ${String(e)}`);failed=true;
+  }
  }
  return !failed;
 }

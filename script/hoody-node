@@ -74,6 +74,15 @@ usage: hoody-node <command>
                                   (needed where SSH is unavailable, e.g. WSL)
   agent dispatch --cwd <ws> [--fix] [--via ssh|kit] -- <hoody agent headless args...>
                                   Preflight then `hoody agent headless start`
+  ids                                 Print resolved `PROJECT_ID COMPUTER_ID`
+                                      (from DEVICE_<name> in Infisical
+                                      /devices or the HOODY_NODE_*_ID env
+                                      overrides); used by `agent hoody` to
+                                      bind job commands to the computer
+  service install                   Install/verify the checked-in node units
+                                      (config/hoody/*.service) over
+                                      SSH; idempotent — restarts only on
+                                      drift, converges enable+active state
   resources                       Report node CPU/memory/disk vs free-tier
                                   budgets over SSH
   device register <node.json>     Publish a device record to Infisical
@@ -563,6 +572,45 @@ cmd_agent() {
   esac
 }
 
+cmd_ids() {
+  resolve_ids
+  printf '%s %s\n' "$PROJECT_ID" "$COMPUTER_ID"
+}
+
+# Install/verify the checked-in systemd units under config/hoody/
+# on the node. Idempotent: the remote unit is compared byte-for-byte and
+# only rewritten on drift; enablement and active state are always
+# converged. The SSH target lands as root on the Hoody gateway node.
+cmd_service_install() {
+  require_command ssh
+  local unit="$node_dir/herdr.service"
+  [[ -f "$unit" ]] || {
+    printf 'hoody-node: missing unit definition %s\n' "$unit" >&2
+    exit 1
+  }
+  local remote
+  remote="$(ssh "$SSH_TARGET" 'cat /etc/systemd/system/herdr.service 2>/dev/null' || true)"
+  if [[ "$remote" == "$(cat "$unit")" ]]; then
+    printf 'hoody-node: herdr.service unchanged\n'
+  else
+    ssh "$SSH_TARGET" 'cat > /etc/systemd/system/herdr.service.new && mv /etc/systemd/system/herdr.service.new /etc/systemd/system/herdr.service && systemctl daemon-reload && systemctl enable herdr.service && systemctl restart herdr.service' < "$unit"
+    printf 'hoody-node: herdr.service installed\n'
+  fi
+  # Converge enablement and running state; a healthy unit is not restarted.
+  ssh "$SSH_TARGET" 'systemctl enable herdr.service'
+  if [[ "$(ssh "$SSH_TARGET" 'systemctl is-active herdr.service 2>/dev/null || true')" != "active" ]]; then
+    ssh "$SSH_TARGET" 'systemctl start herdr.service'
+    printf 'hoody-node: herdr.service was not active; started\n'
+  fi
+  ssh "$SSH_TARGET" 'systemctl is-enabled herdr.service; systemctl is-active herdr.service'
+  # The pre-rename managed unit is ours; converge it away so the node never
+  # runs two herdr servers contending for the same session socket.
+  if ssh "$SSH_TARGET" 'systemctl cat hoody-herdr.service >/dev/null 2>&1'; then
+    ssh "$SSH_TARGET" 'systemctl disable --now hoody-herdr.service && rm -f /etc/systemd/system/hoody-herdr.service && systemctl daemon-reload'
+    printf 'hoody-node: legacy hoody-herdr.service removed\n'
+  fi
+}
+
 cmd_resources() {
   require_command ssh
   ssh "$SSH_TARGET" '
@@ -592,6 +640,16 @@ case "${1:-}" in
   agent)
     shift
     cmd_agent "$@"
+    ;;
+  ids)
+    cmd_ids
+    ;;
+  service)
+    shift
+    case "${1:-}" in
+      install) [[ $# -eq 1 ]] || usage; cmd_service_install ;;
+      *) usage ;;
+    esac
     ;;
   resources)
     cmd_resources

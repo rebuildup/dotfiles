@@ -80,6 +80,26 @@ exit 0
 `);
   writeFileSync(join(bin, 'ssh'), `#!/usr/bin/env bash
 echo "ssh $*" >> "$STUB_DIR/argv.log"
+if [[ "$*" == *"cat /etc/systemd/system/herdr.service 2>/dev/null"* ]]; then
+  printf '%s' "\${STUB_UNIT:-}"
+  exit 0
+fi
+if [[ "$*" == *"cat > /etc/systemd/system/herdr.service.new"* ]]; then
+  cat > "$STUB_DIR/installed-unit"
+  exit 0
+fi
+if [[ "$*" == *"is-enabled"* && "$*" == *"is-active"* ]]; then
+  printf '%s\n%s\n' "\${STUB_ENABLED:-enabled}" "\${STUB_ACTIVE:-active}"
+  exit 0
+fi
+if [[ "$*" == *"systemctl cat hoody-herdr.service"* ]]; then
+  [[ -n "\${STUB_LEGACY:-}" ]] && exit 0
+  exit 1
+fi
+if [[ "$*" == *is-active* ]]; then
+  echo "\${STUB_ACTIVE:-active}"
+  exit 0
+fi
 if [[ "$*" == *realpath* ]]; then
   if [[ -n "\${SSH_RWS:-}" ]]; then
     printf '%s\n%s\n' "$SSH_RWS" "\${SSH_RROOT:-/home/user}"
@@ -247,6 +267,23 @@ test('resolve_ids derives project/computer ids from the device record host', () 
     expect(r.status).toBe(0);
     const argv = readFileSync(join(s.dir, 'argv.log'), 'utf8');
     expect(argv).toContain(`-c ${'b'.repeat(24)}`);
+  } finally { s.cleanup(); }
+});
+
+test('ids prints the resolved project/computer pair for agent hoody', () => {
+  const s = setup(liveDoc());
+  try {
+    const device = JSON.stringify({
+      id: 'hoody',
+      host: `${'a'.repeat(24)}-${'b'.repeat(24)}-ssh.test.computers.hoody.com`,
+    });
+    const r = run(['ids'], {
+      HOODY_NODE_DEVICE_JSON: device,
+      HOODY_NODE_PROJECT_ID: null,
+      HOODY_NODE_COMPUTER_ID: null,
+    }, s.dir);
+    expect(r.status).toBe(0);
+    expect(r.stdout.trim()).toBe(`${'a'.repeat(24)} ${'b'.repeat(24)}`);
   } finally { s.cleanup(); }
 });
 
@@ -449,5 +486,51 @@ test('device secret name maps hyphens to underscores like devices.ts', () => {
     const argv = readFileSync(join(s.dir, 'argv.log'), 'utf8');
     expect(argv).toContain('DEVICE_HOODY_BACKUP');
     expect(argv).toContain('terminal commands run');
+  } finally { s.cleanup(); }
+});
+
+test('service install converges the herdr unit idempotently', () => {
+  const s = setup(liveDoc());
+  try {
+    const cfg = join(s.dir, 'cfg');
+    mkdirSync(cfg);
+    const unit = '[Unit]\nDescription=test unit\n';
+    writeFileSync(join(cfg, 'herdr.service'), unit);
+
+    // Drift -> install path writes the checked-in unit and restarts.
+    let r = run(['service', 'install'], {HOODY_NODE_DIR: cfg, STUB_UNIT: 'old-unit'}, s.dir);
+    expect(r.status).toBe(0);
+    expect(r.stdout).toContain('installed');
+    expect(readFileSync(join(s.dir, 'installed-unit'), 'utf8')).toBe(unit);
+    let argv = readFileSync(join(s.dir, 'argv.log'), 'utf8');
+    expect(argv).toContain('daemon-reload');
+    expect(argv).toContain('restart herdr.service');
+
+    // Converged -> unchanged, no rewrite, no restart.
+    writeFileSync(join(s.dir, 'argv.log'), '');
+    r = run(['service', 'install'], {HOODY_NODE_DIR: cfg, STUB_UNIT: unit}, s.dir);
+    expect(r.status).toBe(0);
+    expect(r.stdout).toContain('unchanged');
+    argv = readFileSync(join(s.dir, 'argv.log'), 'utf8');
+    expect(argv).not.toContain('cat >');
+    expect(argv).not.toContain('restart');
+
+    // Inactive but converged -> started without rewriting the unit.
+    writeFileSync(join(s.dir, 'argv.log'), '');
+    r = run(['service', 'install'], {HOODY_NODE_DIR: cfg, STUB_UNIT: unit, STUB_ACTIVE: 'inactive'}, s.dir);
+    expect(r.status).toBe(0);
+    expect(r.stdout).toContain('started');
+    argv = readFileSync(join(s.dir, 'argv.log'), 'utf8');
+    expect(argv).not.toContain('cat >');
+    expect(argv).toContain('start herdr.service');
+
+    // Legacy pre-rename unit present -> converged away, never left running.
+    writeFileSync(join(s.dir, 'argv.log'), '');
+    r = run(['service', 'install'], {HOODY_NODE_DIR: cfg, STUB_UNIT: unit, STUB_LEGACY: '1'}, s.dir);
+    expect(r.status).toBe(0);
+    expect(r.stdout).toContain('legacy hoody-herdr.service removed');
+    argv = readFileSync(join(s.dir, 'argv.log'), 'utf8');
+    expect(argv).toContain('disable --now hoody-herdr.service');
+    expect(argv).toContain('rm -f /etc/systemd/system/hoody-herdr.service');
   } finally { s.cleanup(); }
 });

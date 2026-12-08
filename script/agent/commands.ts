@@ -547,6 +547,15 @@ export function cmdFallback(config: Config, profileId: string, json: boolean): n
 const TASK_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
 
 /**
+ * `agent hoody …`: Hoody dev-node headless jobs (dotfiles#320). Lazily
+ * imported like the task stack so `agent check` etc. stay light.
+ */
+export async function cmdHoody(args: string[]): Promise<number> {
+  const hoody = await import("./hoody.ts");
+  return hoody.cmdHoody(args);
+}
+
+/**
  * `agent task run|status`: the thin CLI entrypoint issue #100 specifies for
  * Herdr dispatch. `run` goes through runTaskToCompletion — dispatch, prompt
  * with the opt-in fallback profile's candidate execution, and collect from

@@ -679,6 +679,7 @@ usage:
   agent task transfer <task-id> --harness <key>
       [--prompt <text>] [--cwd <path>] [--observe <ms>]
   agent task status|reconcile <task-id>
+  agent hoody <dispatch|status|result|cancel|list|check>   Hoody dev-node jobs
   agent review run --image <p>... --spec <t>|--spec-file <f>
       [--protect <dir>] [--executor local|herdr] [--out <dir>] [--no-quota]
       [--min-remaining <0..1>] [--no-exclusive]
@@ -725,6 +726,10 @@ subcommands:
                              (handoff preamble + settle; --observe <ms>
                              reads the worker's status afterwards)
   agent task status|reconcile <task-id> durable state / resolve journal UNKNOWNs
+  agent hoody dispatch --cwd <ws> (--prompt <t>|--workflow <w>)
+      [--fix] [--via ssh|kit] [--model <id>] [--timeout-ms <ms>] [-- <args>]
+      Hoody dev-node job (free model); --via kit where SSH is unavailable;
+      status|result|cancel <job-id> via local record; list; check [--json]
   agent review run                     single-shot agy visual review in an
                              isolated, read-only-verified workdir; prints a
                              classified result JSON (exit 0 only on
