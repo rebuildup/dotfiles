@@ -97,7 +97,7 @@ git submodule status --recursive
 ## Principles
 
 - Keep only configuration that I actually use or need to reproduce.
-- `home/` mirrors `$HOME`; managed files are linked individually into the real home directory. An entry may be a regular file or a symlink into an agent submodule.
+- `home/` groups managed sources by responsibility; `home/manifest` maps each `$HOME` destination to its source, and managed files are linked individually into the real home directory. An entry may be a regular file or a symlink into an agent submodule.
 - Linking is idempotent and non-destructive. `script/link` never overwrites unmanaged targets; `script/bootstrap` only adopts known legacy Git targets after preserving backups and migrating user-owned state.
 - Secret values are not Git state. The self-hosted Infisical instance at `https://secrets.rebuildup.dev` is the canonical secret source of truth.
 - Prefer process-scoped `infisical run` injection over global exports or persistent plaintext `.env` files.
@@ -118,7 +118,7 @@ git submodule status --recursive
 │   ├── claude/
 │   ├── codex/
 │   └── opencode/
-├── home/                 # files/symlinks that mirror paths below $HOME
+├── home/                 # managed sources grouped by responsibility + manifest map
 ├── script/
 │   ├── bootstrap         # fresh-machine identity/auth/project bootstrap
 │   ├── agent/            # per-provider process-scoped runtime entrypoints
@@ -155,7 +155,7 @@ See [agent launcher](docs/agent-launcher.md). For example `agent list`, `agent c
 
 ## Workspace placement
 
-Personal placement defaults are maintained in [workspace-policy.md](home/.config/dotfiles/workspace-policy.md) and linked into `~/.config/dotfiles/workspace-policy.md`. These are flexible preferences, not a sandbox or path allowlist. Agent-specific instruction entrypoints reference this shared policy rather than duplicate its content (ADR-0005); they are managed under `home/` as `~/.claude/CLAUDE.md`, `~/.codex/AGENTS.md`, `~/.config/opencode/AGENTS.md`, and `~/.pi/agent/AGENTS.md`.
+Personal placement defaults are maintained in [workspace-policy.md](home/config/workspace-policy.md) and linked into `~/.config/dotfiles/workspace-policy.md`. These are flexible preferences, not a sandbox or path allowlist. Agent-specific instruction entrypoints reference this shared policy rather than duplicate its content (ADR-0005); they are managed under `home/` as `~/.claude/CLAUDE.md`, `~/.codex/AGENTS.md`, `~/.config/opencode/AGENTS.md`, and `~/.pi/agent/AGENTS.md`.
 
 ## Agent configuration
 
@@ -257,8 +257,8 @@ entry point; the configuration itself lives once under `home/vimfiles/`:
 
 - `~/vimfiles/shared/base.vim` — the single source of truth for both editors (encoding, `~/.cache/vim` backup/swap/undo, display, folding, search, indent, statusline, `list`, window/tab/normal/insert/visual mappings, transparent background).
 - `~/vimfiles/keymap/onishi.vim` — 大西配列 key placement; sourced last from `base.vim` so it overrides the defaults above.
-- `~/vimfiles/nvim/init.lua` — the canonical Neovim config. `home/.config/nvim/init.lua` (POSIX) and `home/AppData/Local/nvim/init.lua` (Windows) are byte-identical thin loaders of that file.
-- Entry points: `home/.vimrc` → `~/.vimrc` on macOS/WSL; `%LOCALAPPDATA%\Programs\Vim\_vimrc` and `%LOCALAPPDATA%\nvim\init.lua` at their real Windows locations via `home/AppData/Local/`. `script/link` skips `home/AppData/` on POSIX and `script/link.ps1` skips `home/.vimrc` / `home/.config/nvim/` on Windows; skipped sources are never deleted.
+- `~/vimfiles/nvim/init.lua` — the canonical Neovim config. `home/config/nvim/init.lua` serves both `~/.config/nvim/init.lua` (POSIX) and `%LOCALAPPDATA%\nvim\init.lua` (Windows) via `home/manifest` of that file.
+- Entry points: `home/manifest` maps `~/.vimrc` → `home/vim/posix-vimrc` on macOS/WSL and `%LOCALAPPDATA%\Programs\Vim\_vimrc` / `%LOCALAPPDATA%\nvim\init.lua` at their real Windows locations (`home/vim/windows-vimrc`, `home/config/nvim/`). `managed_is_platform_owned` in `script/lib/managed-targets.sh` skips `AppData/*` destinations on POSIX and `script/link.ps1` keeps its own POSIX-only skip list; skipped sources are never deleted.
 
 `set background=transparent` is rejected with E474 by both Vim and Neovim, so transparency is applied as `guibg=NONE` on `Normal` / `NormalNC` / `SignColumn` / `EndOfBuffer`, re-applied on `ColorScheme`.
 
@@ -275,6 +275,9 @@ entry point; the configuration itself lives once under `home/vimfiles/`:
 - [`ADR-0009`](docs/adr/ADR-0009.md) — agent launcher in Bun + TypeScript (`agent <harness> <provider>`)
 - [`ADR-0010`](docs/adr/ADR-0010.md) — effective Claude settings composed from the shared submodule baseline and a machine-local overlay
 - [`ADR-0011`](docs/adr/ADR-0011.md) — one owner per global Agent Skill placement (dotfiles, app updaters, projects)
+- [`ADR-0024`](docs/adr/ADR-0024.md) — boundary between dotfiles and the independent global development-rules enforcement tool
+- [`ADR-0025`](docs/adr/ADR-0025.md) — responsibility-grouped `home/` sources with manifest-driven `$HOME` mapping
+- [`ADR-0026`](docs/adr/ADR-0026.md) — guard adoption contract: config dir, rule roots, and hook activation
 - [`dotfiles survey`](docs/research/dotfiles-survey.md)
 
 ### デバイスへの SSH / Herdr 接続

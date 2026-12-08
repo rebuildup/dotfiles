@@ -5,8 +5,8 @@
  * The agy binary is replaced by a stub script (opts.agyBin / AGY_CLI) so the
  * full runLocal pipeline — input isolation, prompt/schema assembly, envelope
  * parsing, classification, protected-path diff — is exercised without a
- * network call or real credentials. AGENT_STATE_DIR is redirected to a temp
- * dir so review workdirs never touch the real state tree.
+ * network call or real credentials. AGENT_STATE_DIR is pinned suite-wide by
+ * script/test-preload.ts so review workdirs never touch the real state tree.
  */
 
 import { describe, it, expect, beforeAll, afterAll } from "bun:test";
@@ -32,6 +32,7 @@ import {
   type AgyReviewResult,
 } from "./agent/agy-review.ts";
 import { AgentError } from "./agent/errors.ts";
+import { agentStateDir } from "./agent/contract.ts";
 
 let tmp: string;
 let stateDir: string;
@@ -61,8 +62,7 @@ function makeStub(name: string, body: string): string {
 
 beforeAll(() => {
   tmp = mkdtempSync(join(tmpdir(), "agy-review-test-"));
-  stateDir = join(tmp, "state");
-  process.env.AGENT_STATE_DIR = stateDir;
+  stateDir = agentStateDir();
   img = join(tmp, "shot.png");
   writeFileSync(img, Buffer.from([0x89, 0x50, 0x4e, 0x47]));
   stubDir = join(tmp, "stubs");

@@ -673,9 +673,13 @@ usage:
   agent routes [--json]
   agent fallback <profile-id> [--json]
   agent task run <route> --model <id> [--fallback <profile-id>]
+      [--session-id <ses_…>]
       [--prompt <text>] [--accept <criteria>]...
   agent task resume <task-id> [--prompt <text>] [--timeout <ms>]
+  agent task transfer <task-id> --harness <key>
+      [--prompt <text>] [--cwd <path>] [--observe <ms>]
   agent task status|reconcile <task-id>
+  agent hoody <dispatch|status|result|cancel|list|check>   Hoody dev-node jobs
   agent review run --image <p>... --spec <t>|--spec-file <f>
       [--protect <dir>] [--executor local|herdr] [--out <dir>] [--no-quota]
       [--min-remaining <0..1>] [--no-exclusive]
@@ -712,9 +716,20 @@ subcommands:
                              text (stdin when omitted); --accept verifies
                              criteria post-collect; --runtime herdr|rex (default
                              herdr); --rex-host <label> runs on a remote rex host;
+                             --session-id <ses_…> pins the hoxay-plugins
+                             logical session (default: resolved via the
+                             sessions CLI when installed);
                              --fallback needs --accept, git cwd, or --allow-unobserved-effects
   agent task resume <task-id>          continue an attempt in place
+  agent task transfer <task-id>        move the task's logical session to
+                             another harness via portable context
+                             (handoff preamble + settle; --observe <ms>
+                             reads the worker's status afterwards)
   agent task status|reconcile <task-id> durable state / resolve journal UNKNOWNs
+  agent hoody dispatch --cwd <ws> (--prompt <t>|--workflow <w>)
+      [--fix] [--via ssh|kit] [--model <id>] [--timeout-ms <ms>] [-- <args>]
+      Hoody dev-node job (free model); --via kit where SSH is unavailable;
+      status|result|cancel <job-id> via local record; list; check [--json]
   agent review run                     single-shot agy visual review in an
                              isolated, read-only-verified workdir; prints a
                              classified result JSON (exit 0 only on

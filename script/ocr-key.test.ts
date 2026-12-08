@@ -23,7 +23,7 @@ describe("ocr-key provider map", () => {
   });
 
   test("every api_key_cmd provider in the OCR config is one the bridge accepts", () => {
-    const ocr = JSON.parse(readFileSync(join(REPO, "home", ".opencodereview", "config.json"), "utf8")) as {
+    const ocr = JSON.parse(readFileSync(join(REPO, "home", "config", "opencodereview.json"), "utf8")) as {
       provider: string;
       providers?: Record<string, { api_key_cmd?: string }>;
       custom_providers?: Record<string, { api_key_cmd?: string }>;

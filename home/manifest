@@ -1,0 +1,33 @@
+# Managed home/ payload map: <destination under $HOME><TAB><source under home/>.
+# script/lib/managed-targets.sh emits one link target per line; script/link,
+# script/check and script/link.ps1 all consume this file. AppData/* destinations
+# are Windows-only and are skipped by the POSIX tools. Lines starting with '#'
+# and blank lines are ignored. The same source may appear on multiple lines
+# (e.g. config/nvim/init.lua serves both the POSIX and Windows Neovim paths).
+.claude/CLAUDE.md	claude/instructions.md
+.claude/statusline-command.sh	claude/statusline-command.sh
+.codex/AGENTS.md	instructions/codex.md
+.config/opencode/AGENTS.md	instructions/opencode.md
+.pi/agent/AGENTS.md	instructions/pi.md
+.local/bin/agent	bin/agent
+.local/bin/agy	bin/agy
+.local/bin/antigravity	bin/antigravity
+.local/bin/devices	bin/devices
+.local/bin/ocr-key	bin/ocr-key
+.local/bin/ocr-key.cmd	bin/ocr-key.cmd
+.local/bin/place	bin/place
+.config/agy/review.settings.json	config/agy-review.json
+.config/dotfiles/workspace-policy.md	config/workspace-policy.md
+.opencodereview/config.json	config/opencodereview.json
+.gitconfig	git/gitconfig
+.config/git/ignore	git/ignore
+.config/nvim/init.lua	config/nvim/init.lua
+AppData/Local/nvim/init.lua	config/nvim/init.lua
+AppData/Local/nvim/lazy-lock.json	config/nvim/lazy-lock.json
+AppData/Local/nvim/nvim-pack-lock.json	config/nvim/pack-lock.json
+AppData/Local/Programs/Vim/_vimrc	vim/windows-vimrc
+.vimrc	vim/posix-vimrc
+vimfiles/keymap/onishi.vim	vim/onishi.vim
+vimfiles/nvim/init.lua	vim/nvim-init.lua
+vimfiles/shared/base.vim	vim/base.vim
+.dsh	.dsh

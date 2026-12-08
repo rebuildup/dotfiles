@@ -1,0 +1,6 @@
+script/agent.hoody.test.ts
+script/agent.test.ts
+script/claude-settings.test.ts
+script/devices.test.ts
+script/hoody-node.test.ts
+script/res.test.ts

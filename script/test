@@ -14,6 +14,12 @@ mkdir -p "$clean_home"
 XDG_CONFIG_HOME="$clean_home/.config"
 export XDG_CONFIG_HOME
 
+# The pinned XDG root also hides the machine-level guard rules adoption from
+# script/check's guard-sync gate. The fixture home is unmanaged by definition,
+# so opt out explicitly instead of failing on hosts where guard is on PATH.
+GUARD_SYNC_UNMANAGED=1
+export GUARD_SYNC_UNMANAGED
+
 HOME="$clean_home" "$repo_root/script/link"
 HOME="$clean_home" bun "$repo_root/script/claude-settings.ts" compose
 HOME="$clean_home" "$repo_root/script/check"
@@ -38,7 +44,7 @@ HOME="$clean_home" "$repo_root/script/link"
 HOME="$clean_home" bun "$repo_root/script/claude-settings.ts" compose
 HOME="$clean_home" "$repo_root/script/check"
 
-expected_gitconfig="$repo_root/home/.gitconfig"
+expected_gitconfig="$repo_root/home/git/gitconfig"
 actual_gitconfig="$(readlink "$clean_home/.gitconfig")"
 if [[ "$actual_gitconfig" != "$expected_gitconfig" ]]; then
   printf 'expected .gitconfig link to %s, got %s\n' "$expected_gitconfig" "$actual_gitconfig" >&2
@@ -64,12 +70,39 @@ if [[ -e "$conflict_home/.config/git/ignore" || -L "$conflict_home/.config/git/i
   exit 1
 fi
 
+# A symlink into this repo's home/ payload is a stale dotfiles-managed link
+# left by the pre-manifest layout: link must retarget it, not conflict.
+stale_home="$tmp/stale-home"
+mkdir -p "$stale_home"
+ln -s "$repo_root/home/.gitconfig" "$stale_home/.gitconfig"
+
+HOME="$stale_home" "$repo_root/script/link" >/dev/null
+if [[ "$(readlink "$stale_home/.gitconfig")" != "$repo_root/home/git/gitconfig" ]]; then
+  printf 'link did not relocate the stale managed .gitconfig link\n' >&2
+  exit 1
+fi
+
+# A symlink to a foreign path must still conflict rather than be retargeted.
+foreign_home="$tmp/foreign-home"
+mkdir -p "$foreign_home"
+ln -s "$tmp/elsewhere" "$foreign_home/.gitconfig"
+
+if HOME="$foreign_home" "$repo_root/script/link"; then
+  printf 'link unexpectedly succeeded with a foreign symlink conflict\n' >&2
+  exit 1
+fi
+if [[ "$(readlink "$foreign_home/.gitconfig")" != "$tmp/elsewhere" ]]; then
+  printf 'link modified a foreign symlink\n' >&2
+  exit 1
+fi
+
 # A top-level managed unit whose name contains a space must link as one unit,
 # never split into word fragments by unit-name handling in link and check.
 spaced_repo="$(cd "$tmp" && pwd -P)/spaced-repo"
 mkdir -p "$spaced_repo/home"
 cp -R "$repo_root/script" "$spaced_repo/script"
-ln -s "$repo_root/home/.gitconfig" "$spaced_repo/home/my config"
+printf 'my config\tmy config\n' > "$spaced_repo/home/manifest"
+ln -s "$repo_root/home/git/gitconfig" "$spaced_repo/home/my config"
 
 spaced_home="$tmp/spaced-home"
 mkdir -p "$spaced_home"
@@ -94,13 +127,14 @@ fi
 # defensively skipping these patterns in link/check means a leftover file
 # inside the repo cannot leak into HOME and cannot be flagged as drift.
 backup_repo="$(cd "$tmp" && pwd -P)/backup-repo"
-mkdir -p "$backup_repo/home/.claude"
+mkdir -p "$backup_repo/home/claude"
 cp -R "$repo_root/script" "$backup_repo/script"
-cp "$repo_root/home/.claude/statusline-command.sh" "$backup_repo/home/.claude/statusline-command.sh"
-cat > "$backup_repo/home/.claude/settings.json.bak" <<'EOF'
+printf '.claude/statusline-command.sh\tclaude/statusline-command.sh\n' > "$backup_repo/home/manifest"
+cp "$repo_root/home/claude/statusline-command.sh" "$backup_repo/home/claude/statusline-command.sh"
+cat > "$backup_repo/home/claude/settings.json.bak" <<'EOF'
 { "leftover": "from-migration" }
 EOF
-cat > "$backup_repo/home/.claude/settings.json.pre-dotfiles-20250101" <<'EOF'
+cat > "$backup_repo/home/claude/settings.json.pre-dotfiles-20250101" <<'EOF'
 { "leftover": "pre-dotfiles-pattern" }
 EOF
 
@@ -117,12 +151,139 @@ if [[ -L "$backup_home/.claude/settings.json.pre-dotfiles-20250101" || -e "$back
   printf 'link/check promoted a leftover composer-owned pre-dotfiles-* file to a managed target\n' >&2
   exit 1
 fi
-if HOME="$backup_home" "$backup_repo/script/link" 2>&1 | grep -q "settings.json.bak\|pre-dotfiles"; then
+link_output="$(HOME="$backup_home" "$backup_repo/script/link" 2>&1)"
+if grep -q "settings.json.bak\|pre-dotfiles" <<<"$link_output"; then
   printf 'link reported a composer-owned backup file as drift\n' >&2
   exit 1
 fi
-if XDG_CONFIG_HOME="$backup_home/.config" HOME="$backup_home" "$backup_repo/script/check" 2>&1 | grep -q "settings.json.bak\|pre-dotfiles"; then
+check_output="$(XDG_CONFIG_HOME="$backup_home/.config" HOME="$backup_home" "$backup_repo/script/check" 2>&1)"
+if grep -q "settings.json.bak\|pre-dotfiles" <<<"$check_output"; then
   printf 'check reported a composer-owned backup file as drift\n' >&2
+  exit 1
+fi
+
+# Upgrade path: a HOME linked by the pre-manifest mirror layout holds
+# symlinks into home/<dest>. check must call them stale, link must retarget
+# exactly those, a second link run must be a no-op, and a symlink into a
+# DIFFERENT home/ payload (or one reaching it through ..) must still conflict.
+upgrade_home="$tmp/upgrade-home"
+mkdir -p "$upgrade_home/.config/git" "$upgrade_home/.local/bin" "$upgrade_home/vimfiles"
+ln -s "$repo_root/home/.gitconfig" "$upgrade_home/.gitconfig"
+ln -s "$repo_root/home/.config/git/ignore" "$upgrade_home/.config/git/ignore"
+ln -s "$repo_root/home/.local/bin/agent" "$upgrade_home/.local/bin/agent"
+ln -s "$repo_root/home/.vimrc" "$upgrade_home/.vimrc"
+
+upgrade_check="$(XDG_CONFIG_HOME="$upgrade_home/.config" HOME="$upgrade_home" "$repo_root/script/check" 2>&1 || true)"
+if ! grep -q '^stale   .*\.gitconfig' <<<"$upgrade_check"; then
+  printf 'check did not report the old-layout .gitconfig link as stale\n' >&2
+  exit 1
+fi
+if XDG_CONFIG_HOME="$upgrade_home/.config" HOME="$upgrade_home" "$repo_root/script/check" >/dev/null 2>&1; then
+  printf 'check unexpectedly passed with stale managed links present\n' >&2
+  exit 1
+fi
+
+XDG_CONFIG_HOME="$upgrade_home/.config" HOME="$upgrade_home" "$repo_root/script/link" >/dev/null
+XDG_CONFIG_HOME="$upgrade_home/.config" HOME="$upgrade_home" bun "$repo_root/script/claude-settings.ts" compose >/dev/null
+for pair in \
+  '.gitconfig|git/gitconfig' \
+  '.config/git/ignore|git/ignore' \
+  '.local/bin/agent|bin/agent' \
+  '.vimrc|vim/posix-vimrc'; do
+  dest="${pair%%|*}"
+  src="${pair#*|}"
+  if [[ "$(readlink "$upgrade_home/$dest")" != "$repo_root/home/$src" ]]; then
+    printf 'stale link %s was not relocated to home/%s\n' "$dest" "$src" >&2
+    exit 1
+  fi
+done
+
+second_run="$(XDG_CONFIG_HOME="$upgrade_home/.config" HOME="$upgrade_home" "$repo_root/script/link" 2>&1)"
+if grep -q 'relocated' <<<"$second_run"; then
+  printf 'second link run was not a no-op: %s\n' "$second_run" >&2
+  exit 1
+fi
+XDG_CONFIG_HOME="$upgrade_home/.config" HOME="$upgrade_home" "$repo_root/script/check" >/dev/null
+
+# A symlink into a different home/ payload, or one that reaches home/ through
+# .. components, is foreign for this destination and must conflict.
+foreign_payload_home="$tmp/foreign-payload-home"
+mkdir -p "$foreign_payload_home"
+ln -s "$repo_root/home/bin/devices" "$foreign_payload_home/.gitconfig"
+if HOME="$foreign_payload_home" "$repo_root/script/link" >/dev/null 2>&1; then
+  printf 'link accepted a symlink to a different home/ payload\n' >&2
+  exit 1
+fi
+dotdot_home="$tmp/dotdot-home"
+mkdir -p "$dotdot_home"
+ln -s "$repo_root/home/git/../bin/agent" "$dotdot_home/.gitconfig"
+if HOME="$dotdot_home" "$repo_root/script/link" >/dev/null 2>&1; then
+  printf 'link accepted a symlink reaching home/ through .. components\n' >&2
+  exit 1
+fi
+# The exact old mirror source reached through a .. detour still resolves to
+# the same file and IS retargeted.
+dotdot_stale_home="$tmp/dotdot-stale-home"
+mkdir -p "$dotdot_stale_home"
+ln -s "$repo_root/home/config/../.gitconfig" "$dotdot_stale_home/.gitconfig"
+HOME="$dotdot_stale_home" "$repo_root/script/link" >/dev/null
+if [[ "$(readlink "$dotdot_stale_home/.gitconfig")" != "$repo_root/home/git/gitconfig" ]]; then
+  printf 'link did not relocate the canonical-equivalent stale link\n' >&2
+  exit 1
+fi
+
+# A `..` that follows a symlinked directory resolves to a different file on
+# disk even when the lexical path spells the old mirror source: the link is
+# foreign and must conflict, never be retargeted.
+attack_repo="$tmp/attack-repo"
+mkdir -p "$attack_repo/home/git" "$tmp/attack-real"
+cp -R "$repo_root/script" "$attack_repo/script"
+printf '.gitconfig\tgit/gitconfig\n' > "$attack_repo/home/manifest"
+printf '[user]\n' > "$attack_repo/home/git/gitconfig"
+ln -s "$tmp/attack-real" "$attack_repo/jump"
+attack_home="$tmp/attack-home"
+mkdir -p "$attack_home"
+ln -s "$attack_repo/jump/../home/.gitconfig" "$attack_home/.gitconfig"
+if HOME="$attack_home" "$attack_repo/script/link" >/dev/null 2>&1; then
+  printf 'link retargeted a foreign symlink hidden behind a symlinked .. component\n' >&2
+  exit 1
+fi
+if [[ "$(readlink "$attack_home/.gitconfig")" != "$attack_repo/jump/../home/.gitconfig" ]]; then
+  printf 'link modified the foreign symlink\n' >&2
+  exit 1
+fi
+
+# Manifest validation is fail closed for both consumers: a missing source, a
+# duplicate destination, a malformed line, and an unsafe ../ path each abort
+# link and check instead of silently dropping the entry.
+for bad_case in missing-source dup-dest malformed unsafe-path; do
+  bad_repo="$tmp/bad-$bad_case-repo"
+  mkdir -p "$bad_repo/home/git"
+  cp -R "$repo_root/script" "$bad_repo/script"
+  case "$bad_case" in
+    missing-source) printf '.gitconfig\tgit/gitconfg\n' > "$bad_repo/home/manifest" ;;
+    dup-dest) printf '.gitconfig\tgit/gitconfig\n.gitconfig\tgit/gitconfig\n' > "$bad_repo/home/manifest" ;;
+    malformed) printf '.gitconfig git/gitconfig\n' > "$bad_repo/home/manifest" ;;
+    unsafe-path) printf '.gitconfig\t../gitconfig\n' > "$bad_repo/home/manifest" ;;
+  esac
+  printf '[user]\n' > "$bad_repo/home/git/gitconfig"
+  bad_home="$tmp/bad-$bad_case-home"
+  mkdir -p "$bad_home"
+  if HOME="$bad_home" "$bad_repo/script/link" >/dev/null 2>&1; then
+    printf 'link accepted a manifest with %s\n' "$bad_case" >&2
+    exit 1
+  fi
+  if HOME="$bad_home" "$bad_repo/script/check" >/dev/null 2>&1; then
+    printf 'check accepted a manifest with %s\n' "$bad_case" >&2
+    exit 1
+  fi
+done
+
+# The relocated devices launcher must resolve the repository root from its
+# new home/bin depth and reach script/devices.ts.
+devices_out="$(HOME="$clean_home" "$clean_home/.local/bin/devices" 2>&1 || true)"
+if ! grep -q 'devices list | sync | check' <<<"$devices_out"; then
+  printf 'devices shim did not reach script/devices.ts: %s\n' "$devices_out" >&2
   exit 1
 fi
 
@@ -132,6 +293,16 @@ fi
 (
   cd "$repo_root"
   bun run typecheck
+)
+
+# Bun contract tests — same file list as CI via script/bun-tests.txt.
+bun_test_files=()
+while IFS= read -r f; do
+  [[ -n "$f" ]] && bun_test_files+=("$f")
+done < "$repo_root/script/bun-tests.txt"
+(
+  cd "$repo_root"
+  bun test "${bun_test_files[@]}"
 )
 
 # Static gates shared with CI (same file list, single owner:

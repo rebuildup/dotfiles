@@ -1,6 +1,6 @@
 # Security Audit Attack Classes
 
-このcatalogは `security-audit` のPhase 1 reconnaissance結果から適用するclassだけを選ぶためのものです。generic checklistとして全項目を機械的に実行しません。
+このcatalogは [`security-audit`](SKILL.md) のPhase 1 reconnaissance結果から適用するclassだけを選ぶためのものです。generic checklistとして全項目を機械的に実行しません。
 
 各classでlower-trust principal、accepted input/action、守るべきsecurity invariant、control、source trace、minimum boundary resultを明示します。
 

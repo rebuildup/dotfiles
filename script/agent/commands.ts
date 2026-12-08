@@ -9,7 +9,6 @@
 
 import { randomUUID } from "node:crypto";;
 import { readFileSync } from "node:fs";;
-import { join } from "node:path";;
 import { getPrimaryQuotaScope, loadCatalog } from "./catalog.ts";;
 import { buildFallbackCatalog, listFallbackProfiles, loadCatalogAttestations, mergeAttestations, parseFallbackProfile, resolveFallbackProfile, renderFallbackResolution, seedAttestationsFromCatalog } from "./fallback.ts";;
 import { ContractError, DEFAULT_MAX_EVIDENCE_AGE_MS, parseTomlTable, redactJson, splitRouteKey } from "./contract.ts";;
@@ -17,7 +16,7 @@ import { routeDefaultModel, type Config, type Harness, type Provider, type Route
 import { AgentError, EXIT_RUNTIME, EXIT_USAGE } from "./errors.ts";;
 import { finalize, launchArgv, needsInjection, runInherited, startViaWithSecrets } from "./exec.ts";;
 import { buildGuideData, buildHelpData, buildRoutesData, renderGuideText, renderRoutesText, UnknownGuideTopicError, usageText } from "./help.ts";;
-import { buildPlan, resolveModel, type Plan } from "./plan.ts";;
+import { buildPlan, resolveModel } from "./plan.ts";;
 import { checkPassthru, type TaskAction } from "./args.ts";
 import { parseShortcutArgs, resolveShortcut, shortcutName } from "./shortcuts.ts";;
 import { PROGRAM, which } from "./util.ts";;
@@ -416,7 +415,7 @@ export function cmdAttestStatus(config: Config, json: boolean): number {
 // ---------------------------------------------------------------------------
 
 /** `agent help --json`: the usage text plus its subcommand index as JSON. */
-export function cmdHelpJson(config: Config): number {
+export function cmdHelpJson(_config: Config): number {
   console.log(redactJson(buildHelpData(usageText())));
   return 0;
 }
@@ -548,6 +547,15 @@ export function cmdFallback(config: Config, profileId: string, json: boolean): n
 const TASK_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
 
 /**
+ * `agent hoody …`: Hoody dev-node headless jobs (dotfiles#320). Lazily
+ * imported like the task stack so `agent check` etc. stay light.
+ */
+export async function cmdHoody(args: string[]): Promise<number> {
+  const hoody = await import("./hoody.ts");
+  return hoody.cmdHoody(args);
+}
+
+/**
  * `agent task run|status`: the thin CLI entrypoint issue #100 specifies for
  * Herdr dispatch. `run` goes through runTaskToCompletion — dispatch, prompt
  * with the opt-in fallback profile's candidate execution, and collect from
@@ -630,6 +638,29 @@ export async function cmdTask(config: Config, action: TaskAction): Promise<numbe
     const accepted = result.acceptance === undefined || result.acceptance.verified;
     return result.success && accepted ? 0 : EXIT_RUNTIME;
   }
+  if (sub === "transfer") {
+    const taskId = arg;
+    if (!TASK_ID_PATTERN.test(taskId)) {
+      throw new AgentError(`invalid task id '${taskId}'`, EXIT_USAGE);
+    }
+    const ro = action[3];
+    // Cross-harness portable transfer (dotfiles#291): the task's logical
+    // session continues on a DIFFERENT harness via handoff-materialized
+    // portable context — the omp-only task loop is not involved.
+    const harness = requireHarness(config, ro.harness);
+    const { transferTaskSession } = await import("./transfer.ts");
+    let result;
+    try {
+      result = await transferTaskSession(taskId, harness, ro);
+    } catch (error) {
+      if (error instanceof ContractError) {
+        throw new AgentError(error.message, EXIT_RUNTIME);
+      }
+      throw error;
+    }
+    console.log(redactJson(result));
+    return result.delivery === "delivered" ? 0 : EXIT_RUNTIME;
+  }
   // sub === "run"
   const route = arg;
   const o = action[3];
@@ -686,6 +717,7 @@ export async function cmdTask(config: Config, action: TaskAction): Promise<numbe
       ...(o.runtime ? { runtime: o.runtime } : {}),
       ...(o.rexHost ? { rexHost: o.rexHost } : {}),
       ...(o.cwd ? { cwd: o.cwd } : {}),
+      ...(o.sessionId ? { sessionId: o.sessionId } : {}),
     });
   } catch (error) {
     // ContractError carries the classified reason (bad route/model/profile,

@@ -5,7 +5,7 @@ description: source codeから未知のsecurity invariant failureを能動的に
 
 # Security Audit
 
-このSkillは、既知advisoryを継続管理する `security-maintenance` とは別に、**project sourceから未知の脆弱性を探索・検証するapplication security audit** を定義する。
+このSkillは、既知advisoryを継続管理する [`security-maintenance`](https://github.com/rebuildup/aude-skills/blob/main/skills/security-maintenance/SKILL.md) とは別に、**project sourceから未知の脆弱性を探索・検証するapplication security audit** を定義する。
 
 目的は「怪しいコードを列挙する」ことではない。principal、trust boundary、entry surface、security invariant、sink/resultをsourceから追跡し、監査coverageを残し、候補をfresh verifierが反証したうえでのみfindingとして確定する。
 
@@ -35,13 +35,13 @@ description: source codeから未知のsecurity invariant failureを能動的に
 
 接続先:
 
-- advisory起点のsecurity work -> `security-maintenance`
-- agent/runtime isolation -> `sandbox-runtime`
-- hunter/verifier orchestration -> `parallel-orchestration`
-- invariant / precondition / postcondition reasoning -> `correctness-assurance`
-- remediation後のregression / integration / E2E -> `quality-gate`
-- Issue / branch / PR / target release -> `github-delivery`
-- risk acceptance / irreversible decision -> `engineering-decisions`
+- advisory起点のsecurity work -> [`security-maintenance`](https://github.com/rebuildup/aude-skills/blob/main/skills/security-maintenance/SKILL.md)
+- agent/runtime isolation -> [`sandbox-runtime`](https://github.com/rebuildup/aude-skills/blob/main/skills/sandbox-runtime/SKILL.md)
+- hunter/verifier orchestration -> [`parallel-orchestration`](https://github.com/rebuildup/aude-skills/blob/main/skills/parallel-orchestration/SKILL.md)
+- invariant / precondition / postcondition reasoning -> [`correctness-assurance`](https://github.com/rebuildup/aude-skills/blob/main/skills/correctness-assurance/SKILL.md)
+- remediation後のregression / integration / E2E -> [`quality-gate`](https://github.com/rebuildup/aude-skills/blob/main/skills/quality-gate/SKILL.md)
+- Issue / branch / PR / target release -> [`github-delivery`](https://github.com/rebuildup/aude-skills/blob/main/skills/github-delivery/SKILL.md)
+- risk acceptance / irreversible decision -> [`engineering-decisions`](https://github.com/rebuildup/aude-skills/blob/main/skills/engineering-decisions/SKILL.md)
 
 ## 2. Audit invariants
 
@@ -295,7 +295,7 @@ static traceでcandidateが成立した後、必要なら最小local evidenceを
 - isolated loopback onlyのlocal client/server
 - rendered policy/config comparison
 
-target-controlled build/test/process/browser/emulator/fuzzerは `sandbox-runtime` のenforced isolation下でのみ実行する。
+target-controlled build/test/process/browser/emulator/fuzzerは [`sandbox-runtime`](https://github.com/rebuildup/aude-skills/blob/main/skills/sandbox-runtime/SKILL.md) のenforced isolation下でのみ実行する。
 
 最低条件:
 
@@ -402,7 +402,7 @@ severityはobserved/demonstrated impactを超えない。
 
 audit severityはdelivery priorityそのものではない。
 
-confirmed findingは `security-maintenance` のproject-aware prioritizationへhandoffし、external exposure、release timing、fix availability、regression risk等を加えてP0/P1/P2/P3へ変換する。
+confirmed findingは [`security-maintenance`](https://github.com/rebuildup/aude-skills/blob/main/skills/security-maintenance/SKILL.md) のproject-aware prioritizationへhandoffし、external exposure、release timing、fix availability、regression risk等を加えてP0/P1/P2/P3へ変換する。
 
 ## 12. Phase 4 — Structured output
 
@@ -459,7 +459,7 @@ confirmed findingごとに:
 
 1. root cause / affected boundaryを確定
 2. duplicate findingをfingerprintで統合
-3. project priorityを `security-maintenance` で判定
+3. project priorityを [`security-maintenance`](https://github.com/rebuildup/aude-skills/blob/main/skills/security-maintenance/SKILL.md) で判定
 4. meaningful findingをGitHub Issueへ変換
 5. target release / patch releaseを選択
 6. remediation branch / PRを通常delivery workflowで実装
@@ -469,7 +469,7 @@ confirmed findingごとに:
 
 `needs_validation` は無理にIssue化・severity付けしない。owner-observed validationが必要な場合はそのfact確認taskとして明示する。
 
-security/privacy risk acceptanceが必要なら `engineering-decisions` に従いuserへescalateする。
+security/privacy risk acceptanceが必要なら [`engineering-decisions`](https://github.com/rebuildup/aude-skills/blob/main/skills/engineering-decisions/SKILL.md) に従いuserへescalateする。
 
 ## 15. Completion criteria
 
@@ -513,4 +513,4 @@ coverage gapが残る場合、「脆弱性なし」ではなく「このscopeで
 - https://github.com/cloudflare/security-audit-skill
 - upstream license: MIT
 
-aude-skillsではupstream固有のagent runtimeやscratch ownership実装をそのままcanonicalにせず、既存の `parallel-orchestration` / `sandbox-runtime` / `github-delivery` semanticsへtranslateして使用する。
+aude-skillsではupstream固有のagent runtimeやscratch ownership実装をそのままcanonicalにせず、既存の [`parallel-orchestration`](https://github.com/rebuildup/aude-skills/blob/main/skills/parallel-orchestration/SKILL.md) / [`sandbox-runtime`](https://github.com/rebuildup/aude-skills/blob/main/skills/sandbox-runtime/SKILL.md) / [`github-delivery`](https://github.com/rebuildup/aude-skills/blob/main/skills/github-delivery/SKILL.md) semanticsへtranslateして使用する。

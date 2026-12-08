@@ -38,7 +38,7 @@ import {
   type Provenance,
 } from "./contract";
 import { modelEntry, type Catalog, type ModelCatalogEntry } from "./catalog";
-import { quotaReport, type QuotaReport, type QuotaUsage } from "./quota";
+import { quotaReport, type QuotaReport } from "./quota";
 import { parseUsageRecord, type UsageRecord } from "./telemetry";
 import {
   PROBE_FAILURE_KINDS,
@@ -46,7 +46,6 @@ import {
   PROBE_LAYER_STATUSES,
   PROBE_TTL_MS,
   probeOverall,
-  type ProbeFailureKind,
   type ProbeLayerResult,
   type ProbeReport,
 } from "./probe";

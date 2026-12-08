@@ -46,7 +46,7 @@ import { which } from "./util.ts";
 
 export const AGY_REVIEW_VERSION = "1.0.0";
 
-/** Session-scoped deny rules; identical to home/.config/agy/review.settings.json. */
+/** Session-scoped deny rules; identical to home/config/agy-review.json. */
 export const REVIEW_DENY_RULES = [
   "write_file(*)",
   "command(*)",

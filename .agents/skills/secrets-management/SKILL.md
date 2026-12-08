@@ -38,12 +38,12 @@ current default providerはInfisicalで、current default control planeはself-h
 
 接続先:
 
-- unknown secret-handling vulnerability -> `security-audit`
-- GitHub workflow / delivery -> `github-delivery`
-- worker isolation / credential injection boundary -> `sandbox-runtime`
-- runtime validation -> `quality-gate`
-- provider selection deviation / security-cost decision -> `engineering-decisions`
-- durable recovery -> `agent-recovery`
+- unknown secret-handling vulnerability -> [`security-audit`](https://github.com/rebuildup/aude-skills/blob/main/skills/security-audit/SKILL.md)
+- GitHub workflow / delivery -> [`github-delivery`](https://github.com/rebuildup/aude-skills/blob/main/skills/github-delivery/SKILL.md)
+- worker isolation / credential injection boundary -> [`sandbox-runtime`](https://github.com/rebuildup/aude-skills/blob/main/skills/sandbox-runtime/SKILL.md)
+- runtime validation -> [`quality-gate`](https://github.com/rebuildup/aude-skills/blob/main/skills/quality-gate/SKILL.md)
+- provider selection deviation / security-cost decision -> [`engineering-decisions`](https://github.com/rebuildup/aude-skills/blob/main/skills/engineering-decisions/SKILL.md)
+- durable recovery -> [`agent-recovery`](https://github.com/rebuildup/aude-skills/blob/main/skills/agent-recovery/SKILL.md)
 
 ## 2. Canonical authority split
 

@@ -148,17 +148,6 @@ class WinFixture {
   }
 }
 
-function withWinFixture(body: (fixture: WinFixture) => void): () => void {
-  return () => {
-    const fixture = new WinFixture();
-    try {
-      body(fixture);
-    } finally {
-      fixture.clean();
-    }
-  };
-}
-
 function check(condition: unknown, message: string): void {
   if (!condition) throw new Error(message);
 }
@@ -288,7 +277,7 @@ describeWin("agent launcher Windows layers", () => {
       check(parsed.model === "gemini/gemini-4-hydrogen", JSON.stringify(parsed));
       check(parsed.plugins?.includes("existing-test-plugin"), JSON.stringify(parsed.plugins));
       check(
-        parsed.plugins?.includes(join(REPO, "script", "agent", "opencode-gemini-free-tier")),
+        parsed.plugins?.includes(join(REPO, "script", "agent", "opencodeGeminiFreeTier")),
         JSON.stringify(parsed.plugins),
       );
       check(

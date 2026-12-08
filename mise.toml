@@ -3,6 +3,13 @@
 
 [tools]
 bun = "1.4.2"
+# oxlint backs the guard lint-baseline rule; guard runs it inside a
+# materialized index, so the pin must live in this file to resolve there.
+"npm:oxlint" = "1.96.0"
+# Hoody operator CLI (docs/hoody-node.md). Below mise's default npm
+# weekly-download threshold, so the low-download exception is declared
+# explicitly — same mechanism as pc-setup's supply-chain policy options.
+"npm:hoody-sdk" = { version = "1.0.4", allow_low_downloads = true, depends = ["node"] }
 
 [tasks.skills-list]
 description = "List Agent Skills available from rebuildup/aude-skills (formerly rebuildup/project-init)"

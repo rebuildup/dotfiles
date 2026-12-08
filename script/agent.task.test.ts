@@ -21,6 +21,7 @@ import {
   runTaskToCompletion,
   reconcileTaskEffects,
   gitOperationInProgress,
+  taskWorkerName,
 } from "./agent/task.ts";
 import { ContractError, formatAttemptKey } from "./agent/contract.ts";
 import { acquireLease, FsAttemptStore } from "./agent/attempts.ts";
@@ -37,8 +38,6 @@ import { agentStateDir } from "./agent/contract.ts";
 // ---------------------------------------------------------------------------
 // Test setup
 // ---------------------------------------------------------------------------
-
-const TEST_TASK_DIR = join(agentStateDir(), "tasks");
 
 beforeAll(() => {
   // Clean up any existing test state
@@ -943,5 +942,23 @@ describe("workspace baseline", () => {
     expect(baseline).not.toBeNull();
     expect(baseline!.headSha).toMatch(/^[0-9a-f]{40}$/);
     expect(baseline!.dirtyCount).toBeGreaterThanOrEqual(0);
+  });
+});
+
+describe("taskWorkerName (dotfiles#283)", () => {
+  const taskId = "task-2026-12-02T16-52-16-469Z-10c4f02c";
+  it("stays within the herdr 32-char agent-name limit for the longest harness", () => {
+    for (const kind of ["r", "t"]) {
+      const name = taskWorkerName(taskId, "opencode", kind);
+      expect(name.length).toBeLessThanOrEqual(32);
+      expect(name).toMatch(/^[a-z0-9-]+$/);
+    }
+  });
+  it("keys identity off the task uuid tail, not the shared timestamp prefix", () => {
+    const a = taskWorkerName(taskId, "omp", "r");
+    const b = taskWorkerName("task-2026-12-03T01-02-03-456Z-abcdef12", "omp", "r");
+    expect(a).toContain("10c4f02c");
+    expect(b).toContain("abcdef12");
+    expect(a).not.toBe(b);
   });
 });

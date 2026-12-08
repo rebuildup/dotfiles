@@ -15,6 +15,8 @@
  */
 
 import { ContractError, isOneOf, isPlainObject, parseRouteId, formatRouteId, formatAttemptKey, parseTomlTable, requireStr, stringList, type RouteRef } from "./contract.ts";
+import { adoptTaskSession, bindTaskNativeSession, continuePlanDetail, continuePlanSession, isLogicalSessionId, nativeResumeArgv, observeTaskExecution } from "./sessions.ts";
+import { createPortableHandoff, portableHandoffPromptText, settlePortableHandoff } from "./handoff.ts";
 import { type FallbackCandidate, parseFallbackProfile, validateBilling, validateCredential, validateScope } from "./fallback.ts";
 import {
   executeWithFallback,
@@ -49,7 +51,6 @@ import { join } from "node:path";
 import {
   withFileLock,
   FsAttemptStore,
-  initAttempt,
   acquireLease,
   releaseLease,
   assertLeaseCurrent,
@@ -73,6 +74,7 @@ import {
   remoteExec,
   remoteWriteFile,
 } from "./rex.ts";
+import { getAgent } from "./herdr.ts";
 import { randomUUID } from "node:crypto";
 
 // ---------------------------------------------------------------------------
@@ -103,6 +105,10 @@ export interface TaskDescriptor {
   /** Explicit operator acknowledgement that fallback may run with side
    *  effects outside observable scope (no --accept, non-git cwd). */
   allowUnobservedEffects?: boolean;
+  /** Pinned logical session id (`ses_…`, hoxay-plugins session/v1).
+   *  When set, dispatch attaches this task's refs to THAT session and fails
+   *  closed if it does not resolve — never substitutes another session. */
+  sessionId?: string;
 }
 
 export interface TaskAttempt {
@@ -133,6 +139,10 @@ export interface TaskAttempt {
   fallbackCandidate?: FallbackCandidate;
   /** Credential scope used (env name or infisical:<secret>), never a value. */
   credentialScope?: string;
+  /** Logical session id (`ses_…`) resolved at dispatch; inherited by
+   *  fallback serving attempts of the same task. Absent = session
+   *  recording unavailable or predates #275. */
+  sessionId?: string;
   error?: ClassifiedError;
   result?: unknown;
 }
@@ -365,15 +375,6 @@ function optStr(raw: Record<string, unknown>, key: string): string | undefined {
   return v;
 }
 
-function optNum(raw: Record<string, unknown>, key: string): number | undefined {
-  const v = raw[key];
-  if (v === undefined) return undefined;
-  if (typeof v !== "number" || !Number.isFinite(v)) {
-    throw new ContractError("schema", `task state: ${key} must be a finite number`);
-  }
-  return v;
-}
-
 function optNullableStr(raw: Record<string, unknown>, key: string): string | null | undefined {
   const v = raw[key];
   if (v === undefined) return undefined;
@@ -501,6 +502,10 @@ function parseStoredAttempt(raw: unknown, where: string): TaskAttempt {
   const rexCwd = optStr(raw, "rexCwd");
   const rexHome = optStr(raw, "rexHome");
   const credentialScope = optStr(raw, "credentialScope");
+  const sessionId = optStr(raw, "sessionId");
+  if (sessionId !== undefined && !isLogicalSessionId(sessionId)) {
+    throw new ContractError("schema", `${where}: invalid sessionId '${sessionId}'`);
+  }
   return {
     id: requireStr(raw, "id", where),
     taskId: requireStr(raw, "taskId", where),
@@ -523,8 +528,9 @@ function parseStoredAttempt(raw: unknown, where: string): TaskAttempt {
     ...(rexCwd !== undefined ? { rexCwd } : {}),
     ...(rexHome !== undefined ? { rexHome } : {}),
     ...(credentialScope !== undefined ? { credentialScope } : {}),
-    ...(candidate != null ? { fallbackCandidate: parseStoredCandidate(candidate, `${where}.fallbackCandidate`) } : {}),
-    ...(error != null ? { error: parseStoredError(error, `${where}.error`) } : {}),
+    ...(sessionId !== undefined ? { sessionId } : {}),
+    ...(candidate !== null && candidate !== undefined ? { fallbackCandidate: parseStoredCandidate(candidate, `${where}.fallbackCandidate`) } : {}),
+    ...(error !== null && error !== undefined ? { error: parseStoredError(error, `${where}.error`) } : {}),
     ...(raw["result"] !== undefined ? { result: raw["result"] } : {}),
   };
 }
@@ -552,12 +558,17 @@ function parseStoredDescriptor(raw: unknown, where: string): TaskDescriptor {
   if (allowUnobservedEffects !== undefined && typeof allowUnobservedEffects !== "boolean") {
     throw new ContractError("schema", `${where}: allowUnobservedEffects must be a boolean`);
   }
+  const sessionId = optStr(raw, "sessionId");
+  if (sessionId !== undefined && !isLogicalSessionId(sessionId)) {
+    throw new ContractError("schema", `${where}: invalid sessionId '${sessionId}'`);
+  }
   return {
     id: requireStr(raw, "id", where),
     route: requireStr(raw, "route", where),
     model: requireStr(raw, "model", where),
     prompt: requireStr(raw, "prompt", where),
     ...(profileId !== undefined ? { profileId } : {}),
+    ...(sessionId !== undefined ? { sessionId } : {}),
     ...(cls !== undefined ? { class: cls } : {}),
     ...(maxAttempts !== undefined ? { maxAttempts } : {}),
     ...(acceptanceCriteria !== undefined ? { acceptanceCriteria: stringList(acceptanceCriteria, where, "acceptanceCriteria") } : {}),
@@ -657,9 +668,9 @@ export function buildAgentStartOptions(
 
 /** Files the remote OMP worker argv references inside ~/.dotfiles. */
 const REMOTE_DOTFILES_FILES = [
-  "script/omp-destructive-guard.ts",
-  "script/omp-worker-overlay.yml",
-  "script/rex-omp-agent-state.ts",
+  "script/omp/destructive-guard.ts",
+  "script/omp/worker-overlay.yml",
+  "script/omp/rex-status.ts",
 ];
 const OMP_MODELS_MANAGED_MARKER = "# Managed by the dotfiles agent launcher";
 
@@ -792,7 +803,7 @@ export async function dispatchTask(
   }
 
   // Resolve fallback profile if specified
-  let profileId = descriptor.profileId;
+  const profileId = descriptor.profileId;
   if (profileId) {
     const tomlText = readFileSync(config.path, "utf-8");
     const parsedToml = parseTomlTable(tomlText, config.path);
@@ -854,6 +865,21 @@ export async function dispatchTask(
     }
   }
 
+  // Logical session identity (hoxay-plugins#476 / dotfiles#275): resolve the
+  // harness-independent session for this task BEFORE any worker exists, so a
+  // pinned --session-id that cannot resolve fails dispatch rather than
+  // stranding a worker under the wrong session. Absent CLI = recording off.
+  const sessionId = adoptTaskSession({
+    taskId: descriptor.id,
+    attemptKey: taskAttemptKey(descriptor),
+    runtime,
+    route: descriptor.route,
+    cwd,
+    ...(rexHost !== undefined ? { host: rexHost } : {}),
+    ...(descriptor.sessionId !== undefined ? { sessionId: descriptor.sessionId } : {}),
+    note: `agent task ${descriptor.id}`,
+  });
+
   // Create the runtime surface for the task (Herdr workspace / Rex session).
   const surface = await adapter.createSurface(cwd, `task-${descriptor.id.slice(0, 8)}`, launchEnv,
     remote ? { server: rexHost } : undefined);
@@ -901,6 +927,14 @@ export async function dispatchTask(
   });
   const workerNameFinal = handle.id;
 
+  // Record the worker's native session on the logical session so a later
+  // worker-loss resume can restart it (dotfiles#279). Best-effort: herdr
+  // reports agent_session via the agent's official integration; absent or
+  // failed reads simply leave the session without a resumable binding.
+  if (sessionId !== null && runtime === "herdr") {
+    void recordWorkerNativeSession(sessionId, workerNameFinal);
+  }
+
   // Split pane for output (right side)
   const pane = await adapter.createPane(surfaceId, { cwd, split: "right", noFocus: true, server: rexHost });
   const paneId = pane.paneId;
@@ -941,6 +975,7 @@ export async function dispatchTask(
       workerLabel: runtime === "rex" ? workerName : undefined,
     }),
     generation: 1,
+    ...(sessionId !== null ? { sessionId } : {}),
   };
 
   // Save initial state under the same per-task lock as outcome writes, so a
@@ -1083,7 +1118,7 @@ async function verifyOmpManagedCredential(provider: Provider): Promise<void> {
 async function startCandidateWorker(
   attempt: TaskAttempt,
   workerName: string,
-  spec: { options: string[]; argv: string[]; env: Record<string, string> },
+  spec: { options: string[]; argv: string[]; env: Record<string, string>; cwd?: string },
 ): Promise<WorkerHandle & { workerName: string }> {
   const runtime = attemptRuntime(attempt);
   const adapter = runtimeAdapter(runtime);
@@ -1092,9 +1127,14 @@ async function startCandidateWorker(
     throw new ContractError("state", `No ${runtime} surface in attempt`);
   }
   const pane = await adapter.createPane(surfaceId, {
-    cwd: attempt.rexCwd ?? process.cwd(),
+    cwd: spec.cwd ?? attempt.rexCwd ?? process.cwd(),
     split: "right",
     noFocus: true,
+    // Herdr `agent start` cannot inject env: the pane's shell env is the
+    // only channel, so worker env (OMP_SKIP_SETUP, route credential policy)
+    // must be set at split time. The rex adapter intentionally ignores it —
+    // its env belongs on the worker block (startWorker spec.env).
+    env: spec.env,
     server: attempt.rexHost,
   });
   // The pane must be at an interactive shell prompt before an agent can start.
@@ -1105,6 +1145,175 @@ async function startCandidateWorker(
     { workerName, kind: "omp", options: spec.options, argv: spec.argv, env: spec.env, server: attempt.rexHost },
   );
   return { ...handle, workerName: handle.id };
+}
+
+/** Herdr agent names are capped at 32 chars (lowercase/digits/-/_). Task
+ *  ids are `task-<timestamp>-<uuid8>` — the uuid TAIL is the unique part
+ *  (`slice(0,8)` is the constant "task-202…" prefix shared by every task).
+ *  Budget with the longest harness id ("opencode", 8):
+ *  "worker-"(7) + tail8 + "-" + harness(8) + "-" + kind(1) + rand5 = 31. */
+export function taskWorkerName(taskId: string, harness: string, kind: string): string {
+  return `worker-${taskId.slice(-8)}-${harness}-${kind}${randomUUID().slice(0, 5)}`;
+}
+
+/**
+ * Bind the worker's herdr-reported native session (`agent_session`) to the
+ * task's logical session under the `omp` namespace — the only namespace
+ * `nativeResumeArgv` can map back to argv. Best-effort, never throws.
+ */
+async function recordWorkerNativeSession(sessionId: string, workerName: string): Promise<void> {
+  try {
+    const agent = await getAgent(workerName);
+    const ref = agent?.agentSession;
+    if (ref === undefined || ref.value === "") return;
+    bindTaskNativeSession(sessionId, agent?.kind || "omp", ref.value);
+  } catch {
+    // Session recording is auxiliary; dispatch must not depend on it.
+  }
+}
+
+/**
+ * Native session resume (dotfiles#279 / hoxay-plugins#491): when the
+ * attempt's worker is gone but its logical session carries a resumable
+ * native binding, restart an omp worker with `--resume <ref>` on the SAME
+ * runtime surface, then let the caller's normal prompt/collect flow run.
+ * Returns null when the session has no resumable binding or any step
+ * fails — the caller keeps its fail-closed "worker not present" error.
+ * Never guesses a resume spelling: only `omp`-namespaced bindings map to
+ * argv (see sessions.ts `nativeResumeArgv`).
+ */
+async function tryNativeSessionResume(
+  attempt: TaskAttempt,
+  config: Config,
+  ctx: { attemptKey: string; cwd?: string },
+): Promise<(WorkerHandle & { workerName: string }) | null> {
+  const sessionId = attempt.sessionId;
+  if (!sessionId) return null;
+  const bindings = continuePlanSession(sessionId);
+  if (bindings === null) return null;
+  let resumeArgv: string[] | null = null;
+  for (const binding of bindings) {
+    resumeArgv = nativeResumeArgv(binding);
+    if (resumeArgv !== null) break;
+  }
+  if (resumeArgv === null) return null;
+  const provider = config.providers[attempt.route.provider];
+  if (!provider) return null;
+  const runtime = attemptRuntime(attempt);
+  const prepared = prepareOmpWorker(provider);
+  await verifyOmpManagedCredential(provider);
+  const options = [
+    ...buildAgentStartOptions(provider, attempt.model, prepared, {
+      rexStatus: runtime === "rex",
+      herdrStatus: runtime === "herdr",
+      remoteHome: attempt.rexHome,
+    }),
+    ...resumeArgv,
+  ];
+  const argv = [
+    config.harnesses[attempt.route.harness]?.command ?? "omp",
+    ...(options[0] === "--" ? options.slice(1) : options),
+  ];
+  const workerName = taskWorkerName(attempt.taskId, attempt.route.harness, "r");
+  const handle = await startCandidateWorker(attempt, workerName, {
+    options,
+    argv,
+    env: { ...taskWorkerEnv(provider), OMP_SKIP_SETUP: "1" },
+    ...(ctx.cwd !== undefined ? { cwd: ctx.cwd } : {}),
+  });
+  // The new worker is a new execution on the SAME logical session.
+  observeTaskExecution({
+    sessionId,
+    taskId: attempt.taskId,
+    attemptKey: ctx.attemptKey,
+    runtime,
+    route: formatRouteId(attempt.route),
+    ...(ctx.cwd !== undefined ? { cwd: ctx.cwd } : {}),
+    ...(attempt.rexHost !== undefined ? { host: attempt.rexHost } : {}),
+    note: `native resume of task ${attempt.taskId}`,
+  });
+  return handle;
+}
+
+/**
+ * Portable context transfer resume (dotfiles#281 / hoxay-plugins#494):
+ * when the logical session has no natively resumable binding, materialize
+ * its portable context refs through the handoff plugin and deliver them
+ * as a prompt preamble to a FRESH worker (new native session — context
+ * crosses harnesses as references, never transcript copies). The record
+ * is settled `delivered`/`failed` by the caller once the prompt lands.
+ *
+ * Returns null on ANY missing prerequisite (no session, no portable refs,
+ * handoff CLI absent, source pane gone, materialization failure) — the
+ * caller keeps its fail-closed "worker not present" error. Herdr runtime
+ * only: `handoff create` reads the source identity from a live pane
+ * snapshot and rex blocks are not herdr panes.
+ */
+async function tryPortableContextResume(
+  attempt: TaskAttempt,
+  config: Config,
+  ctx: { attemptKey: string; cwd?: string },
+): Promise<{ worker: WorkerHandle & { workerName: string }; preamble: string; handoffId: string } | null> {
+  const sessionId = attempt.sessionId;
+  if (!sessionId) return null;
+  const runtime = attemptRuntime(attempt);
+  if (runtime !== "herdr" || !attempt.herdrPaneId) return null;
+  const plan = continuePlanDetail(sessionId);
+  if (plan === null || plan.portableRefs.length === 0) return null;
+  const provider = config.providers[attempt.route.provider];
+  if (!provider) return null;
+  const handoffId = createPortableHandoff({
+    paneId: attempt.herdrPaneId,
+    sessionId,
+    providerHint: formatRouteId(attempt.route),
+    portableRefs: plan.portableRefs,
+    note: `Agent Router portable context transfer for task ${attempt.taskId}`,
+  });
+  if (handoffId === null) return null;
+  const preamble = portableHandoffPromptText(handoffId);
+  if (preamble === null) {
+    settlePortableHandoff(handoffId, "failed", "prompt materialization failed");
+    return null;
+  }
+  // Fresh worker with NO --resume argv: the target harness starts its own
+  // native session; portable refs carry the context across. Any failure
+  // before the prompt leaves settles the record `failed` — the context
+  // was never delivered, so a terminal failed state is honest.
+  const workerName = taskWorkerName(attempt.taskId, attempt.route.harness, "t");
+  let handle: WorkerHandle & { workerName: string };
+  try {
+    const prepared = prepareOmpWorker(provider);
+    await verifyOmpManagedCredential(provider);
+    const options = buildAgentStartOptions(provider, attempt.model, prepared, {
+      rexStatus: false,
+      herdrStatus: true,
+      remoteHome: attempt.rexHost,
+    });
+    const argv = [
+      config.harnesses[attempt.route.harness]?.command ?? "omp",
+      ...(options[0] === "--" ? options.slice(1) : options),
+    ];
+    handle = await startCandidateWorker(attempt, workerName, {
+      options,
+      argv,
+      env: { ...taskWorkerEnv(provider), OMP_SKIP_SETUP: "1" },
+      ...(ctx.cwd !== undefined ? { cwd: ctx.cwd } : {}),
+    });
+  } catch (error) {
+    settlePortableHandoff(handoffId, "failed", "worker preparation or start failed");
+    throw error;
+  }
+  observeTaskExecution({
+    sessionId,
+    taskId: attempt.taskId,
+    attemptKey: ctx.attemptKey,
+    runtime,
+    route: formatRouteId(attempt.route),
+    ...(ctx.cwd !== undefined ? { cwd: ctx.cwd } : {}),
+    ...(attempt.rexHost !== undefined ? { host: attempt.rexHost } : {}),
+    note: `portable context transfer of task ${attempt.taskId}`,
+  });
+  return { worker: handle, preamble, handoffId };
 }
 
 /** Close a candidate's worker pane so a failed candidate leaves nothing behind. */
@@ -1201,6 +1410,37 @@ function recordCandidateAttempt(
   }
   const served = servedWorker(record.result);
   const runtime = attemptRuntime(parent);
+  // Logical session (dotfiles#275): every serving attempt of a task shares
+  // ONE session. The dispatch-time adopt already recorded the primary
+  // route; a different serving route appends an execution via observe.
+  // Tasks dispatched before the sessions CLI existed resolve lazily here —
+  // adopt is idempotent on the task/attempt external refs.
+  const servingRouteId = formatRouteId(record.route);
+  let sessionId = parent.sessionId;
+  if (sessionId === undefined) {
+    sessionId =
+      adoptTaskSession({
+        taskId: parent.taskId,
+        attemptKey: taskAttemptKey(state.descriptor),
+        runtime,
+        route: servingRouteId,
+        ...(state.descriptor.cwd !== undefined ? { cwd: state.descriptor.cwd } : {}),
+        ...(parent.rexHost !== undefined ? { host: parent.rexHost } : {}),
+        ...(state.descriptor.sessionId !== undefined ? { sessionId: state.descriptor.sessionId } : {}),
+        note: `agent task ${parent.taskId}`,
+      }) ?? undefined;
+  } else if (servingRouteId !== formatRouteId(parent.route)) {
+    observeTaskExecution({
+      sessionId,
+      taskId: parent.taskId,
+      attemptKey: taskAttemptKey(state.descriptor),
+      runtime,
+      route: servingRouteId,
+      ...(state.descriptor.cwd !== undefined ? { cwd: state.descriptor.cwd } : {}),
+      ...(parent.rexHost !== undefined ? { host: parent.rexHost } : {}),
+      note: `agent task ${parent.taskId}`,
+    });
+  }
   const attempt: TaskAttempt = {
     id: randomUUID(),
     taskId: parent.taskId,
@@ -1220,6 +1460,7 @@ function recordCandidateAttempt(
     }),
     generation: parent.generation,
     fallbackCandidate: record.candidate ?? undefined,
+    ...(sessionId !== undefined ? { sessionId } : {}),
     error: record.classified ?? undefined,
     credentialScope,
     result: record.success ? { output: served?.output } : undefined,
@@ -1529,7 +1770,7 @@ export async function collectTaskAttempt(
       success: waitResult.completed,
       result: { output: readResult.output, completed: waitResult.completed, reason: waitResult.reason },
     };
-  } catch (error) {
+  } catch {
     const signal: FailureSignal = { 
       httpStatus: null, 
       failureKind: null, 
@@ -2060,7 +2301,7 @@ export async function resumeTaskAttempt(
   }
   const runtime = attemptRuntime(attempt);
   const adapter = runtimeAdapter(runtime);
-  const resumeHandle = workerHandleOf(attempt);
+  let resumeHandle = workerHandleOf(attempt);
   if (!resumeHandle) {
     throw new ContractError("state", `task '${taskId}' attempt has no ${runtime} worker to resume`);
   }
@@ -2081,29 +2322,10 @@ export async function resumeTaskAttempt(
         "restore runtime connectivity before resume",
     );
   }
-  if (worker === null) {
-    throw new ContractError(
-      "state",
-      `task '${taskId}' worker '${attemptWorkerId(attempt)}' is not present in ${runtime}; ` +
-        "re-dispatch with agent task run",
-    );
-  }
-  // Resume NEVER re-enters startTaskAttempt/executeWithFallback: that path
-  // would re-dispatch the primary or spin up duplicate candidate workers —
-  // exactly the double-side-effect case fencing exists to prevent. The
-  // existing worker keeps its own session (provider/model/tool context),
-  // so a continue prompt resumes in place for single-route AND
-  // fallback-profile tasks under the same contract.
-  const evidenceSinceMs = Date.now();
-  const promptTimeoutMs = opts?.timeoutMs ?? 300000;
-  // Resume is a new generation of the same attempt: fencing then refuses
-  // any outcome write still holding the pre-resume generation.
-  const resumed = { ...attempt, generation: attempt.generation + 1 };
-
-  // Exclusive lease BEFORE the prompt leaves this process: two concurrent
-  // resumes must not both reach the worker. The attempts.ts generation
-  // advance fences any stale lease holder; pending journal effects block
-  // replay until externally reconciled.
+  // Replay gates BEFORE any resume side effect: a native restart or
+  // portable transfer spawns workers and handoff records, so an
+  // unreconciled journal or in-flight git operation must refuse first —
+  // otherwise a rejected replay would leak an orphaned worker.
   const attemptKey = taskAttemptKey(state.descriptor);
   assertNoPendingEffects(attemptKey, taskId);
   // Workspace must not be mid-git-operation: a continue prompt into an
@@ -2115,32 +2337,126 @@ export async function resumeTaskAttempt(
         "(merge/rebase/cherry-pick/revert); resolve it externally before resume",
     );
   }
+  let nativeWorker: (WorkerHandle & { workerName: string }) | null = null;
+  let transfer: { handoffId: string; preamble: string } | null = null;
+  if (worker === null) {
+    // Native session resume (dotfiles#279): the worker is gone, but the
+    // logical session may carry a resumable native binding — restart an
+    // omp worker with `--resume` on the same surface and continue the
+    // normal prompt/collect flow on the SAME ses_ id. Any failure keeps
+    // the fail-closed error below; a wrong-session resume is impossible
+    // because the binding comes from continue-plan on THIS session.
+    nativeWorker = await tryNativeSessionResume(attempt, config, {
+      attemptKey: taskAttemptKey(state.descriptor),
+      ...(state.descriptor.cwd !== undefined ? { cwd: state.descriptor.cwd } : {}),
+    }).catch(() => null);
+    if (nativeWorker === null) {
+      // Portable context transfer (dotfiles#281): no native binding, but
+      // the session's portable refs can cross to a fresh worker through
+      // the handoff plugin — the prompt preamble carries the materialized
+      // refs and the record settles delivered/failed with the prompt.
+      const portable = await tryPortableContextResume(attempt, config, {
+        attemptKey: taskAttemptKey(state.descriptor),
+        ...(state.descriptor.cwd !== undefined ? { cwd: state.descriptor.cwd } : {}),
+      }).catch(() => null);
+      if (portable !== null) {
+        nativeWorker = portable.worker;
+        transfer = { handoffId: portable.handoffId, preamble: portable.preamble };
+      }
+    }
+    if (nativeWorker === null) {
+      throw new ContractError(
+        "state",
+        `task '${taskId}' worker '${attemptWorkerId(attempt)}' is not present in ${runtime}; ` +
+          "re-dispatch with agent task run",
+      );
+    }
+    resumeHandle = {
+      runtime,
+      id: nativeWorker.id,
+      surfaceId: nativeWorker.surfaceId,
+      paneId: nativeWorker.paneId,
+      windowId: nativeWorker.windowId,
+      server: attempt.rexHost,
+      label: nativeWorker.workerName,
+    };
+  }
+  // Resume NEVER re-enters startTaskAttempt/executeWithFallback: that path
+  // would re-dispatch the primary or spin up duplicate candidate workers —
+  // exactly the double-side-effect case fencing exists to prevent. The
+  // existing worker keeps its own session (provider/model/tool context),
+  // so a continue prompt resumes in place for single-route AND
+  // fallback-profile tasks under the same contract.
+  const evidenceSinceMs = Date.now();
+  const promptTimeoutMs = opts?.timeoutMs ?? 300000;
+  // Resume is a new generation of the same attempt: fencing then refuses
+  // any outcome write still holding the pre-resume generation.
+  const resumed = {
+    ...attempt,
+    generation: attempt.generation + 1,
+    // A native-resume restart replaces the worker/pane refs on the SAME
+    // surface; the attempt record must point at the live worker so later
+    // probes and outcome writes do not resurrect the dead handle.
+    ...(nativeWorker !== null
+      ? attemptRuntimeFields(runtime, {
+          paneId: nativeWorker.paneId,
+          windowId: nativeWorker.windowId,
+          workerId: nativeWorker.id,
+          workerLabel: runtime === "rex" ? nativeWorker.workerName : undefined,
+        })
+      : {}),
+  };
+
+  // Exclusive lease BEFORE the prompt leaves this process: two concurrent
+  // resumes must not both reach the worker. The attempts.ts generation
+  // advance fences any stale lease holder; pending journal effects and
+  // git-operation gates already ran before the worker was resolved.
   const lease = acquireTaskLease(state.descriptor, `resume-${process.pid}`);
   // The lease covers the WHOLE resume — prompt, evidence scan, collect,
   // acceptance verification and the durable outcome write — so a concurrent
   // resume or stale writer is fenced until the new state is committed.
+  // A portable transfer prepends the materialized handoff prompt so the
+  // fresh worker receives the carried context with the continue prompt.
+  const effectivePrompt = transfer !== null ? `${transfer.preamble}\n\n${prompt}` : prompt;
   let promptResult;
   try {
     promptResult = await journaledEffect(lease, uniqueEffectId("prompt", resumeHandle.id), "prompt-send", resumeHandle.id, () =>
-      adapter.promptWorker(resumeHandle, prompt, { wait: true, timeoutMs: promptTimeoutMs }), promptSendVerdict, prompt);
+      adapter.promptWorker(resumeHandle, effectivePrompt, { wait: true, timeoutMs: promptTimeoutMs }), promptSendVerdict, effectivePrompt);
   const signal = promptFailureSignal(promptResult);
   if (signal) {
+    // A stall means delivery is UNKNOWN (the prompt may have landed) —
+    // leaving the record unsettled is honest; only a confirmed rejection
+    // (blocked / errorCode) settles `failed`.
+    if (transfer !== null && promptResult.stalled !== true) {
+      settlePortableHandoff(transfer.handoffId, "failed", "prompt delivery failed");
+    }
     // Same evidence contract as dispatch: real provider errorStatus from
     // the worker's OMP session, else the lifecycle signal stays unknown.
     const provider = config.providers[resumed.route.provider];
     const enriched = provider
-      ? (extractProviderFailureEvidence({ provider, cwd: process.cwd(), sinceMs: evidenceSinceMs, prompt }) ?? signal)
+      ? (extractProviderFailureEvidence({ provider, cwd: process.cwd(), sinceMs: evidenceSinceMs, prompt: effectivePrompt }) ?? signal)
       : signal;
     const error = classifyFailure(enriched, new Date().toISOString());
     recordAttemptOutcome(taskId, resumed, { status: "failed", error }, { lease });
     return { taskId, attempt: resumed, success: false, error };
+  }
+  // The prompt (incl. any transfer preamble) reached the worker — settle
+  // the handoff record as externally delivered. A later provider/task
+  // failure does not un-deliver the context; the record stays honest.
+  if (transfer !== null) {
+    settlePortableHandoff(transfer.handoffId, "delivered");
+    // The fresh worker owns a NEW native session — bind it so a later
+    // resume can take the native path instead of transferring again.
+    if (attempt.sessionId && nativeWorker !== null) {
+      void recordWorkerNativeSession(attempt.sessionId, nativeWorker.workerName);
+    }
   }
   // Same late-error contract as dispatch: Herdr "delivered" is not proof the
   // provider's last turn succeeded — a qualifying final error outcome in
   // the session fails the resume, it does not pass silently.
   const resumeProvider = config.providers[resumed.route.provider];
   const late = resumeProvider
-    ? extractProviderFailureEvidence({ provider: resumeProvider, cwd: process.cwd(), sinceMs: evidenceSinceMs, prompt })
+    ? extractProviderFailureEvidence({ provider: resumeProvider, cwd: process.cwd(), sinceMs: evidenceSinceMs, prompt: effectivePrompt })
     : null;
   if (late) {
     const error = classifyFailure(late, new Date().toISOString());

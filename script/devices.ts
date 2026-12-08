@@ -283,9 +283,20 @@ function requireSession(n:Device,home:string){
  const result=run(['ssh','-F',join(home,'.ssh/devices.conf'),'-o','BatchMode=yes',`device-${n.id}`,command]);
  if(!/^status: running$/m.test(result.replaceAll('\r','')))throw Error(`${n.id}: start Herdr locally first; refusing remote server startup`);
 }
+// Per-device sync outcome classes: `unavailable` = the remote endpoint or its
+// Herdr session could not be reached/verified (transport, auth, service
+// down); `rejected` = registry, identity or profile policy refused the
+// device. Other devices still sync either way; the sync exits non-zero so
+// the partial state is never mistaken for fully converged.
+function syncFailureKind(e:unknown):'unavailable'|'rejected'{
+ if(e instanceof IdentityMismatch)return 'rejected';
+ const msg=String(e).replace(/^Error: /,'');
+ if(/^(ssh|herdr) \S+ failed/.test(msg)||msg.includes('start Herdr locally first'))return 'unavailable';
+ return 'rejected';
+}
 function sync(nodes:Device[],home:string,state:string){
  const file=join(state,'profiles.json');
- let owned:Owned={};
+ const owned:Owned={};
  if(existsSync(file)){
   const raw:unknown=JSON.parse(readFileSync(file,'utf8'));
   if(raw===null||typeof raw!=='object'||Array.isArray(raw))throw Error('profiles.json is not an object');
@@ -336,10 +347,11 @@ function sync(nodes:Device[],home:string,state:string){
    if(added.length!==1)throw Error('unexpected Herdr registration result');
    owned[n.id]={profileId:added[0].id,node:n};saveOwned(file,owned); console.log(`${n.id}: registered`);
   }catch(e){
-   if(e instanceof IdentityMismatch && owned[n.id]?.profileId){try{run(['herdr','machine','disable',owned[n.id].profileId]);}catch(disableError){console.error(String(disableError));}}
    const detail=`${n.id}: ${String(e)}`;
-   console.error(detail);
-   if(isTemporaryDeviceFailure(detail))temporary.push(detail);else permanent.push(detail);
+   const kind=syncFailureKind(e);
+   if(e instanceof IdentityMismatch && owned[n.id]?.profileId){try{run(['herdr','machine','disable',owned[n.id].profileId]);}catch(disableError){console.error(String(disableError));}}
+   console.error(`${n.id}: ${kind} — ${String(e)}`);
+   if(kind==='unavailable' && isTemporaryDeviceFailure(detail)) temporary.push(detail); else permanent.push(detail);
   }
  }
  return {temporary,permanent};

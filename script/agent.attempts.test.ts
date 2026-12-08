@@ -1312,7 +1312,7 @@ describe("REAL: multi-process read-modify-write races (issue #120)", () => {
         const root = mkdtempSync(join(tmpdir(), "agent-race-ckpt-"));
         const key = attemptKey("race-machine", `ckpt-r${round}`);
         // Four racers save generation 1, four save generation 2, all at once.
-        const codes = await runRacers(
+        await runRacers(
           [1, 1, 1, 1, 2, 2, 2, 2].map((generation) => ({
             op: "checkpoint",
             root,

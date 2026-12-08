@@ -1,0 +1,16 @@
+[Unit]
+Description=Herdr headless server for session hoody (agent user)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=user
+Group=user
+Environment=HOME=/home/user
+ExecStart=/home/user/.local/bin/herdr --session hoody server
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

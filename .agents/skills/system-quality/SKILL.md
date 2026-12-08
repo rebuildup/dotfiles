@@ -1,6 +1,16 @@
 ---
 name: system-quality
 description: 新規実装・機能追加・要求変更・初期化・設計再構成でシステム全体の品質を扱う。最初から責務・階層を適切に設計し、追加ごとに影響する既存コードも整合させ、旧構造を撤去する。検査合格を最適性と扱わない。
+keywords:
+  - refactor
+  - code quality
+  - architecture
+  - tech debt
+  - simplify
+  - restructure
+  - cleanup
+  - system design
+  - legacy
 metadata:
   requires-skills: code-naming
 ---
@@ -15,14 +25,14 @@ metadata:
 2. **全体再構成**: 現状からの修正案と、要求から状態・責務・境界を構成する案を扱う。既存コードは振る舞い・移行条件の証拠であり内部構造の固定条件ではない。
 3. **既知欠陥の排除**: 実装前に[アンチケース](references/anti-cases.md)を対象へ適用する。適用条件と根拠を確定し、既存違反の除去と再導入の拒否を一体で実現する。
 4. **改善の構成**: 禁止事項に違反しない実装にも[改善関係](references/improvements.md)を適用する。単一変換だけでなく、状態・境界・利用側の複合変更を候補にする。
-5. **保証**: 要求充足、個別候補の優位、既知違反の排除、最適性を別々に確立する。保証の論理は[契約](references/contract.md)に従い、具体的な検証は`correctness-assurance`へ接続する。
-6. **独立した強制**: Skillの読み込み、自己申告、レビューの好評価を品質成立の証拠にしない。`quality-gate`が実成果物を検査し、`policy-evaluation`が拒否能力と改善能力を別々に評価する。
+5. **保証**: 要求充足、個別候補の優位、既知違反の排除、最適性を別々に確立する。保証の論理は[契約](references/contract.md)に従い、具体的な検証は[`correctness-assurance`](https://github.com/rebuildup/aude-skills/blob/main/skills/correctness-assurance/SKILL.md)へ接続する。
+6. **独立した強制**: Skillの読み込み、自己申告、レビューの好評価を品質成立の証拠にしない。[`quality-gate`](https://github.com/rebuildup/aude-skills/blob/main/skills/quality-gate/SKILL.md)が実成果物を検査し、[`policy-evaluation`](https://github.com/rebuildup/aude-skills/blob/main/skills/policy-evaluation/SKILL.md)が拒否能力と改善能力を別々に評価する。
 
 ## 新規実装と機能追加で全体を整合する
 
 機能を小さく実装してから後日まとめてリファクタリングする流れを品質戦略にしない。実装前に変更先の所有責務・同階層・利用側を調べ、**追加後の全体の完成形**を決める。新規ファイルを隣に積む案と、既存側も統合・再配置する案を比較する。
 
-追加時点で影響する既存API・import・テスト・配置・名前を揃え、不要になった旧方式を撤去する。全repoの無関係な負債を修正する必要はないが、**今回生む不整合**を「後で整理する」Issue・メモで受理しない。新規コードの名前・階層は [code-naming](../code-naming/SKILL.md) に従う。兄弟entry数や共通prefixは調査の手掛かりであり、意味に基づく判断・framework規約・外部契約を優先する。
+追加時点で影響する既存API・import・テスト・配置・名前を揃え、不要になった旧方式を撤去する。全repoの無関係な負債を修正する必要はないが、**今回生む不整合**を「後で整理する」Issue・メモで受理しない。新規コードの名前・階層は [code-naming](https://github.com/rebuildup/aude-skills/blob/main/skills/code-naming/SKILL.md) に従う。兄弟entry数や共通prefixは調査の手掛かりであり、意味に基づく判断・framework規約・外部契約を優先する。
 
 ## 実行
 
