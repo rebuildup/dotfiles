@@ -142,6 +142,11 @@ export async function runInherited(cmd: string[], env?: Record<string, string | 
   return child.exitCode ?? 0;
 }
 
+function signalExitCode(signal: NodeJS.Signals): number {
+  const number = SIGNAL_NUMBERS[signal];
+  return number ? 128 + number : 1;
+}
+
 export function needsInjection(plan: Plan): boolean {
   if (plan.require_infisical) {
     // Never trust an ambient value for these routes: always let Infisical
@@ -384,7 +389,10 @@ function tryKillPrivateOpenCodeTree(child: Bun.Subprocess): boolean {
   }
 }
 
-function forwardSignalsToPrivateServer(child: Bun.Subprocess): () => void {
+function forwardSignalsToPrivateServer(
+  child: Bun.Subprocess,
+  onTerminationRequest: (signal: NodeJS.Signals) => void,
+): () => void {
   const isWin = process.platform === "win32";
   let windowsTreeTerminationAttempted = false;
   const terminate = (signal: NodeJS.Signals) => {
@@ -404,6 +412,7 @@ function forwardSignalsToPrivateServer(child: Bun.Subprocess): () => void {
   const handlers = new Map<NodeJS.Signals, () => void>();
   for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"] as NodeJS.Signals[]) {
     const handler = () => {
+      onTerminationRequest(signal);
       terminate(signal);
     };
     handlers.set(signal, handler);
@@ -598,10 +607,19 @@ export async function finalize(plan: ExecStagePlan): Promise<number> {
 
   let privateServer: PrivateOpenCodeServer | undefined;
   let removeSignalHandlers: (() => void) | undefined;
+  let terminationSignal: NodeJS.Signals | undefined;
   try {
     privateServer = await startPrivateOpenCodeServer(resolvedCmd, env);
-    removeSignalHandlers = forwardSignalsToPrivateServer(privateServer.child);
-    await waitForPrivateOpenCodeServer(privateServer, env["OPENCODE_PASSWORD"]);
+    removeSignalHandlers = forwardSignalsToPrivateServer(privateServer.child, (signal) => {
+      terminationSignal = signal;
+    });
+    try {
+      await waitForPrivateOpenCodeServer(privateServer, env["OPENCODE_PASSWORD"]);
+    } catch (error) {
+      if (terminationSignal) return signalExitCode(terminationSignal);
+      throw error;
+    }
+    if (terminationSignal) return signalExitCode(terminationSignal);
     const launchCommand = command.map((arg) =>
       arg === OPENCODE_SERVER_MARKER ? privateServer!.url : arg,
     );

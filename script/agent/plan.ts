@@ -274,6 +274,14 @@ function planOpencode(plan: Plan, harness: Harness, provider: Provider, model: s
   if (passthru.length > 0 && !passthru[0].startsWith("-")) {
     const subcommand = passthru[0];
     if (subcommand === "run" || subcommand === "mini") {
+      // Subcommand help exits without opening a session, so it must not start
+      // the private server. Preserve help-looking text after the prompt marker.
+      const subcommandArgs = passthru.slice(1);
+      const optionEnd = subcommandArgs.indexOf("--");
+      const commandArgs = optionEnd < 0 ? subcommandArgs : subcommandArgs.slice(0, optionEnd);
+      if (commandArgs.some((arg) => arg === "--help" || arg === "-h")) {
+        return;
+      }
       // Resumed sessions keep their saved model unless the command-level model is explicit.
       const modelRef = `${provider.opencode_id}/${model}`;
       plan.command = [
