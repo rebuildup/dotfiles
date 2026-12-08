@@ -265,6 +265,12 @@ function planOpencode(plan: Plan, harness: Harness, provider: Provider, model: s
   if (passthru.some((arg) => arg === "--standalone" || arg === "--server" || arg.startsWith("--server="))) {
     return;
   }
+  // OpenCode v2.4.5's root help, version, and completion options print and
+  // exit without opening a session, so they must not wait for a private server.
+  if (["--help", "-h", "--version", "-v", "--completions"].includes(passthru[0]) ||
+      passthru[0]?.startsWith("--completions=")) {
+    return;
+  }
   if (passthru.length > 0 && !passthru[0].startsWith("-")) {
     const subcommand = passthru[0];
     if (subcommand === "run" || subcommand === "mini") {

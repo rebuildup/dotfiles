@@ -329,25 +329,57 @@ async function waitForPrivateOpenCodeServer(
   throw new AgentError("private OpenCode server did not become ready within 12 seconds", EXIT_RUNTIME);
 }
 
+function killExactPrivateOpenCodeChild(child: Bun.Subprocess, signal: NodeJS.Signals): void {
+  try {
+    child.kill(signal);
+  } catch {
+    // already gone
+  }
+}
+
+function tryKillPrivateOpenCodeTree(child: Bun.Subprocess): boolean {
+  if (process.platform !== "win32" || child.exitCode !== null) return false;
+  try {
+    const result = Bun.spawnSync({
+      cmd: ["taskkill.exe", "/PID", String(child.pid), "/T", "/F"],
+      stdin: "ignore",
+      stdout: "ignore",
+      stderr: "ignore",
+      timeout: 1_500,
+    });
+    return result.exitCode === 0;
+  } catch {
+    return false;
+  }
+}
+
 function forwardSignalsToPrivateServer(child: Bun.Subprocess): () => void {
+  const isWin = process.platform === "win32";
+  let windowsTreeTerminationAttempted = false;
+  const terminate = (signal: NodeJS.Signals) => {
+    if (!isWin) return killExactPrivateOpenCodeChild(child, signal);
+    if (windowsTreeTerminationAttempted) {
+      return killExactPrivateOpenCodeChild(child, signal);
+    }
+    windowsTreeTerminationAttempted = true;
+    if (!tryKillPrivateOpenCodeTree(child)) {
+      killExactPrivateOpenCodeChild(child, signal);
+      console.error(
+        "agent: warning: Windows OpenCode server tree cleanup via taskkill was not confirmed; " +
+        "fell back to the exact child handle",
+      );
+    }
+  };
   const handlers = new Map<NodeJS.Signals, () => void>();
   for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"] as NodeJS.Signals[]) {
     const handler = () => {
-      try {
-        child.kill(signal);
-      } catch {
-        // already gone
-      }
+      terminate(signal);
     };
     handlers.set(signal, handler);
     process.on(signal, handler);
   }
   const onExit = () => {
-    try {
-      child.kill("SIGKILL");
-    } catch {
-      // already gone
-    }
+    terminate("SIGKILL");
   };
   process.once("exit", onExit);
   return () => {
@@ -358,36 +390,43 @@ function forwardSignalsToPrivateServer(child: Bun.Subprocess): () => void {
 
 async function stopPrivateOpenCodeServer(child: Bun.Subprocess): Promise<void> {
   if (child.exitCode !== null) return;
+  let cleanupSuccessful = true;
   if (IS_WINDOWS) {
     // OpenCode may be launched through an npm .cmd shim. Kill only the process
     // tree rooted at the exact server child created above, never the shared service.
-    try {
-      const killer = Bun.spawn({
-        cmd: ["taskkill.exe", "/PID", String(child.pid), "/T", "/F"],
-        stdin: "ignore",
-        stdout: "ignore",
-        stderr: "ignore",
-      });
-      await Promise.race([killer.exited, delay(1_500)]);
-    } catch {
-      // fall through to the exact child handle
+    const treeStopped = tryKillPrivateOpenCodeTree(child);
+    if (!treeStopped) {
+      // Keep the exact child handle as a bounded fallback if taskkill fails.
+      cleanupSuccessful = false;
+      killExactPrivateOpenCodeChild(child, "SIGTERM");
+      const stopped = await Promise.race([child.exited.then(() => true), delay(1_000).then(() => false)]);
+      if (!stopped) {
+        killExactPrivateOpenCodeChild(child, "SIGKILL");
+        const forceStopped = await Promise.race([child.exited.then(() => true), delay(500).then(() => false)]);
+        cleanupSuccessful = forceStopped;
+      }
+    } else {
+      const stopped = await Promise.race([child.exited.then(() => true), delay(1_500).then(() => false)]);
+      if (!stopped) {
+        killExactPrivateOpenCodeChild(child, "SIGTERM");
+        const gracefulStopped = await Promise.race([child.exited.then(() => true), delay(1_000).then(() => false)]);
+        if (!gracefulStopped) {
+          killExactPrivateOpenCodeChild(child, "SIGKILL");
+          cleanupSuccessful = await Promise.race([child.exited.then(() => true), delay(500).then(() => false)]);
+        }
+      }
     }
   } else {
-    try {
-      child.kill("SIGTERM");
-    } catch {
-      // already gone
-    }
+    killExactPrivateOpenCodeChild(child, "SIGTERM");
     const stopped = await Promise.race([child.exited.then(() => true), delay(1_000).then(() => false)]);
     if (!stopped) {
-      try {
-        child.kill("SIGKILL");
-      } catch {
-        // already gone
-      }
+      killExactPrivateOpenCodeChild(child, "SIGKILL");
     }
   }
   await Promise.race([child.exited, delay(1_500)]);
+  if (!cleanupSuccessful) {
+    console.error("agent: warning: private OpenCode server cleanup was not fully successful");
+  }
 }
 
 export async function finalize(plan: ExecStagePlan): Promise<number> {
