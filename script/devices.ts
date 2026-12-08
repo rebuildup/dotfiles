@@ -99,7 +99,7 @@ export class IdentityMismatch extends Error {}
 const TEMPORARY_FAILURE_PATTERNS:RegExp[]=[
  /Connection timed out/i,/Connection refused/i,/No route to host/i,/Network is unreachable/i,
  /kex_exchange_identification/i,/Connection reset by peer/i,/Operation timed out/i,
- /Could not resolve hostname/i,/Temporary failure in name resolution/i,/timeout or nonzero exit/i,
+ /Could not resolve hostname/i,/Temporary failure in name resolution/i,
 ];
 export function isTemporaryDeviceFailure(text:string):boolean{
  return TEMPORARY_FAILURE_PATTERNS.some(p=>p.test(text));
@@ -130,12 +130,18 @@ function run(args:string[],timeout=30000):string{
   const fo=openSync(out,'w'),fe=openSync(err,'w');
   try{
    const p=Bun.spawnSync(args,{stdin:'ignore',stdout:fo,stderr:fe,timeout});
-   if(p.exitCode!==0)throw Error(`${args[0]} ${args[1]} failed: ${readFileSync(err,'utf8').trim()||'timeout or nonzero exit'}`);
+   if(p.exitCode!==0){
+    const detail=p.exitedDueToTimeout?`Operation timed out after ${timeout}ms`:readFileSync(err,'utf8').trim()||`exit code ${p.exitCode} with no stderr output`;
+    throw Error(`${args[0]} ${args[1]} failed: ${detail}`);
+   }
    return readFileSync(out,'utf8');
   }finally{closeSync(fo);closeSync(fe);rmSync(dir,{recursive:true,force:true});}
  }
  const p=Bun.spawnSync(args,{stdin:'ignore',stdout:'pipe',stderr:'pipe',timeout});
- if(p.exitCode!==0)throw Error(`${args[0]} ${args[1]} failed: ${p.stderr.toString().trim()||'timeout or nonzero exit'}`);
+ if(p.exitCode!==0){
+  const detail=p.exitedDueToTimeout?`Operation timed out after ${timeout}ms`:p.stderr.toString().trim()||`exit code ${p.exitCode} with no stderr output`;
+  throw Error(`${args[0]} ${args[1]} failed: ${detail}`);
+ }
  return p.stdout.toString();
 }
 function readRegistry():Device[]{

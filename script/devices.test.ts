@@ -56,7 +56,7 @@ unixTest('real CLI sync is idempotent, isolates foreign profiles and rejects wro
  writeFileSync(db,JSON.stringify([foreign]));
  const prelude=`#!/usr/bin/env bun\nimport{readFileSync as read,writeFileSync as write,appendFileSync as append,existsSync}from'node:fs';\nconst args=process.argv.slice(2);append(${JSON.stringify(calls)},JSON.stringify(args)+'\\n');\n`;
  writeFileSync(join(bin,'infisical'),prelude+`if(!args.includes('--domain=https://secrets.rebuildup.dev/api')||!args.includes('--env=dev')||!args.includes('--path=/devices')||!args.includes('--include-imports=false')||!args.includes('--secret-overriding=false'))process.exit(1);console.log(read(${JSON.stringify(registry)},'utf8'));`,{mode:0o755});
- writeFileSync(join(bin,'ssh'),prelude+`const t=args.find(a=>/^device-/.test(a));const ids={'device-wsl':'Linux\\nbasic\\n306ab9474cff458ca563e7807ded1da5','device-hoody':'Linux\\nroot\\naa11bb22cc33dd44ee55ff66aa77bb88'};if(existsSync(${JSON.stringify(join(dir,'offline'))})||existsSync(${JSON.stringify(dir)}+'/offline-'+t))process.exit(255);console.log(args.at(-1).includes('status server')?'status: running':ids[t]);`,{mode:0o755});
+ writeFileSync(join(bin,'ssh'),prelude+`const t=args.find(a=>/^device-/.test(a));const ids={'device-wsl':'Linux\\nbasic\\n306ab9474cff458ca563e7807ded1da5','device-hoody':'Linux\\nroot\\naa11bb22cc33dd44ee55ff66aa77bb88'};if(existsSync(${JSON.stringify(join(dir,'offline'))})||existsSync(${JSON.stringify(dir)}+'/offline-'+t)){process.stderr.write('ssh: connect to host 100.0.0.1 port 22: Connection refused\\n');process.exit(255);}console.log(args.at(-1).includes('status server')?'status: running':ids[t]);`,{mode:0o755});
  writeFileSync(join(bin,'herdr'),prelude+`const f=${JSON.stringify(db)},p=JSON.parse(read(f,'utf8'));if(args[1]==='list')console.log(JSON.stringify(p));else if(args[1]==='add'){p.push({id:'managed-'+args[2],label:args.at(-1),target:args[2],session:args[4],enabled:true});write(f,JSON.stringify(p));}else if(args[1]==='remove')write(f,JSON.stringify(p.filter(x=>x.id!==args[2])));else if(args[1]==='disable'||args[1]==='enable'){p.find(x=>x.id===args[2]).enabled=args[1]==='enable';write(f,JSON.stringify(p));}else process.exit(1);`,{mode:0o755});
  // chmod explicitly: a leaked fs module mock from another test file can drop
  // the {mode} option, leaving the stubs non-executable (execvp then skips
@@ -216,7 +216,7 @@ test('a device failure is temporary only when the other machine explains it',()=
   'wsl: ssh -F failed: kex_exchange_identification: read: Connection reset by peer',
   'wsl: ssh -F failed: ssh: connect to host 100.0.0.1 port 22: Connection refused',
   'wsl: ssh -F failed: ssh: Could not resolve hostname wsl.tail: Name or service not known',
-  'wsl: ssh -F failed: timeout or nonzero exit',
+  'wsl: ssh -F failed: Operation timed out after 30000ms',
  ])expect(isTemporaryDeviceFailure(text)).toBe(true);
  // Permanent: the identity, the key or the configuration is wrong. Retrying
  // does not fix those, so they have to stay a hard failure.
@@ -224,6 +224,7 @@ test('a device failure is temporary only when the other machine explains it',()=
   'wsl: OS/user/instance mismatch; refused',
   'wsl: ssh -F failed: Host key verification failed',
   'wsl: ssh -F failed: Permission denied (publickey)',
+  'wsl: ssh -F failed: exit code 255 with no stderr output',
   'wsl: foreign target or label collision; no adoption',
  ])expect(isTemporaryDeviceFailure(text)).toBe(false);
  expect(TEMPORARY_DEVICE_EXIT_CODE).toBe(75);
