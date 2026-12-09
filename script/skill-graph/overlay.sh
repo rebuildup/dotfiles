@@ -84,6 +84,37 @@ def has_explicit_override(config) -> set[str]:
     return out
 
 
+def pick_live_groups(live, overlay_overrides):
+    """The live file's skill-graph groups: the current registration, in the
+    shape the CLI writes it. Only the LAST one is kept — the CLI writes its
+    own last, and a registration left over from an older release is the
+    earlier one."""
+    live_groups = {}
+    for event, groups in (live.get("hooks") or {}).items():
+        if not isinstance(groups, list):
+            continue
+        picked = []
+        for group in groups:
+            if not isinstance(group, dict):
+                continue
+            hooks = [
+                h
+                for h in group.get("hooks", [])
+                if isinstance(h, dict) and is_ours(str(h.get("command", "")))
+            ]
+            hooks = [
+                h for h in hooks
+                if hook_runtime(str(h.get("command", ""))) not in overlay_overrides
+            ]
+            if hooks:
+                picked.append(dict(group, hooks=hooks))
+        if picked:
+            last = picked[-1]
+            last["hooks"] = last["hooks"][-1:]
+            live_groups[event] = [last]
+    return live_groups
+
+
 def refresh(binary: str, live_config, overlay_config) -> list[str]:
     """Refresh the registration of the runtimes this machine opted in.
 
@@ -204,9 +235,28 @@ if os.path.exists(overlay_path):
     with open(overlay_path, encoding="utf-8") as fh:
         overlay_config = json.load(fh)
 refreshed = [] if mode == "reconcile" else refresh(binary, live_config, overlay_config)
+# The selection the refresh just produced must survive the compose step
+# between refresh and reconcile: array merge deduplicates without
+# reordering, so the composed live file can present a stale group as the
+# last registration. refresh captures its selection to this file and the
+# immediately following reconcile consumes it.
+selection_path = overlay_path + ".refresh-selection.json"
 if mode == "refresh":
     for runtime in refreshed:
         print("refreshed the skill-graph adapter: %s" % runtime)
+    if refreshed and os.path.exists(live_path):
+        with open(live_path, encoding="utf-8") as fh:
+            refreshed_live = json.load(fh)
+        selection = {
+            "groups": pick_live_groups(
+                refreshed_live, has_explicit_override(overlay_config)
+            )
+        }
+        with open(selection_path, "w", encoding="utf-8") as fh:
+            json.dump(selection, fh)
+            fh.write("\n")
+    elif os.path.exists(selection_path):
+        os.remove(selection_path)
     sys.exit(0)
 
 if not os.path.exists(overlay_path) or not os.path.exists(live_path):
@@ -222,33 +272,16 @@ with open(live_path, encoding="utf-8") as fh:
     live = json.load(fh)
 
 overlay_overrides = has_explicit_override(overlay)
-# The live file's skill-graph groups: the current registration, in the
-# shape the CLI writes it. Only the LAST one is kept — the CLI writes its
-# own last, and a registration left over from an older release is the
-# earlier one.
-live_groups = {}
-for event, groups in (live.get("hooks") or {}).items():
-    if not isinstance(groups, list):
-        continue
-    picked = []
-    for group in groups:
-        if not isinstance(group, dict):
-            continue
-        hooks = [
-            h
-            for h in group.get("hooks", [])
-            if isinstance(h, dict) and is_ours(str(h.get("command", "")))
-        ]
-        hooks = [
-            h for h in hooks
-            if hook_runtime(str(h.get("command", ""))) not in overlay_overrides
-        ]
-        if hooks:
-            picked.append(dict(group, hooks=hooks))
-    if picked:
-        last = picked[-1]
-        last["hooks"] = last["hooks"][-1:]
-        live_groups[event] = [last]
+if mode == "reconcile" and os.path.exists(selection_path):
+    # Use the selection captured right after refresh — before compose could
+    # reorder the live file's groups — instead of re-deriving it here.
+    with open(selection_path, encoding="utf-8") as fh:
+        live_groups = (json.load(fh) or {}).get("groups") or {}
+    os.remove(selection_path)
+else:
+    if os.path.exists(selection_path):
+        os.remove(selection_path)
+    live_groups = pick_live_groups(live, overlay_overrides)
 
 hooks = overlay.get("hooks")
 if not isinstance(hooks, dict):

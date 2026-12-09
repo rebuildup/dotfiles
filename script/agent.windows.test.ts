@@ -73,7 +73,8 @@ const FAKE_OPENCODE_SERVER = [
   "  port,",
   "  fetch(request) {",
   "    if (request.headers.get('authorization') !== authorization) return new Response('unauthorized', { status: 401 });",
-  "    return Response.json({ ready: true });",
+  "    const reportedPid = process.env['AGENT_TEST_OPENCODE_PID'];",
+  "    return Response.json(reportedPid ? { ready: true, pid: Number(reportedPid) } : { ready: true });",
   "  },",
   "});",
   "writeFileSync(process.env['AGENT_TEST_OPENCODE_SERVER_STARTED']!, 'ready');",
@@ -261,6 +262,10 @@ describeWin("agent launcher Windows layers", () => {
         APPDATA: appData,
         MACE_PARTICIPANT_ID: "",
         OPENCODE_CONFIG_CONTENT: JSON.stringify({ plugins: ["existing-test-plugin"] }),
+        // A batch-shim launch makes the serving pid a descendant of the
+        // cmd.exe child, never equal to child.pid; readiness must still
+        // succeed through the credential probe.
+        AGENT_TEST_OPENCODE_PID: "424242",
       });
       check(result.exitCode === 0, `Gemini route failed: ${result.stderr.toString()}`);
       check(readFileSync(fixture.out + ".ambient", "utf8") === "absent", "ambient key reached wrapper");
