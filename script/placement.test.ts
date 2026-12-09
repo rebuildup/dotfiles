@@ -74,7 +74,7 @@ describe('parseMarginGib', () => {
 
 describe('parsePlatform', () => {
   test('reads the platform a device reports', () => {
-    const json = JSON.stringify({ environment: { platform: 'macos' } });
+    const json = JSON.stringify({ "environment": { platform: 'macos' } });
     expect(parsePlatform(json)).toBe('macos');
   });
 

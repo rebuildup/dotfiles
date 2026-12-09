@@ -282,7 +282,7 @@ export function loadConfig(path?: string): Config {
   if (!isPlainObject(defaults)) {
     throw new AgentError("defaults: table expected");
   }
-  const drop_env = stringList(defaults["drop_env"] ?? [], "defaults", "drop_env");
+  const dropEnv = stringList(defaults["drop_env"] ?? [], "defaults", "drop_env");
 
   const providers: Record<string, Provider> = {};
   const rawProviders = raw["providers"] ?? {};
@@ -298,16 +298,16 @@ export function loadConfig(path?: string): Config {
     const secret = optionalStr(table, "secret", where);
     const env = optionalStr(table, "env", where) || secret;
     const models = stringList(table["models"] ?? [], where, "models");
-    const default_model = optionalStr(table, "default_model", where);
-    const require_model = table["require_model"] ?? false;
-    if (typeof require_model !== "boolean") {
+    const defaultModel = optionalStr(table, "default_model", where);
+    const requireModel = table["require_model"] ?? false;
+    if (typeof requireModel !== "boolean") {
       throw new AgentError(`${where}: 'require_model' must be a boolean`);
     }
-    const require_infisical = table["require_infisical"] ?? false;
-    if (typeof require_infisical !== "boolean") {
+    const requireInfisical = table["require_infisical"] ?? false;
+    if (typeof requireInfisical !== "boolean") {
       throw new AgentError(`${where}: 'require_infisical' must be a boolean`);
     }
-    if (require_infisical && !secret) {
+    if (requireInfisical && !secret) {
       throw new AgentError(
         `${where}: require_infisical = true requires an Infisical 'secret' name`
       );
@@ -327,34 +327,34 @@ export function loadConfig(path?: string): Config {
     if (anonymous && !optionalStr(table, "base_url", where)) {
       throw new AgentError(`${where}: anonymous = true requires base_url`);
     }
-    if (anonymous && require_infisical) {
+    if (anonymous && requireInfisical) {
       throw new AgentError(
         `${where}: anonymous = true contradicts require_infisical = true`
       );
     }
-    const opencode_base_url = optionalStr(table, "opencode_base_url", where);
-    if (opencode_base_url && !optionalStr(table, "opencode_npm", where)) {
+    const opencodeBaseUrl = optionalStr(table, "opencode_base_url", where);
+    if (opencodeBaseUrl && !optionalStr(table, "opencode_npm", where)) {
       throw new AgentError(
         `${where}: opencode_base_url requires opencode_npm (it only re-spells the custom-provider endpoint)`
       );
     }
-    if (default_model && require_model) {
+    if (defaultModel && requireModel) {
       throw new AgentError(
-        `${where}: require_model = true contradicts default_model = '${default_model}'`
+        `${where}: require_model = true contradicts default_model = '${defaultModel}'`
       );
     }
-    if (default_model && models.length > 0 && !models.includes(default_model)) {
+    if (defaultModel && models.length > 0 && !models.includes(defaultModel)) {
       throw new AgentError(
-        `${where}: default_model '${default_model}' is not in models [${models.join(", ")}]`
+        `${where}: default_model '${defaultModel}' is not in models [${models.join(", ")}]`
       );
     }
-    const opencode_npm = optionalStr(table, "opencode_npm", where);
-    const opencode_models = parseOcModels(table, where);
-    const opencode_stop_on_429 = table["opencode_stop_on_429"] ?? false;
-    if (typeof opencode_stop_on_429 !== "boolean") {
+    const opencodeNpm = optionalStr(table, "opencode_npm", where);
+    const opencodeModels = parseOcModels(table, where);
+    const opencodeStopOn429 = table["opencode_stop_on_429"] ?? false;
+    if (typeof opencodeStopOn429 !== "boolean") {
       throw new AgentError(`${where}: 'opencode_stop_on_429' must be a boolean`);
     }
-    const opencode_id = optionalStr(table, "opencode_id", where) || key;
+    const opencodeId = optionalStr(table, "opencode_id", where) || key;
     const ompCustom = table["omp_custom"] ?? false;
     if (typeof ompCustom !== "boolean") {
       throw new AgentError(`${where}: 'omp_custom' must be a boolean`);
@@ -400,12 +400,12 @@ export function loadConfig(path?: string): Config {
         }
       }
     }
-    if (opencode_models && !opencode_npm) {
+    if (opencodeModels && !opencodeNpm) {
       throw new AgentError(
         `${where}: opencode_models requires opencode_npm (a custom-provider registration)`
       );
     }
-    if (opencode_npm) {
+    if (opencodeNpm) {
       // The block is assembled from these fields only, so a credential value
       // can never travel in it; each one must therefore exist.
       if (!optionalStr(table, "base_url", where)) {
@@ -420,7 +420,7 @@ export function loadConfig(path?: string): Config {
       if (models.length === 0) {
         throw new AgentError(`${where}: opencode_npm requires a models list`);
       }
-      const specs = opencode_models ?? {};
+      const specs = opencodeModels ?? {};
       const missing = models.filter((id) => !(id in specs));
       if (missing.length > 0) {
         throw new AgentError(
@@ -435,19 +435,19 @@ export function loadConfig(path?: string): Config {
         );
       }
     }
-    if (opencode_stop_on_429) {
+    if (opencodeStopOn429) {
       const hydrogen = "gemini-4-hydrogen";
       if (
         key !== "gemini" ||
-        opencode_id !== "gemini" ||
+        opencodeId !== "gemini" ||
         models.length !== 1 ||
         models[0] !== hydrogen ||
-        default_model !== hydrogen ||
-        opencode_npm !== "@ai-sdk/openai-compatible" ||
-        opencode_models?.[hydrogen]?.reasoning_effort !== "xhigh" ||
+        defaultModel !== hydrogen ||
+        opencodeNpm !== "@ai-sdk/openai-compatible" ||
+        opencodeModels?.[hydrogen]?.reasoning_effort !== "xhigh" ||
         secret !== "GEMINI_API_KEY" ||
         env !== "GEMINI_API_KEY" ||
-        !require_infisical ||
+        !requireInfisical ||
         ompCustom
       ) {
         throw new AgentError(
@@ -462,16 +462,16 @@ export function loadConfig(path?: string): Config {
       base_url: optionalStr(table, "base_url", where),
       secret,
       env,
-      default_model,
-      require_model,
+      default_model: defaultModel,
+      require_model: requireModel,
       models,
-      opencode_id,
+      opencode_id: opencodeId,
       omp_id: ompIdRaw || key,
-      require_infisical,
+      require_infisical: requireInfisical,
       anonymous,
-      opencode_npm,
-      opencode_models: opencode_models ?? {},
-      opencode_stop_on_429,
+      opencode_npm: opencodeNpm,
+      opencode_models: opencodeModels ?? {},
+      opencode_stop_on_429: opencodeStopOn429,
       opencode_base_url: optionalStr(table, "opencode_base_url", where),
       omp_custom: ompCustom,
       omp_api: ompApi,
@@ -555,31 +555,31 @@ export function loadConfig(path?: string): Config {
     if (!key.includes(".")) {
       throw new AgentError(`${where}: key must be '<harness>.<provider>'`);
     }
-    const [harness_key, provider_key] = splitRouteKey(key);
-    if (!(harness_key in harnesses)) {
-      throw new AgentError(`${where}: unknown harness '${harness_key}'`);
+    const [harnessKey, providerKey] = splitRouteKey(key);
+    if (!(harnessKey in harnesses)) {
+      throw new AgentError(`${where}: unknown harness '${harnessKey}'`);
     }
-    if (!(provider_key in providers)) {
-      throw new AgentError(`${where}: unknown provider '${provider_key}'`);
+    if (!(providerKey in providers)) {
+      throw new AgentError(`${where}: unknown provider '${providerKey}'`);
     }
-    let route_models: string[] | null = null;
+    let routeModels: string[] | null = null;
     if (table["models"] !== undefined && table["models"] !== null) {
-      route_models = stringList(table["models"], where, "models");
+      routeModels = stringList(table["models"], where, "models");
     }
-    const require_model = table["require_model"] ?? false;
-    if (typeof require_model !== "boolean") {
+    const requireModel = table["require_model"] ?? false;
+    if (typeof requireModel !== "boolean") {
       throw new AgentError(`${where}: 'require_model' must be a boolean`);
     }
     const route: Route = {
       key,
-      harness: harness_key,
-      provider: provider_key,
+      harness: harnessKey,
+      provider: providerKey,
       default_model: optionalStr(table, "default_model", where),
-      models: route_models,
-      require_model,
+      models: routeModels,
+      require_model: requireModel,
       note: optionalStr(table, "note", where) || "",
     };
-    validateRouteDefaults(route, providers[provider_key]);
+    validateRouteDefaults(route, providers[providerKey]);
     routes[key] = route;
   }
   if (Object.keys(routes).length === 0) {
@@ -617,8 +617,8 @@ export function loadConfig(path?: string): Config {
   // the route key, and two different routes must never map to one name.
   const seen: Record<string, string> = {};
   for (const key of Object.keys(routes)) {
-    const [harness_key, provider_key] = splitRouteKey(key);
-    const name = shortcutName(harness_key, provider_key);
+    const [harnessKey, providerKey] = splitRouteKey(key);
+    const name = shortcutName(harnessKey, providerKey);
     if (name in seen) {
       throw new AgentError(
         `routes.${key}: shortcut name '${name}' collides with route ${seen[name]}; ` +
@@ -628,7 +628,7 @@ export function loadConfig(path?: string): Config {
     seen[name] = key;
   }
 
-  return { path: configPathResolved, drop_env, providers, harnesses, routes };
+  return { path: configPathResolved, drop_env: dropEnv, providers, harnesses, routes };
 }
 
 export function effectiveModels(route: Route, provider: Provider): string[] {

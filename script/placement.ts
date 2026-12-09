@@ -70,7 +70,7 @@ export function parseVolumeFreeBytes(statusJson: string): number | null {
 export function parsePlatform(statusJson: string): string | null {
   try {
     const doc = JSON.parse(statusJson);
-    const os = doc?.environment?.platform;
+    const os = doc?.["environment"]?.platform;
     return typeof os === 'string' ? os : null;
   } catch {
     return null;

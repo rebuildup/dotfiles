@@ -1,5 +1,5 @@
 import {expect, test} from 'bun:test';
-import {validateNode, validateRegistry, renderSSH, assertIdentity,preflightSSH,installSSH,identityCommand,localInstance,includeDirective,managedIncludeState,replaceManagedInclude,isTemporaryDeviceFailure,syncFailureKind,TEMPORARY_DEVICE_EXIT_CODE} from './devices';
+import {validateNode, validateRegistry, renderSSH, assertIdentity,preflightSSH,installSSH,identityCommand,localInstance,includeDirective,managedIncludeState,replaceManagedInclude,isTransientDeviceFailure,syncFailureKind,TRANSIENT_DEVICE_EXIT_CODE} from './devices';
 const node = {id:'wsl',label:'Ubuntu',os:'linux',instanceId:'306ab9474cff458ca563e7807ded1da5',host:'100.118.123.62',port:2222,user:'basic',hostKey:'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIB7vsV/ZP4V/Z1+MyVUCRAomZRpDsMWUm6A2rzOFv7ce',session:'default'};
 const node2 = {id:'hoody',label:'Hoody',os:'linux',instanceId:'aa11bb22cc33dd44ee55ff66aa77bb88',host:'hoody.example.ts.net',port:22,user:'root',hostKey:'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIB7vsV/ZP4V/Z1+MyVUCRAomZRpDsMWUm6A2rzOFv7cf',session:'hoody'};
 test('rejects SSH config and command injection before effects',()=>{
@@ -81,7 +81,7 @@ unixTest('real CLI sync is idempotent, isolates foreign profiles and rejects wro
   // return the retryable status from #263.
   writeFileSync(join(dir,'offline'),'');writeFileSync(calls,'');
   const offlineRun=runSync();
-  expect(offlineRun.exitCode).toBe(TEMPORARY_DEVICE_EXIT_CODE);
+  expect(offlineRun.exitCode).toBe(TRANSIENT_DEVICE_EXIT_CODE);
   expect(offlineRun.stderr.toString()).toContain('temporarily unreachable');
   const offlineProfiles=JSON.parse(readFileSync(db,'utf8'));
   expect(offlineProfiles.find((p:{target:string})=>p.target==='device-wsl')?.enabled).toBe(true);
@@ -90,7 +90,7 @@ unixTest('real CLI sync is idempotent, isolates foreign profiles and rejects wro
   // A reachable device still converges while a peer is only unavailable.
   rmSync(join(dir,'offline'));
   writeFileSync(join(dir,'offline-device-wsl'),'');writeFileSync(calls,'');
-  const partial=runSync();expect(partial.exitCode).toBe(TEMPORARY_DEVICE_EXIT_CODE);
+  const partial=runSync();expect(partial.exitCode).toBe(TRANSIENT_DEVICE_EXIT_CODE);
   expect(partial.stderr.toString()).toContain('wsl: unavailable');
   expect(partial.stderr.toString()).toContain('temporarily unreachable');
   expect(partial.stdout.toString()).toContain('hoody: unchanged');
@@ -217,7 +217,7 @@ test('a device failure is temporary only when the other machine explains it',()=
   'wsl: ssh -F failed: ssh: connect to host 100.0.0.1 port 22: Connection refused',
   'wsl: ssh -F failed: ssh: Could not resolve hostname wsl.tail: Name or service not known',
   'wsl: ssh -F failed: Operation timed out after 30000ms',
- ])expect(isTemporaryDeviceFailure(text)).toBe(true);
+ ])expect(isTransientDeviceFailure(text)).toBe(true);
  // Permanent: the identity, the key or the configuration is wrong. Retrying
  // does not fix those, so they have to stay a hard failure.
  for(const text of [
@@ -226,8 +226,8 @@ test('a device failure is temporary only when the other machine explains it',()=
   'wsl: ssh -F failed: Permission denied (publickey)',
   'wsl: ssh -F failed: exit code 255 with no stderr output',
   'wsl: foreign target or label collision; no adoption',
- ])expect(isTemporaryDeviceFailure(text)).toBe(false);
+ ])expect(isTransientDeviceFailure(text)).toBe(false);
  expect(syncFailureKind(new Error('herdr machine list failed: Operation timed out after 30000ms'))).toBe('rejected');
  expect(syncFailureKind(new Error('ssh -F failed: Operation timed out after 30000ms'))).toBe('unavailable');
- expect(TEMPORARY_DEVICE_EXIT_CODE).toBe(75);
+ expect(TRANSIENT_DEVICE_EXIT_CODE).toBe(75);
 });

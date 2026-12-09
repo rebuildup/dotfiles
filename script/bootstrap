@@ -342,9 +342,9 @@ fi
 # overlay, reconcile the overlay, then compose again. Keeping compose between
 # refresh and reconciliation prevents a split mixed group from being
 # re-imported as a whole (rebuildup/skill-graph#600).
-bash "$repo_root/script/skill-graph-overlay.sh" refresh
+bash "$repo_root/script/skill-graph/overlay.sh" refresh
 bun "$repo_root/script/claude-settings.ts" compose
-bash "$repo_root/script/skill-graph-overlay.sh" reconcile
+bash "$repo_root/script/skill-graph/overlay.sh" reconcile
 bun "$repo_root/script/claude-settings.ts" compose
 
 # Adopt guard rules and the global pre-commit hook once the pc-setup-provisioned

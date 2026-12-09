@@ -3,10 +3,10 @@ import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSy
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { compose } from "./claude-settings";
+import { compose } from "../claude-settings";
 
-const REPO = dirname(dirname(fileURLToPath(import.meta.url)));
-const SCRIPT = join(REPO, "script", "skill-graph-overlay.sh");
+const REPO = dirname(dirname(dirname(fileURLToPath(import.meta.url))));
+const SCRIPT = join(REPO, "script", "skill-graph", "overlay.sh");
 const describePosix = process.platform === "win32" ? describe.skip : describe;
 
 const LEGACY =
@@ -48,7 +48,7 @@ function fakeCli(
 ): { path: string; log: string; status: string; runtime: string; enableFails: boolean } {
   const path = join(dir, "skill-graph");
   const log = join(dir, "calls.log");
-  copyFileSync(join(REPO, "script", "fixtures", "fake-skill-graph.sh"), path);
+  copyFileSync(join(REPO, "script", "test-fixtures", "skill-graph.stub.sh"), path);
   chmodSync(path, 0o755);
   return { path, log, status, runtime: status.split(" ")[0], enableFails };
 }

@@ -91,7 +91,7 @@ export function buildPlan(
 
   const keep = new Set<string>();
   const copy: Array<[string, string]> = [];
-  const require_cred: Array<[string, string]> = [];
+  const requireCred: Array<[string, string]> = [];
   if (provider.anonymous) {
     // Credential-free endpoint: nothing to fetch, nothing to require, and no
     // credential env name is added to the keep-set. `require_cred` stays empty,
@@ -108,7 +108,7 @@ export function buildPlan(
     if (!envName || !secretName) throw new AgentError(`provider '${provider.key}' declares no credential`);
     keep.add(envName);
     keep.add(secretName);
-    require_cred.push([envName, secretName]);
+    requireCred.push([envName, secretName]);
     if (envName !== secretName) {
       // stage 2 copies the secret value into the env name the harness reads
       copy.push([envName, secretName]);
@@ -130,7 +130,7 @@ export function buildPlan(
     copy,
     unset: [],
     assign: [],
-    require_cred,
+    require_cred: requireCred,
     require_infisical: provider.require_infisical,
     omp_guard: null,
     drop: [...new Set([...config.drop_env, ...providerCreds])].sort(),

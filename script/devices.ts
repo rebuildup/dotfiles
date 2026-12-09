@@ -96,17 +96,17 @@ export class IdentityMismatch extends Error {}
 // A failure that the other machine's state explains: it is down, its SSH
 // service is not ready yet, or the path to it is not available at the moment.
 // The next sync retries, so it must not be reported as a permanent anomaly.
-const TEMPORARY_FAILURE_PATTERNS:RegExp[]=[
+const TRANSIENT_FAILURE_PATTERNS:RegExp[]=[
  /Connection timed out/i,/Connection refused/i,/No route to host/i,/Network is unreachable/i,
  /kex_exchange_identification/i,/Connection reset by peer/i,/Operation timed out/i,
  /Could not resolve hostname/i,/Temporary failure in name resolution/i,
 ];
-export function isTemporaryDeviceFailure(text:string):boolean{
- return TEMPORARY_FAILURE_PATTERNS.some(p=>p.test(text));
+export function isTransientDeviceFailure(text:string):boolean{
+ return TRANSIENT_FAILURE_PATTERNS.some(p=>p.test(text));
 }
 // The exit code a caller uses to tell "retry later" from "a human has to act".
-export const TEMPORARY_DEVICE_EXIT_CODE=75;
-export class TemporaryDeviceError extends Error {}
+export const TRANSIENT_DEVICE_EXIT_CODE=75;
+export class TransientDeviceError extends Error {}
 export function assertIdentity(n:Device,output:string){
  const lines=output.trim().split(/\r?\n/).map(s=>s.trim());
  const os={linux:'Linux',macos:'Darwin',windows:'Windows'}[n.os];
@@ -119,7 +119,7 @@ function providerArgs(){
  const project=get('INFISICAL_PROJECT_ID'),env=get('INFISICAL_ENVIRONMENT'),domain=get('INFISICAL_API_URL');
  const binding:unknown=JSON.parse(readFileSync(join(root,'.infisical.json'),'utf8'));
  const bw=isPlainObject(binding)?binding:{};
- if(bw.workspaceId!==project||bw.defaultEnvironment!==env)throw Error('Infisical binding mismatch');
+ if(bw.workspaceId!==project||bw["defaultEnvironment"]!==env)throw Error('Infisical binding mismatch');
  return [`--domain=${domain}`,`--projectId=${project}`,`--env=${env}`,'--path=/devices','--silent'];
 }
 function run(args:string[],timeout=30000):string{
@@ -339,7 +339,7 @@ function sync(nodes:Device[],home:string,state:string){
  // The failures are classified: a machine that is temporarily unreachable is
  // retried by the next sync, while a permanent anomaly needs a human. Both
  // classes are reported so the caller can tell them apart.
- const temporary:string[]=[],permanent:string[]=[];
+ const transient:string[]=[],permanent:string[]=[];
  for(const n of nodes){
   if(isLocal(n,local)){console.log(`${n.id}: Local`);continue;}
   try{
@@ -357,10 +357,10 @@ function sync(nodes:Device[],home:string,state:string){
    const kind=syncFailureKind(e);
    if(e instanceof IdentityMismatch && owned[n.id]?.profileId){try{run(['herdr','machine','disable',owned[n.id].profileId]);}catch(disableError){console.error(String(disableError));}}
    console.error(`${n.id}: ${kind} — ${String(e)}`);
-   if(kind==='unavailable' && isTemporaryDeviceFailure(detail)) temporary.push(detail); else permanent.push(detail);
+   if(kind==='unavailable' && isTransientDeviceFailure(detail)) transient.push(detail); else permanent.push(detail);
   }
  }
- return {temporary,permanent};
+ return {transient,permanent};
 }
 export async function main(args=process.argv.slice(2)){
  const [cmd,...rest]=args,home=homedir(),state=join(home,'.local/state/dotfiles/devices');
@@ -391,8 +391,8 @@ export async function main(args=process.argv.slice(2)){
   if(cmd==='sync'){
    if(rest.length)throw Error('sync takes no arguments');
    const result=sync(nodes,home,state);
-   if(result.permanent.length)throw Error(`devices rejected or misconfigured: ${[...result.permanent,...result.temporary].join('; ')}`);
-   if(result.temporary.length)throw new TemporaryDeviceError(`devices temporarily unreachable: ${result.temporary.join('; ')}; retry on the next run`);
+   if(result.permanent.length)throw Error(`devices rejected or misconfigured: ${[...result.permanent,...result.transient].join('; ')}`);
+   if(result.transient.length)throw new TransientDeviceError(`devices temporarily unreachable: ${result.transient.join('; ')}; retry on the next run`);
    return;
   }
   if(rest.length!==1)throw Error(`usage: devices ${cmd} ID`);
@@ -407,5 +407,5 @@ export async function main(args=process.argv.slice(2)){
 }
 if(import.meta.main)main().catch(e=>{
  console.error(String(e));
- process.exitCode=e instanceof TemporaryDeviceError?TEMPORARY_DEVICE_EXIT_CODE:1;
+ process.exitCode=e instanceof TransientDeviceError?TRANSIENT_DEVICE_EXIT_CODE:1;
 });
