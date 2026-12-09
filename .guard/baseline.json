@@ -1,0 +1,149 @@
+{
+  "version": 1,
+  "findings": [
+    {
+      "rule": "rules/code/identifier-case-ts",
+      "path": "script/agent/config.ts",
+      "code": "typescript-snake-case-binding-name",
+      "message": "default_model"
+    },
+    {
+      "rule": "rules/code/identifier-case-ts",
+      "path": "script/agent/config.ts",
+      "code": "typescript-snake-case-binding-name",
+      "message": "drop_env"
+    },
+    {
+      "rule": "rules/code/identifier-case-ts",
+      "path": "script/agent/config.ts",
+      "code": "typescript-snake-case-binding-name",
+      "message": "harness_key"
+    },
+    {
+      "rule": "rules/code/identifier-case-ts",
+      "path": "script/agent/config.ts",
+      "code": "typescript-snake-case-binding-name",
+      "message": "opencode_base_url"
+    },
+    {
+      "rule": "rules/code/identifier-case-ts",
+      "path": "script/agent/config.ts",
+      "code": "typescript-snake-case-binding-name",
+      "message": "opencode_id"
+    },
+    {
+      "rule": "rules/code/identifier-case-ts",
+      "path": "script/agent/config.ts",
+      "code": "typescript-snake-case-binding-name",
+      "message": "opencode_models"
+    },
+    {
+      "rule": "rules/code/identifier-case-ts",
+      "path": "script/agent/config.ts",
+      "code": "typescript-snake-case-binding-name",
+      "message": "opencode_npm"
+    },
+    {
+      "rule": "rules/code/identifier-case-ts",
+      "path": "script/agent/config.ts",
+      "code": "typescript-snake-case-binding-name",
+      "message": "opencode_stop_on_429"
+    },
+    {
+      "rule": "rules/code/identifier-case-ts",
+      "path": "script/agent/config.ts",
+      "code": "typescript-snake-case-binding-name",
+      "message": "provider_key"
+    },
+    {
+      "rule": "rules/code/identifier-case-ts",
+      "path": "script/agent/config.ts",
+      "code": "typescript-snake-case-binding-name",
+      "message": "require_infisical"
+    },
+    {
+      "rule": "rules/code/identifier-case-ts",
+      "path": "script/agent/config.ts",
+      "code": "typescript-snake-case-binding-name",
+      "message": "require_model"
+    },
+    {
+      "rule": "rules/code/identifier-case-ts",
+      "path": "script/agent/config.ts",
+      "code": "typescript-snake-case-binding-name",
+      "message": "route_models"
+    },
+    {
+      "rule": "rules/code/identifier-case-ts",
+      "path": "script/agent/plan.ts",
+      "code": "typescript-snake-case-binding-name",
+      "message": "require_cred"
+    },
+    {
+      "rule": "rules/code/identifier-case-ts",
+      "path": "script/agent/shortcuts.ts",
+      "code": "typescript-snake-case-binding-name",
+      "message": "harness_key"
+    },
+    {
+      "rule": "rules/code/identifier-case-ts",
+      "path": "script/agent/shortcuts.ts",
+      "code": "typescript-snake-case-binding-name",
+      "message": "provider_key"
+    },
+    {
+      "rule": "rules/code/registered-abbreviations-ts",
+      "path": "script/agent.quality.test.ts",
+      "code": "typescript-registered-long-form-token",
+      "message": "environment"
+    },
+    {
+      "rule": "rules/code/registered-abbreviations-ts",
+      "path": "script/agent.quality.test.ts",
+      "code": "typescript-registered-long-form-token",
+      "message": "localEnvironment"
+    },
+    {
+      "rule": "rules/code/registered-abbreviations-ts",
+      "path": "script/agent.windows.test.ts",
+      "code": "typescript-registered-long-form-token",
+      "message": "defaultEnvironment"
+    },
+    {
+      "rule": "rules/code/registered-abbreviations-ts",
+      "path": "script/agent/quality.ts",
+      "code": "typescript-registered-long-form-token",
+      "message": "ExecutionEnvironment"
+    },
+    {
+      "rule": "rules/code/registered-abbreviations-ts",
+      "path": "script/agent/quality.ts",
+      "code": "typescript-registered-long-form-token",
+      "message": "environment"
+    },
+    {
+      "rule": "rules/code/registered-abbreviations-ts",
+      "path": "script/agent/quality.ts",
+      "code": "typescript-registered-long-form-token",
+      "message": "localEnvironment"
+    },
+    {
+      "rule": "rules/code/registered-abbreviations-ts",
+      "path": "script/devices.ts",
+      "code": "typescript-registered-long-form-token",
+      "message": "defaultEnvironment"
+    },
+    {
+      "rule": "rules/code/registered-abbreviations-ts",
+      "path": "script/placement.test.ts",
+      "code": "typescript-registered-long-form-token",
+      "message": "environment"
+    },
+    {
+      "rule": "rules/code/registered-abbreviations-ts",
+      "path": "script/placement.ts",
+      "code": "typescript-registered-long-form-token",
+      "message": "environment"
+    }
+  ]
+}

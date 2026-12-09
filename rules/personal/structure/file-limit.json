@@ -60,6 +60,11 @@
       "path": "templates/**",
       "reason": "Template directories collect scaffold artifacts as a flat namespace.",
       "contract": "template collection convention"
+    },
+    {
+      "path": "skills/**",
+      "reason": "skills/ holds committed agent-managed links into .agents/skills/; its entries are the skill namespace contract owned by the Agent Skills lifecycle, not directory organization.",
+      "contract": "Agent Skills lifecycle link convention"
     }
   ],
   "examples": {
