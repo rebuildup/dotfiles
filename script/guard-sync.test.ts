@@ -2,7 +2,7 @@ import { afterEach, describe, expect, test } from "bun:test";
 import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { hashRulesDir, readAdoptionState, resolveConfigDir } from "./guard-sync.ts";
+import { check, hashRulesDir, readAdoptionState, resolveConfigDir } from "./guard-sync.ts";
 
 const cleanups: string[] = [];
 
@@ -78,5 +78,48 @@ describe("readAdoptionState", () => {
     const dir = tmp();
     writeFileSync(join(dir, "state.json"), "not json");
     expect(readAdoptionState(dir).adoption).toBe("pending");
+  });
+});
+
+describe("check", () => {
+  function fakeGuardBin(): string {
+    const bin = tmp();
+    writeFileSync(join(bin, "guard"), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+    return bin;
+  }
+
+  function checkEnv(configDir: string, pathDir: string): NodeJS.ProcessEnv {
+    return {
+      GUARD_CONFIG_DIR: configDir,
+      PATH: `${pathDir}:/usr/bin:/bin`,
+    } as NodeJS.ProcessEnv;
+  }
+
+  test("recorded pending adoption skips instead of failing", () => {
+    const dir = tmp();
+    writeFileSync(
+      join(dir, "state.json"),
+      JSON.stringify({
+        schema_version: 1,
+        adoption: "pending",
+        reason: "upstream rules catalog is not published yet",
+        updated_at: "t",
+      }),
+    );
+    expect(check(checkEnv(dir, fakeGuardBin()))).toBe(0);
+  });
+
+  test("missing state file with guard on PATH still fails", () => {
+    const dir = tmp();
+    expect(check(checkEnv(dir, fakeGuardBin()))).toBe(1);
+  });
+
+  test("managed adoption missing artifacts fails", () => {
+    const dir = tmp();
+    writeFileSync(
+      join(dir, "state.json"),
+      JSON.stringify({ schema_version: 1, adoption: "managed", reason: null, updated_at: "t" }),
+    );
+    expect(check(checkEnv(dir, fakeGuardBin()))).toBe(1);
   });
 });
