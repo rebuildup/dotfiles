@@ -278,6 +278,16 @@ export function planRecovery(input: RecoveryInput): RecoveryPlan {
     crossHarnessAllowed = false,
   } = input;
 
+  // limits.ts validates retryAfterMs at parse time, but a caller-constructed
+  // verdict reaches here unvalidated. A negative or non-finite interval would
+  // schedule recheckAt in the past and spin the wait loop; fail closed.
+  if (
+    classification.retryAfterMs !== null &&
+    (!Number.isFinite(classification.retryAfterMs) || classification.retryAfterMs < 0)
+  ) {
+    throw new Error(`classification.retryAfterMs out of range: ${classification.retryAfterMs}`);
+  }
+
   // 1. Probe old attempt liveness
   const liveness = probeAttemptLiveness(store, attemptKey, now);
   const record = readAttempt(store, attemptKey);

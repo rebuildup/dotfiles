@@ -61,7 +61,7 @@ function record(overrides: Record<string, unknown> = {}): ValidationRecord {
     sha: SHA,
     status: "pass",
     source: "ci",
-    environment: { os: "linux", wsl: false },
+    "environment": { os: "linux", wsl: false },
     at: FRESH_AT,
     note: null,
     ...overrides,
@@ -77,7 +77,7 @@ function gate(overrides: Record<string, unknown> = {}): QualityGateInput {
   return {
     currentSha: SHA,
     now: NOW,
-    localEnvironment: WSL_LINUX,
+    "localEnvironment": WSL_LINUX,
     sourceMutated: false,
     required: [{ kind: "unit", name: "bun-test-agent-router", os: null, native: false }],
     records: [envelope(record())],
@@ -154,7 +154,7 @@ describe("parseValidationRecord", () => {
   test("accepts a well-formed record", () => {
     const parsed = parseValidationRecord(envelope(record()), "t");
     expect(parsed.status).toBe("pass");
-    expect(parsed.environment).toEqual({ os: "linux", wsl: false });
+    expect(parsed["environment"]).toEqual({ os: "linux", wsl: false });
   });
 
   test("rejects unknown and missing fields", () => {
@@ -184,7 +184,7 @@ describe("parseValidationRecord", () => {
 
   test("rejects the WSL-as-Windows misreport at parse time", () => {
     expect(() =>
-      parseValidationRecord(envelope(record({ environment: { os: "windows", wsl: true } })), "t"),
+      parseValidationRecord(envelope(record({ "environment": { os: "windows", wsl: true } })), "t"),
     ).toThrow(ContractError);
     expect(() => parseEnv({ os: "windows", wsl: true }, "t")).toThrow(ContractError);
   });
@@ -277,7 +277,7 @@ describe("evaluateQualityGate", () => {
     const honest = evaluateQualityGate(
       gate({
         required: [{ kind: "native", name: "windows-agent-tests", os: "windows", native: true }],
-        records: [envelope(record({ name: "windows-agent-tests", environment: WSL_LINUX }))],
+        records: [envelope(record({ name: "windows-agent-tests", "environment": WSL_LINUX }))],
       }),
     );
     expect(honest.passed).toBe(false);
@@ -287,7 +287,7 @@ describe("evaluateQualityGate", () => {
       gate({
         required: [{ kind: "native", name: "windows-agent-tests", os: "windows", native: true }],
         records: [
-          envelope(record({ name: "windows-agent-tests", source: "local-run", environment: WINDOWS_NATIVE })),
+          envelope(record({ name: "windows-agent-tests", source: "local-run", "environment": WINDOWS_NATIVE })),
         ],
       }),
     );
@@ -328,7 +328,7 @@ describe("evaluateQualityGate", () => {
     expect(evaluateQualityGate(gate()).passed).toBe(true);
     // A claimed LOCAL run must have run on THIS host.
     const d = evaluateQualityGate(
-      gate({ records: [envelope(record({ source: "local-run", environment: { os: "linux", wsl: false } }))] }),
+      gate({ records: [envelope(record({ source: "local-run", "environment": { os: "linux", wsl: false } }))] }),
     );
     expect(d.passed).toBe(false);
   });

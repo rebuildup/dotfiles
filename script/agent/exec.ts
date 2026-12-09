@@ -8,13 +8,18 @@
  */
 
 import { constants as osConstants } from "node:os";
-import { accessSync, constants as fsConstants, existsSync } from "node:fs";
+import { accessSync, constants as fsConstants, existsSync, lstatSync, readdirSync } from "node:fs";
+
+import { Buffer } from "node:buffer";
+import { randomBytes } from "node:crypto";
+import { createServer } from "node:net";
 import { join } from "node:path";
 import { isPlainObject } from "./contract.ts";
 import { AgentError, EXIT_RUNTIME } from "./errors.ts";
 import { guardOmpCredentialSource, guardOmpImplicitSwitch } from "./omp.ts";
 import { IS_WINDOWS, which } from "./util.ts";
 import { dotfilesRepoRoot } from "./util.ts";
+import { resolveMaceParticipantId } from "./mace-participant.ts";
 import type { Plan } from "./plan.ts";
 
 // argv-safe assign marker handled inside the child stage: only the model id
@@ -32,6 +37,8 @@ export const PLUGIN_MARKER = "@@opencode-plugin:";
 // distinct from a bare `@` so real model ids that start with `@`
 // (e.g. Cloudflare's `@cf/...`) pass through as literal values.
 export const CRED_MARKER = "@@cred:";
+export const PARTICIPANT_MARKER = "@@mace-participant:";
+export const OPENCODE_SERVER_MARKER = "@@opencode-server-url@@";
 
 export function withSecretsPath(): string {
   return (
@@ -133,6 +140,11 @@ export async function runInherited(cmd: string[], env?: Record<string, string | 
     return number ? 128 + number : 1;
   }
   return child.exitCode ?? 0;
+}
+
+function signalExitCode(signal: NodeJS.Signals): number {
+  const number = SIGNAL_NUMBERS[signal];
+  return number ? 128 + number : 1;
 }
 
 export function needsInjection(plan: Plan): boolean {
@@ -237,6 +249,326 @@ function readInlineConfig(env: Record<string, string>, name: string): Record<str
   return {};
 }
 
+/** Numeric compare for version directory names like "1.0.1": a plain
+ * string sort would rank "9.9.0" above "10.0.0". */
+function compareVersions(a: string, b: string): number {
+  const parts = (v: string) => v.split(/[.-]/).map((p) => (/^\d+$/.test(p) ? Number(p) : -1));
+  const ka = parts(a);
+  const kb = parts(b);
+  for (let i = 0; i < Math.max(ka.length, kb.length); i++) {
+    const d = (ka[i] ?? 0) - (kb[i] ?? 0);
+    if (d !== 0) return d;
+  }
+  return 0;
+}
+
+/** The newest version the managed mise install actually provides.
+ *
+ * Alias directories (`latest`, `0.6`, `global`) are symlinks and must
+ * not count as a second version. */
+function managedSkillGraphVersion(): string | undefined {
+  const data = process.env.MISE_DATA_DIR ||
+    join(process.env.XDG_DATA_HOME || join(process.env.HOME || "", ".local", "share"), "mise");
+  const root = join(data, "installs", "github-rebuildup-skill-graph");
+  if (!existsSync(root)) return undefined;
+  let names: string[];
+  try {
+    names = readdirSync(root);
+  } catch {
+    return undefined;
+  }
+  const versions = names
+    .filter((name) => {
+      // lstat follows no links: a symlinked alias (latest, 0.6, global)
+      // is not a directory here and must not count as a second version.
+      const stat = /^\d/.test(name) ? lstatSync(join(root, name), { throwIfNoEntry: false }) : undefined;
+      return stat?.isDirectory() === true;
+    })
+    .sort(compareVersions);
+  return versions[versions.length - 1];
+}
+
+/** The skill-graph candidate a machine is trialling, if one is installed.
+ *
+ * pc-setup installs a release candidate under the state directory
+ * (rebuildup/pc-setup#445). The agent must run THAT binary while it is
+ * under trial, and SKILL_GRAPH_BIN is the contract the hook honours
+ * (rebuildup/skill-graph#600) — so the launch route points the hook at
+ * it. The newest version wins: a candidate is replaced, not accumulated.
+ * And it only wins while it is strictly newer than the managed install —
+ * once a published release catches up, the managed path takes over again
+ * so a stale candidate can never shadow a later update.
+ */
+export function skillGraphCandidate(): string | undefined {
+  const root = join(
+    process.env.XDG_STATE_HOME || join(process.env.HOME || "", ".local", "state"),
+    "pc-setup",
+    "skill-graph-candidate",
+  );
+  if (!existsSync(root)) return undefined;
+  let versions: string[];
+  try {
+    versions = readdirSync(root);
+  } catch {
+    return undefined;
+  }
+  const newest = versions
+    .filter((name) => existsSync(join(root, name, "skill-graph")))
+    .sort(compareVersions)
+    .pop();
+  if (!newest) return undefined;
+  const stable = managedSkillGraphVersion();
+  if (stable && compareVersions(newest, stable) <= 0) return undefined;
+  const binary = join(root, newest, "skill-graph");
+  return existsSync(binary) ? binary : undefined;
+}
+
+const PRIVATE_SERVER_START_TIMEOUT_MS = 12_000;
+const PRIVATE_SERVER_POLL_INTERVAL_MS = 100;
+
+interface PrivateOpenCodeServer {
+  child: Bun.Subprocess;
+  url: string;
+  /** True when the server was launched through the cmd.exe batch-shim
+   * wrapper, so `child.pid` is the shim and the serving pid is a
+   * descendant. */
+  viaBatchShim: boolean;
+}
+
+async function availableLoopbackPort(): Promise<number> {
+  const server = createServer();
+  return await new Promise<number>((resolve, reject) => {
+    server.once("error", reject);
+    server.listen(0, "127.0.0.1", () => {
+      const address = server.address();
+      if (!address || typeof address === "string") {
+        server.close();
+        reject(new AgentError("could not allocate a loopback port for OpenCode", EXIT_RUNTIME));
+        return;
+      }
+      const port = address.port;
+      server.close((error) => {
+        if (error) reject(new AgentError("could not release the OpenCode loopback port", EXIT_RUNTIME));
+        else resolve(port);
+      });
+    });
+  });
+}
+
+function delay(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+async function startPrivateOpenCodeServer(
+  resolvedCmd: string,
+  env: Record<string, string>,
+): Promise<PrivateOpenCodeServer> {
+  const port = await availableLoopbackPort();
+  const password = env["OPENCODE_PASSWORD"] || env["OPENCODE_SERVER_PASSWORD"] || randomBytes(32).toString("hex");
+  env["OPENCODE_PASSWORD"] = password;
+  const serverEnv = { ...env };
+  const cmd = launchArgv(resolvedCmd, ["serve", "--hostname", "127.0.0.1", "--port", String(port)], serverEnv);
+  let child: Bun.Subprocess;
+  try {
+    child = Bun.spawn({ cmd, env: serverEnv, stdin: "ignore", stdout: "ignore", stderr: "ignore" });
+  } catch {
+    throw new AgentError("could not start the private OpenCode server", EXIT_RUNTIME);
+  }
+  return { child, url: "http://127.0.0.1:" + port, viaBatchShim: isBatchShim(resolvedCmd) };
+}
+
+async function waitForPrivateOpenCodeServer(
+  server: PrivateOpenCodeServer,
+  password: string,
+): Promise<void> {
+  const deadline = Date.now() + PRIVATE_SERVER_START_TIMEOUT_MS;
+  const authorization = "Basic " + Buffer.from("opencode:" + password).toString("base64");
+  while (Date.now() < deadline) {
+    if (server.child.exitCode !== null) {
+      throw new AgentError(
+        "private OpenCode server exited before readiness (exit " + server.child.exitCode + ")",
+        EXIT_RUNTIME,
+      );
+    }
+    try {
+      const response = await fetch(server.url + "/api/info", {
+        headers: { Authorization: authorization },
+        signal: AbortSignal.timeout(750),
+      });
+      if (response.ok) {
+        const body: unknown = await response.json().catch(() => undefined);
+        // /api/info reports the serving pid and bound urls. A pid equal to
+        // the spawned child proves the endpoint is our private server, not
+        // a squatter that won the port race (dotfiles#335). Two cases cannot
+        // use pid equality: older opencode builds omit pid, and a Windows
+        // batch-shim launch makes the serving process a descendant of the
+        // cmd.exe child. For those, ownership is proven by an
+        // unauthenticated probe instead: our server demands the readiness
+        // credential, so only the process holding our password answers 401;
+        // a foreign endpoint either rejects our credential (never reaching
+        // this branch) or answers the probe with something else.
+        const pid =
+          isPlainObject(body) && typeof body["pid"] === "number" ? body["pid"] : undefined;
+        let owned = pid === server.child.pid;
+        if (!owned) {
+          if (pid !== undefined && !server.viaBatchShim) {
+            throw new AgentError(
+              "private OpenCode endpoint is not the spawned server (pid " + pid + ")",
+              EXIT_RUNTIME,
+            );
+          }
+          const probeStatus = await fetch(server.url + "/api/info", {
+            signal: AbortSignal.timeout(750),
+          })
+            .then((probe) => probe.status)
+            .catch(() => 0);
+          if (probeStatus === 0) {
+            // Inconclusive probe: keep polling rather than deciding.
+          } else if (probeStatus !== 401) {
+            throw new AgentError(
+              "private OpenCode endpoint does not demand the readiness credential (probe HTTP " +
+                probeStatus +
+                ")",
+              EXIT_RUNTIME,
+            );
+          } else {
+            owned = true;
+          }
+        }
+        if (!owned) {
+          await delay(PRIVATE_SERVER_POLL_INTERVAL_MS);
+          continue;
+        }
+        const urls = isPlainObject(body) ? body["urls"] : undefined;
+        if (Array.isArray(urls) && urls.length > 0 && !urls.includes(server.url)) {
+          throw new AgentError(
+            "private OpenCode server reports unexpected urls: " + urls.join(", "),
+            EXIT_RUNTIME,
+          );
+        }
+        return;
+      }
+      if (response.status === 401) {
+        throw new AgentError("private OpenCode server rejected its local readiness credential", EXIT_RUNTIME);
+      }
+      if (response.status < 500) {
+        throw new AgentError(
+          "private OpenCode server readiness returned HTTP " + response.status,
+          EXIT_RUNTIME,
+        );
+      }
+    } catch (error) {
+      if (error instanceof AgentError) throw error;
+    }
+    await delay(PRIVATE_SERVER_POLL_INTERVAL_MS);
+  }
+  throw new AgentError("private OpenCode server did not become ready within 12 seconds", EXIT_RUNTIME);
+}
+
+function killExactPrivateOpenCodeChild(child: Bun.Subprocess, signal: NodeJS.Signals): void {
+  try {
+    child.kill(signal);
+  } catch {
+    // already gone
+  }
+}
+
+function tryKillPrivateOpenCodeTree(child: Bun.Subprocess): boolean {
+  if (process.platform !== "win32" || child.exitCode !== null) return false;
+  try {
+    const result = Bun.spawnSync({
+      cmd: ["taskkill.exe", "/PID", String(child.pid), "/T", "/F"],
+      stdin: "ignore",
+      stdout: "ignore",
+      stderr: "ignore",
+      timeout: 1_500,
+    });
+    return result.exitCode === 0;
+  } catch {
+    return false;
+  }
+}
+
+function forwardSignalsToPrivateServer(
+  child: Bun.Subprocess,
+  onTerminationRequest: (signal: NodeJS.Signals) => void,
+): () => void {
+  const isWin = process.platform === "win32";
+  let windowsTreeTerminationAttempted = false;
+  const terminate = (signal: NodeJS.Signals) => {
+    if (!isWin) return killExactPrivateOpenCodeChild(child, signal);
+    if (windowsTreeTerminationAttempted) {
+      return killExactPrivateOpenCodeChild(child, signal);
+    }
+    windowsTreeTerminationAttempted = true;
+    if (!tryKillPrivateOpenCodeTree(child)) {
+      killExactPrivateOpenCodeChild(child, signal);
+      console.error(
+        "agent: warning: Windows OpenCode server tree cleanup via taskkill was not confirmed; " +
+        "fell back to the exact child handle",
+      );
+    }
+  };
+  const handlers = new Map<NodeJS.Signals, () => void>();
+  for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"] as NodeJS.Signals[]) {
+    const handler = () => {
+      onTerminationRequest(signal);
+      terminate(signal);
+    };
+    handlers.set(signal, handler);
+    process.on(signal, handler);
+  }
+  const onExit = () => {
+    terminate("SIGKILL");
+  };
+  process.once("exit", onExit);
+  return () => {
+    for (const [signal, handler] of handlers) process.off(signal, handler);
+    process.off("exit", onExit);
+  };
+}
+
+async function stopPrivateOpenCodeServer(child: Bun.Subprocess): Promise<void> {
+  if (child.exitCode !== null) return;
+  let cleanupSuccessful = true;
+  if (IS_WINDOWS) {
+    // OpenCode may be launched through an npm .cmd shim. Kill only the process
+    // tree rooted at the exact server child created above, never the shared service.
+    const treeStopped = tryKillPrivateOpenCodeTree(child);
+    if (!treeStopped) {
+      // Keep the exact child handle as a bounded fallback if taskkill fails.
+      cleanupSuccessful = false;
+      killExactPrivateOpenCodeChild(child, "SIGTERM");
+      const stopped = await Promise.race([child.exited.then(() => true), delay(1_000).then(() => false)]);
+      if (!stopped) {
+        killExactPrivateOpenCodeChild(child, "SIGKILL");
+        const forceStopped = await Promise.race([child.exited.then(() => true), delay(500).then(() => false)]);
+        cleanupSuccessful = forceStopped;
+      }
+    } else {
+      const stopped = await Promise.race([child.exited.then(() => true), delay(1_500).then(() => false)]);
+      if (!stopped) {
+        killExactPrivateOpenCodeChild(child, "SIGTERM");
+        const gracefulStopped = await Promise.race([child.exited.then(() => true), delay(1_000).then(() => false)]);
+        if (!gracefulStopped) {
+          killExactPrivateOpenCodeChild(child, "SIGKILL");
+          cleanupSuccessful = await Promise.race([child.exited.then(() => true), delay(500).then(() => false)]);
+        }
+      }
+    }
+  } else {
+    killExactPrivateOpenCodeChild(child, "SIGTERM");
+    const stopped = await Promise.race([child.exited.then(() => true), delay(1_000).then(() => false)]);
+    if (!stopped) {
+      killExactPrivateOpenCodeChild(child, "SIGKILL");
+    }
+  }
+  await Promise.race([child.exited, delay(1_500)]);
+  if (!cleanupSuccessful) {
+    console.error("agent: warning: private OpenCode server cleanup was not fully successful");
+  }
+}
+
 export async function finalize(plan: ExecStagePlan): Promise<number> {
   const baseline = new Set(plan.baseline ?? Object.keys(process.env));
   const keep = plan.keep;
@@ -255,6 +587,14 @@ export async function finalize(plan: ExecStagePlan): Promise<number> {
     } else {
       env[name] = value;
     }
+  }
+
+  // A candidate under trial runs instead of the installed release. An
+  // explicit SKILL_GRAPH_BIN in the environment wins: it is the owner's
+  // own choice.
+  if (!env.SKILL_GRAPH_BIN) {
+    const candidate = skillGraphCandidate();
+    if (candidate) env.SKILL_GRAPH_BIN = candidate;
   }
 
   for (const name of plan.unset) {
@@ -339,6 +679,11 @@ export async function finalize(plan: ExecStagePlan): Promise<number> {
         throw new AgentError(`missing credential ${source} for ${name}`, EXIT_RUNTIME);
       }
       env[name] = resolved;
+    } else if (value.startsWith(PARTICIPANT_MARKER)) {
+      const harness = value.slice(PARTICIPANT_MARKER.length);
+      const participantId = resolveMaceParticipantId(harness, env);
+      if (participantId) env[name] = participantId;
+      else delete env[name];
     } else {
       env[name] = value;
     }
@@ -352,7 +697,37 @@ export async function finalize(plan: ExecStagePlan): Promise<number> {
       EXIT_RUNTIME
     );
   }
-  return runInherited(launchArgv(resolvedCmd, command.slice(1), env), env);
+  const serverMarkers = command.flatMap((arg, index) => arg === OPENCODE_SERVER_MARKER ? [index] : []);
+  if (serverMarkers.length > 1) {
+    throw new AgentError("internal: multiple private OpenCode server markers", EXIT_RUNTIME);
+  }
+  if (serverMarkers.length === 0) {
+    return runInherited(launchArgv(resolvedCmd, command.slice(1), env), env);
+  }
+
+  let privateServer: PrivateOpenCodeServer | undefined;
+  let removeSignalHandlers: (() => void) | undefined;
+  let terminationSignal: NodeJS.Signals | undefined;
+  try {
+    privateServer = await startPrivateOpenCodeServer(resolvedCmd, env);
+    removeSignalHandlers = forwardSignalsToPrivateServer(privateServer.child, (signal) => {
+      terminationSignal = signal;
+    });
+    try {
+      await waitForPrivateOpenCodeServer(privateServer, env["OPENCODE_PASSWORD"]);
+    } catch (error) {
+      if (terminationSignal) return signalExitCode(terminationSignal);
+      throw error;
+    }
+    if (terminationSignal) return signalExitCode(terminationSignal);
+    const launchCommand = command.map((arg) =>
+      arg === OPENCODE_SERVER_MARKER ? privateServer!.url : arg,
+    );
+    return await runInherited(launchArgv(resolvedCmd, launchCommand.slice(1), env), env);
+  } finally {
+    if (privateServer) await stopPrivateOpenCodeServer(privateServer.child);
+    removeSignalHandlers?.();
+  }
 }
 
 interface ExecStagePlan {

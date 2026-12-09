@@ -19,5 +19,6 @@ infisical-keyring/
 *.sops.yaml
 secrets/
 node_modules/
+.mace/
 __pycache__/
 *.pyc

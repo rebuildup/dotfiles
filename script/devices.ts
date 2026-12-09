@@ -93,6 +93,20 @@ export function renderSSH(nodes:Device[],home:string):string {
  return marker+nodes.flatMap(n=>[sshBlock(n,home,`device-${n.id}`,false),sshBlock(n,home,`rex-${n.id}`,true)]).join('\n')+'\nHost *\n';
 }
 export class IdentityMismatch extends Error {}
+// A failure that the other machine's state explains: it is down, its SSH
+// service is not ready yet, or the path to it is not available at the moment.
+// The next sync retries, so it must not be reported as a permanent anomaly.
+const TRANSIENT_FAILURE_PATTERNS:RegExp[]=[
+ /Connection timed out/i,/Connection refused/i,/No route to host/i,/Network is unreachable/i,
+ /kex_exchange_identification/i,/Connection reset by peer/i,/Operation timed out/i,
+ /Could not resolve hostname/i,/Temporary failure in name resolution/i,
+];
+export function isTransientDeviceFailure(text:string):boolean{
+ return TRANSIENT_FAILURE_PATTERNS.some(p=>p.test(text));
+}
+// The exit code a caller uses to tell "retry later" from "a human has to act".
+export const TRANSIENT_DEVICE_EXIT_CODE=75;
+export class TransientDeviceError extends Error {}
 export function assertIdentity(n:Device,output:string){
  const lines=output.trim().split(/\r?\n/).map(s=>s.trim());
  const os={linux:'Linux',macos:'Darwin',windows:'Windows'}[n.os];
@@ -105,7 +119,7 @@ function providerArgs(){
  const project=get('INFISICAL_PROJECT_ID'),env=get('INFISICAL_ENVIRONMENT'),domain=get('INFISICAL_API_URL');
  const binding:unknown=JSON.parse(readFileSync(join(root,'.infisical.json'),'utf8'));
  const bw=isPlainObject(binding)?binding:{};
- if(bw.workspaceId!==project||bw.defaultEnvironment!==env)throw Error('Infisical binding mismatch');
+ if(bw.workspaceId!==project||bw["defaultEnvironment"]!==env)throw Error('Infisical binding mismatch');
  return [`--domain=${domain}`,`--projectId=${project}`,`--env=${env}`,'--path=/devices','--silent'];
 }
 function run(args:string[],timeout=30000):string{
@@ -116,12 +130,18 @@ function run(args:string[],timeout=30000):string{
   const fo=openSync(out,'w'),fe=openSync(err,'w');
   try{
    const p=Bun.spawnSync(args,{stdin:'ignore',stdout:fo,stderr:fe,timeout});
-   if(p.exitCode!==0)throw Error(`${args[0]} ${args[1]} failed: ${readFileSync(err,'utf8').trim()||'timeout or nonzero exit'}`);
+   if(p.exitCode!==0){
+    const detail=p.exitedDueToTimeout?`Operation timed out after ${timeout}ms`:readFileSync(err,'utf8').trim()||`exit code ${p.exitCode} with no stderr output`;
+    throw Error(`${args[0]} ${args[1]} failed: ${detail}`);
+   }
    return readFileSync(out,'utf8');
   }finally{closeSync(fo);closeSync(fe);rmSync(dir,{recursive:true,force:true});}
  }
  const p=Bun.spawnSync(args,{stdin:'ignore',stdout:'pipe',stderr:'pipe',timeout});
- if(p.exitCode!==0)throw Error(`${args[0]} ${args[1]} failed: ${p.stderr.toString().trim()||'timeout or nonzero exit'}`);
+ if(p.exitCode!==0){
+  const detail=p.exitedDueToTimeout?`Operation timed out after ${timeout}ms`:p.stderr.toString().trim()||`exit code ${p.exitCode} with no stderr output`;
+  throw Error(`${args[0]} ${args[1]} failed: ${detail}`);
+ }
  return p.stdout.toString();
 }
 function readRegistry():Device[]{
@@ -274,10 +294,10 @@ function requireSession(n:Device,home:string){
 // down); `rejected` = registry, identity or profile policy refused the
 // device. Other devices still sync either way; the sync exits non-zero so
 // the partial state is never mistaken for fully converged.
-function syncFailureKind(e:unknown):'unavailable'|'rejected'{
+export function syncFailureKind(e:unknown):'unavailable'|'rejected'{
  if(e instanceof IdentityMismatch)return 'rejected';
  const msg=String(e).replace(/^Error: /,'');
- if(/^(ssh|herdr) \S+ failed/.test(msg)||msg.includes('start Herdr locally first'))return 'unavailable';
+ if(/^ssh \S+ failed/.test(msg)||msg.includes('start Herdr locally first'))return 'unavailable';
  return 'rejected';
 }
 function sync(nodes:Device[],home:string,state:string){
@@ -315,7 +335,11 @@ function sync(nodes:Device[],home:string,state:string){
  for(const n of nodes){
   if(profiles().some(p=>p.target===`device-${n.id}` && p.id!==owned[n.id]?.profileId))throw Error(`${n.id}: foreign SSH target collision; refusing config update`);
  }
- installSSH(nodes,home);let failed=false;
+ installSSH(nodes,home);
+ // The failures are classified: a machine that is temporarily unreachable is
+ // retried by the next sync, while a permanent anomaly needs a human. Both
+ // classes are reported so the caller can tell them apart.
+ const transient:string[]=[],permanent:string[]=[];
  for(const n of nodes){
   if(isLocal(n,local)){console.log(`${n.id}: Local`);continue;}
   try{
@@ -329,12 +353,14 @@ function sync(nodes:Device[],home:string,state:string){
    if(added.length!==1)throw Error('unexpected Herdr registration result');
    owned[n.id]={profileId:added[0].id,node:n};saveOwned(file,owned); console.log(`${n.id}: registered`);
   }catch(e){
+   const detail=`${n.id}: ${String(e)}`;
    const kind=syncFailureKind(e);
-   if(e instanceof IdentityMismatch&&owned[n.id]?.profileId){try{run(['herdr','machine','disable',owned[n.id].profileId]);}catch(disableError){console.error(String(disableError));}}
-   console.error(`${n.id}: ${kind} — ${String(e)}`);failed=true;
+   if(e instanceof IdentityMismatch && owned[n.id]?.profileId){try{run(['herdr','machine','disable',owned[n.id].profileId]);}catch(disableError){console.error(String(disableError));}}
+   console.error(`${n.id}: ${kind} — ${String(e)}`);
+   if(kind==='unavailable' && isTransientDeviceFailure(detail)) transient.push(detail); else permanent.push(detail);
   }
  }
- return !failed;
+ return {transient,permanent};
 }
 export async function main(args=process.argv.slice(2)){
  const [cmd,...rest]=args,home=homedir(),state=join(home,'.local/state/dotfiles/devices');
@@ -362,7 +388,13 @@ export async function main(args=process.argv.slice(2)){
    if(rest.length!==1||!nodes.some(n=>n.id===rest[0]))throw Error('unknown device');
    run(['infisical','secrets','delete',secretName(rest[0]),...providerArgs()]);console.log('removed from Infisical; run devices sync on clients');return;
   }
-  if(cmd==='sync'){if(rest.length)throw Error('sync takes no arguments');if(!sync(nodes,home,state))throw Error('some devices unavailable or rejected; no fallback');return;}
+  if(cmd==='sync'){
+   if(rest.length)throw Error('sync takes no arguments');
+   const result=sync(nodes,home,state);
+   if(result.permanent.length)throw Error(`devices rejected or misconfigured: ${[...result.permanent,...result.transient].join('; ')}`);
+   if(result.transient.length)throw new TransientDeviceError(`devices temporarily unreachable: ${result.transient.join('; ')}; retry on the next run`);
+   return;
+  }
   if(rest.length!==1)throw Error(`usage: devices ${cmd} ID`);
   const n=nodes.find(n=>n.id===rest[0]);if(!n)throw Error('unknown device');
   // Connecting never mutates profiles or probes unrelated endpoints.
@@ -373,4 +405,7 @@ export async function main(args=process.argv.slice(2)){
   rmSync(join(lock,'pid'));rmdirSync(lock);held=false;const p=Bun.spawn(command,{stdin:'inherit',stdout:'inherit',stderr:'inherit'});process.exitCode=await p.exited;
  }finally{if(held&&existsSync(lock)){rmSync(join(lock,'pid'));rmdirSync(lock);}}
 }
-if(import.meta.main)main().catch(e=>{console.error(String(e));process.exitCode=1;});
+if(import.meta.main)main().catch(e=>{
+ console.error(String(e));
+ process.exitCode=e instanceof TransientDeviceError?TRANSIENT_DEVICE_EXIT_CODE:1;
+});

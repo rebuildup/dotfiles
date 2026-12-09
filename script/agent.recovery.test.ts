@@ -383,6 +383,26 @@ describe("planRecovery", () => {
     expect(plan.recheckAt).not.toBeNull();
   });
 
+  test("rejects a negative retry-after interval instead of scheduling a past recheck", () => {
+    const store = newStore("plan-rl-neg");
+    initAttempt(store, KEY, { now: NOW });
+    const lease = acquireLease(store, KEY, "w1", { now: NOW, leaseMs: 60_000 });
+    releaseLease(store, lease, NOW);
+
+    expect(() => planRecovery(baseInput({
+      store,
+      classification: {
+        category: "rate-limit",
+        observedAt: "2026-11-12T12:00:00Z",
+        resetAt: null,
+        retryAfterMs: -1000,
+        exhausted: false,
+        reason: "HTTP 429: rate limited",
+        quotaScopeKey: null,
+      },
+    }))).toThrow("retryAfterMs out of range");
+  });
+
   test("blocked when circuit breaker open", () => {
     const store = newStore("plan-circuit");
     initAttempt(store, KEY, { now: NOW });

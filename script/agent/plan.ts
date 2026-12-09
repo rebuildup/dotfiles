@@ -18,7 +18,7 @@ import {
   type Provider,
   type Route,
 } from "./config.ts";
-import { CRED_MARKER, MODEL_MARKER, PLUGIN_MARKER, PROVIDER_MARKER } from "./exec.ts";
+import { CRED_MARKER, MODEL_MARKER, OPENCODE_SERVER_MARKER, PARTICIPANT_MARKER, PLUGIN_MARKER, PROVIDER_MARKER } from "./exec.ts";
 import { planOmp } from "./omp.ts";
 import { dotfilesRepoRoot } from "./util.ts";
 
@@ -91,7 +91,7 @@ export function buildPlan(
 
   const keep = new Set<string>();
   const copy: Array<[string, string]> = [];
-  const require_cred: Array<[string, string]> = [];
+  const requireCred: Array<[string, string]> = [];
   if (provider.anonymous) {
     // Credential-free endpoint: nothing to fetch, nothing to require, and no
     // credential env name is added to the keep-set. `require_cred` stays empty,
@@ -108,7 +108,7 @@ export function buildPlan(
     if (!envName || !secretName) throw new AgentError(`provider '${provider.key}' declares no credential`);
     keep.add(envName);
     keep.add(secretName);
-    require_cred.push([envName, secretName]);
+    requireCred.push([envName, secretName]);
     if (envName !== secretName) {
       // stage 2 copies the secret value into the env name the harness reads
       copy.push([envName, secretName]);
@@ -130,12 +130,14 @@ export function buildPlan(
     copy,
     unset: [],
     assign: [],
-    require_cred,
+    require_cred: requireCred,
     require_infisical: provider.require_infisical,
     omp_guard: null,
     drop: [...new Set([...config.drop_env, ...providerCreds])].sort(),
     baseline: null,
   };
+
+  plan.assign.push(["MACE_PARTICIPANT_ID", PARTICIPANT_MARKER + harness.key]);
 
   if (harness.adapter === "anthropic") {
     planAnthropic(plan, harness, provider, route, model);
@@ -255,25 +257,47 @@ function planOpencode(plan: Plan, harness: Harness, provider: Provider, model: s
     }
   }
 
-  // A running background `opencode` service loads config and credentials
-  // from ITS OWN environment, so without a private server both the model
-  // above and the provider credential would be ignored (verified: the
-  // service keeps answering with the global config model and reports
-  // "Model unavailable" for providers it never saw a key for). Force
-  // process-scoped `--standalone` unless the caller chose a server mode.
+  // The shared background service owns a different environment, so it cannot
+  // see this route's inline config or credentials. Start a private loopback
+  // server with this process environment and connect through its authenticated
+  // TCP API. Explicit server choices remain caller-owned.
   const passthru = plan.command.slice(1);
-  if (passthru.includes("--standalone") || passthru.includes("--server")) {
+  const optionBoundary = passthru.indexOf("--");
+  const routeOptions = optionBoundary < 0 ? passthru : passthru.slice(0, optionBoundary);
+  if (routeOptions.some((arg) => arg === "--standalone" || arg === "--server" || arg.startsWith("--server="))) {
+    return;
+  }
+  // OpenCode v2.4.5's root help, version, and completion options print and
+  // exit without opening a session, so they must not wait for a private server.
+  if (["--help", "-h", "--version", "-v", "--completions"].includes(passthru[0]) ||
+      passthru[0]?.startsWith("--completions=")) {
     return;
   }
   if (passthru.length > 0 && !passthru[0].startsWith("-")) {
     const subcommand = passthru[0];
     if (subcommand === "run" || subcommand === "mini") {
-      // subcommands that accept the flag
-      plan.command = [plan.command[0], subcommand, "--standalone", ...passthru.slice(1)];
+      // Subcommand help exits without opening a session, so it must not start
+      // the private server. Preserve help-looking text after the prompt marker.
+      const subcommandArgs = passthru.slice(1);
+      const optionEnd = subcommandArgs.indexOf("--");
+      const commandArgs = optionEnd < 0 ? subcommandArgs : subcommandArgs.slice(0, optionEnd);
+      if (commandArgs.some((arg) => arg === "--help" || arg === "-h")) {
+        return;
+      }
+      // Resumed sessions keep their saved model unless the command-level model is explicit.
+      const modelRef = `${provider.opencode_id}/${model}`;
+      plan.command = [
+        plan.command[0],
+        subcommand,
+        "--server",
+        OPENCODE_SERVER_MARKER,
+        "--model",
+        modelRef,
+        ...passthru.slice(1),
+      ];
     }
-    // other subcommands (models, auth, ...) do not launch a session and
-    // are passed through untouched
+    // Other subcommands (models, auth, ...) do not start a session.
     return;
   }
-  plan.command = [plan.command[0], "--standalone", ...passthru];
+  plan.command = [plan.command[0], "--server", OPENCODE_SERVER_MARKER, ...passthru];
 }

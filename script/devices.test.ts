@@ -1,5 +1,5 @@
 import {expect, test} from 'bun:test';
-import {validateNode, validateRegistry, renderSSH, assertIdentity,preflightSSH,installSSH,identityCommand,localInstance,includeDirective,managedIncludeState,replaceManagedInclude} from './devices';
+import {validateNode, validateRegistry, renderSSH, assertIdentity,preflightSSH,installSSH,identityCommand,localInstance,includeDirective,managedIncludeState,replaceManagedInclude,isTransientDeviceFailure,syncFailureKind,TRANSIENT_DEVICE_EXIT_CODE} from './devices';
 const node = {id:'wsl',label:'Ubuntu',os:'linux',instanceId:'306ab9474cff458ca563e7807ded1da5',host:'100.118.123.62',port:2222,user:'basic',hostKey:'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIB7vsV/ZP4V/Z1+MyVUCRAomZRpDsMWUm6A2rzOFv7ce',session:'default'};
 const node2 = {id:'hoody',label:'Hoody',os:'linux',instanceId:'aa11bb22cc33dd44ee55ff66aa77bb88',host:'hoody.example.ts.net',port:22,user:'root',hostKey:'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIB7vsV/ZP4V/Z1+MyVUCRAomZRpDsMWUm6A2rzOFv7cf',session:'hoody'};
 test('rejects SSH config and command injection before effects',()=>{
@@ -56,7 +56,7 @@ unixTest('real CLI sync is idempotent, isolates foreign profiles and rejects wro
  writeFileSync(db,JSON.stringify([foreign]));
  const prelude=`#!/usr/bin/env bun\nimport{readFileSync as read,writeFileSync as write,appendFileSync as append,existsSync}from'node:fs';\nconst args=process.argv.slice(2);append(${JSON.stringify(calls)},JSON.stringify(args)+'\\n');\n`;
  writeFileSync(join(bin,'infisical'),prelude+`if(!args.includes('--domain=https://secrets.rebuildup.dev/api')||!args.includes('--env=dev')||!args.includes('--path=/devices')||!args.includes('--include-imports=false')||!args.includes('--secret-overriding=false'))process.exit(1);console.log(read(${JSON.stringify(registry)},'utf8'));`,{mode:0o755});
- writeFileSync(join(bin,'ssh'),prelude+`const t=args.find(a=>/^device-/.test(a));const ids={'device-wsl':'Linux\\nbasic\\n306ab9474cff458ca563e7807ded1da5','device-hoody':'Linux\\nroot\\naa11bb22cc33dd44ee55ff66aa77bb88'};if(existsSync(${JSON.stringify(join(dir,'offline'))})||existsSync(${JSON.stringify(dir)}+'/offline-'+t))process.exit(255);console.log(args.at(-1).includes('status server')?'status: running':ids[t]);`,{mode:0o755});
+ writeFileSync(join(bin,'ssh'),prelude+`const t=args.find(a=>/^device-/.test(a));const ids={'device-wsl':'Linux\\nbasic\\n306ab9474cff458ca563e7807ded1da5','device-hoody':'Linux\\nroot\\naa11bb22cc33dd44ee55ff66aa77bb88'};if(existsSync(${JSON.stringify(join(dir,'offline'))})||existsSync(${JSON.stringify(dir)}+'/offline-'+t)){process.stderr.write('ssh: connect to host 100.0.0.1 port 22: Connection refused\\n');process.exit(255);}console.log(args.at(-1).includes('status server')?'status: running':ids[t]);`,{mode:0o755});
  writeFileSync(join(bin,'herdr'),prelude+`const f=${JSON.stringify(db)},p=JSON.parse(read(f,'utf8'));if(args[1]==='list')console.log(JSON.stringify(p));else if(args[1]==='add'){p.push({id:'managed-'+args[2],label:args.at(-1),target:args[2],session:args[4],enabled:true});write(f,JSON.stringify(p));}else if(args[1]==='remove')write(f,JSON.stringify(p.filter(x=>x.id!==args[2])));else if(args[1]==='disable'||args[1]==='enable'){p.find(x=>x.id===args[2]).enabled=args[1]==='enable';write(f,JSON.stringify(p));}else process.exit(1);`,{mode:0o755});
  // chmod explicitly: a leaked fs module mock from another test file can drop
  // the {mode} option, leaving the stubs non-executable (execvp then skips
@@ -77,11 +77,22 @@ unixTest('real CLI sync is idempotent, isolates foreign profiles and rejects wro
   expect(runSync(['check','wsl']).exitCode).toBe(0);
   expect(readFileSync(calls,'utf8')).not.toContain('"machine"');
   expect(readFileSync(calls,'utf8')).not.toContain('status server');
-  // An unreachable device is reported `unavailable` and must not block or
-  // disable the reachable device's registration.
+  // All known remotes are temporarily unreachable: preserve registrations and
+  // return the retryable status from #263.
+  writeFileSync(join(dir,'offline'),'');writeFileSync(calls,'');
+  const offlineRun=runSync();
+  expect(offlineRun.exitCode).toBe(TRANSIENT_DEVICE_EXIT_CODE);
+  expect(offlineRun.stderr.toString()).toContain('temporarily unreachable');
+  const offlineProfiles=JSON.parse(readFileSync(db,'utf8'));
+  expect(offlineProfiles.find((p:{target:string})=>p.target==='device-wsl')?.enabled).toBe(true);
+  expect(offlineProfiles.find((p:{target:string})=>p.target==='device-hoody')?.enabled).toBe(true);
+
+  // A reachable device still converges while a peer is only unavailable.
+  rmSync(join(dir,'offline'));
   writeFileSync(join(dir,'offline-device-wsl'),'');writeFileSync(calls,'');
-  const partial=runSync();expect(partial.exitCode).toBe(1);
+  const partial=runSync();expect(partial.exitCode).toBe(TRANSIENT_DEVICE_EXIT_CODE);
   expect(partial.stderr.toString()).toContain('wsl: unavailable');
+  expect(partial.stderr.toString()).toContain('temporarily unreachable');
   expect(partial.stdout.toString()).toContain('hoody: unchanged');
   const kept=JSON.parse(readFileSync(db,'utf8'));
   expect(kept.find((p:{target:string})=>p.target==='device-wsl')?.enabled).toBe(true);
@@ -97,7 +108,9 @@ unixTest('real CLI sync is idempotent, isolates foreign profiles and rejects wro
   interrupted.wsl.profileId='managed-device-wsl';writeFileSync(ownership,JSON.stringify(interrupted));
   expect(readFileSync(join(home,'.ssh/config'),'utf8').match(/Include/g)).toHaveLength(1);
   writeFileSync(registry,JSON.stringify([{secretKey:'DEVICE_WSL',secretValue:JSON.stringify({...node,instanceId:'00000000000000000000000000000000'})}]));
-  const mismatch=runSync();expect(mismatch.exitCode).toBe(1);expect(mismatch.stderr.toString()).toContain('instance mismatch');expect(mismatch.stderr.toString()).toContain('wsl: rejected');
+  const mismatch=runSync();expect(mismatch.exitCode).toBe(1);expect(mismatch.stderr.toString()).toContain('instance mismatch');
+  expect(mismatch.stderr.toString()).toContain('wsl: rejected');
+  expect(mismatch.stderr.toString()).toContain('rejected or misconfigured');
   expect(JSON.parse(readFileSync(db,'utf8'))).toEqual([foreign]);
   writeFileSync(registry,'null');expect(runSync().exitCode).toBe(0);
   expect(JSON.parse(readFileSync(db,'utf8'))).toEqual([foreign]);
@@ -194,4 +207,27 @@ unixTest('CRLF endings in a generated file are still recognized as managed',()=>
     installSSH([validateNode(node)],dir);
     expect(readFileSync(join(dir,'.ssh/devices_known_hosts'),'utf8').replaceAll('\r\n','\n')).toBe(`# Managed by dotfiles devices; source: Infisical /devices\ndevice-wsl ${node.hostKey}\n`);
   }finally{rmSync(dir,{recursive:true,force:true});}
+});
+
+test('a device failure is temporary only when the other machine explains it',()=>{
+ // Temporary: the other machine is down, not ready, or unreachable for now.
+ for(const text of [
+  'wsl: ssh -F failed: ssh: connect to host 100.0.0.1 port 22: Connection timed out',
+  'wsl: ssh -F failed: kex_exchange_identification: read: Connection reset by peer',
+  'wsl: ssh -F failed: ssh: connect to host 100.0.0.1 port 22: Connection refused',
+  'wsl: ssh -F failed: ssh: Could not resolve hostname wsl.tail: Name or service not known',
+  'wsl: ssh -F failed: Operation timed out after 30000ms',
+ ])expect(isTransientDeviceFailure(text)).toBe(true);
+ // Permanent: the identity, the key or the configuration is wrong. Retrying
+ // does not fix those, so they have to stay a hard failure.
+ for(const text of [
+  'wsl: OS/user/instance mismatch; refused',
+  'wsl: ssh -F failed: Host key verification failed',
+  'wsl: ssh -F failed: Permission denied (publickey)',
+  'wsl: ssh -F failed: exit code 255 with no stderr output',
+  'wsl: foreign target or label collision; no adoption',
+ ])expect(isTransientDeviceFailure(text)).toBe(false);
+ expect(syncFailureKind(new Error('herdr machine list failed: Operation timed out after 30000ms'))).toBe('rejected');
+ expect(syncFailureKind(new Error('ssh -F failed: Operation timed out after 30000ms'))).toBe('unavailable');
+ expect(TRANSIENT_DEVICE_EXIT_CODE).toBe(75);
 });

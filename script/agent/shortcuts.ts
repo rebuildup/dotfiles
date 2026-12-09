@@ -40,8 +40,8 @@ export function shortcutName(harnessKey: string, providerKey: string): string {
 export function shortcutMap(config: Config): Record<string, string> {
   const mapping: Record<string, string> = {};
   for (const key of Object.keys(config.routes)) {
-    const [harness_key, provider_key] = splitRouteKey(key);
-    mapping[shortcutName(harness_key, provider_key)] = key;
+    const [harnessKey, providerKey] = splitRouteKey(key);
+    mapping[shortcutName(harnessKey, providerKey)] = key;
   }
   return mapping;
 }

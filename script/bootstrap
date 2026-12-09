@@ -338,6 +338,13 @@ if ! command -v bun >/dev/null 2>&1; then
   printf 'missing required command: bun (install via mise; bun is required to compose ~/.claude/settings.json)\n' >&2
   exit 1
 fi
+# Refresh the CLI-owned registration, compose its live output into the
+# overlay, reconcile the overlay, then compose again. Keeping compose between
+# refresh and reconciliation prevents a split mixed group from being
+# re-imported as a whole (rebuildup/skill-graph#600).
+bash "$repo_root/script/skill-graph/overlay.sh" refresh
+bun "$repo_root/script/claude-settings.ts" compose
+bash "$repo_root/script/skill-graph/overlay.sh" reconcile
 bun "$repo_root/script/claude-settings.ts" compose
 
 # Adopt guard rules and the global pre-commit hook once the pc-setup-provisioned
