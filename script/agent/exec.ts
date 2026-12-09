@@ -347,7 +347,29 @@ async function waitForPrivateOpenCodeServer(
         headers: { Authorization: authorization },
         signal: AbortSignal.timeout(750),
       });
-      if (response.ok) return;
+      if (response.ok) {
+        const body: unknown = await response.json().catch(() => undefined);
+        // /api/info reports the serving pid and bound urls; requiring them
+        // to match the spawned child proves the endpoint is our private
+        // server, not a squatter that won the port race (dotfiles#335).
+        // Older opencode builds may not report pid/urls; keep the previous
+        // 2xx acceptance for them.
+        if (!isPlainObject(body) || typeof body["pid"] !== "number") return;
+        if (body["pid"] !== server.child.pid) {
+          throw new AgentError(
+            "private OpenCode endpoint is not the spawned server (pid " + body["pid"] + ")",
+            EXIT_RUNTIME,
+          );
+        }
+        const urls = body["urls"];
+        if (Array.isArray(urls) && urls.length > 0 && !urls.includes(server.url)) {
+          throw new AgentError(
+            "private OpenCode server reports unexpected urls: " + urls.join(", "),
+            EXIT_RUNTIME,
+          );
+        }
+        return;
+      }
       if (response.status === 401) {
         throw new AgentError("private OpenCode server rejected its local readiness credential", EXIT_RUNTIME);
       }
