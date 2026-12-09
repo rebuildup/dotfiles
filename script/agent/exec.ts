@@ -329,6 +329,10 @@ const PRIVATE_SERVER_POLL_INTERVAL_MS = 100;
 interface PrivateOpenCodeServer {
   child: Bun.Subprocess;
   url: string;
+  /** True when the server was launched through the cmd.exe batch-shim
+   * wrapper, so `child.pid` is the shim and the serving pid is a
+   * descendant. */
+  viaBatchShim: boolean;
 }
 
 async function availableLoopbackPort(): Promise<number> {
@@ -370,7 +374,7 @@ async function startPrivateOpenCodeServer(
   } catch {
     throw new AgentError("could not start the private OpenCode server", EXIT_RUNTIME);
   }
-  return { child, url: "http://127.0.0.1:" + port };
+  return { child, url: "http://127.0.0.1:" + port, viaBatchShim: isBatchShim(resolvedCmd) };
 }
 
 async function waitForPrivateOpenCodeServer(
@@ -393,19 +397,49 @@ async function waitForPrivateOpenCodeServer(
       });
       if (response.ok) {
         const body: unknown = await response.json().catch(() => undefined);
-        // /api/info reports the serving pid and bound urls; requiring them
-        // to match the spawned child proves the endpoint is our private
-        // server, not a squatter that won the port race (dotfiles#335).
-        // Older opencode builds may not report pid/urls; keep the previous
-        // 2xx acceptance for them.
-        if (!isPlainObject(body) || typeof body["pid"] !== "number") return;
-        if (body["pid"] !== server.child.pid) {
-          throw new AgentError(
-            "private OpenCode endpoint is not the spawned server (pid " + body["pid"] + ")",
-            EXIT_RUNTIME,
-          );
+        // /api/info reports the serving pid and bound urls. A pid equal to
+        // the spawned child proves the endpoint is our private server, not
+        // a squatter that won the port race (dotfiles#335). Two cases cannot
+        // use pid equality: older opencode builds omit pid, and a Windows
+        // batch-shim launch makes the serving process a descendant of the
+        // cmd.exe child. For those, ownership is proven by an
+        // unauthenticated probe instead: our server demands the readiness
+        // credential, so only the process holding our password answers 401;
+        // a foreign endpoint either rejects our credential (never reaching
+        // this branch) or answers the probe with something else.
+        const pid =
+          isPlainObject(body) && typeof body["pid"] === "number" ? body["pid"] : undefined;
+        let owned = pid === server.child.pid;
+        if (!owned) {
+          if (pid !== undefined && !server.viaBatchShim) {
+            throw new AgentError(
+              "private OpenCode endpoint is not the spawned server (pid " + pid + ")",
+              EXIT_RUNTIME,
+            );
+          }
+          const probeStatus = await fetch(server.url + "/api/info", {
+            signal: AbortSignal.timeout(750),
+          })
+            .then((probe) => probe.status)
+            .catch(() => 0);
+          if (probeStatus === 0) {
+            // Inconclusive probe: keep polling rather than deciding.
+          } else if (probeStatus !== 401) {
+            throw new AgentError(
+              "private OpenCode endpoint does not demand the readiness credential (probe HTTP " +
+                probeStatus +
+                ")",
+              EXIT_RUNTIME,
+            );
+          } else {
+            owned = true;
+          }
         }
-        const urls = body["urls"];
+        if (!owned) {
+          await delay(PRIVATE_SERVER_POLL_INTERVAL_MS);
+          continue;
+        }
+        const urls = isPlainObject(body) ? body["urls"] : undefined;
         if (Array.isArray(urls) && urls.length > 0 && !urls.includes(server.url)) {
           throw new AgentError(
             "private OpenCode server reports unexpected urls: " + urls.join(", "),
