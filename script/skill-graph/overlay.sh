@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# skill-graph-overlay.sh — keep ONE skill-graph registration, owned by the
+# skill-graph/overlay.sh — keep ONE skill-graph registration, owned by the
 # CLI.
 #
 # The Claude Code settings are composed from the shared baseline plus the
@@ -32,7 +32,7 @@ import json, os, re, shutil, subprocess, sys
 
 overlay_path, live_path, mode = sys.argv[1], sys.argv[2], sys.argv[3]
 if mode not in {"all", "refresh", "reconcile"}:
-    sys.stderr.write("usage: skill-graph-overlay.sh [all|refresh|reconcile]\n")
+    sys.stderr.write("usage: skill-graph/overlay.sh [all|refresh|reconcile]\n")
     sys.exit(2)
 
 RUNTIMES = ("claude-code", "codex", "opencode")

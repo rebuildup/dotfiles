@@ -204,7 +204,7 @@ export function resolveRequiredGates(
  * contradiction rejected at parse time — a WSL result can never be
  * misreported as a windows-native one.
  */
-export interface ExecutionEnvironment {
+export interface ExecutionEnv {
   os: MachineOS;
   wsl: boolean;
 }
@@ -244,14 +244,14 @@ export interface ValidationRecord {
   sha: string;
   status: ValidationStatus;
   source: ValidationSource;
-  environment: ExecutionEnvironment;
+  "environment": ExecutionEnv;
   /** ISO 8601 UTC timestamp of the run. */
   at: string;
   note: string | null;
 }
 
 /** Parse the environment block of a validation record. */
-export function parseEnv(raw: unknown, where: string): ExecutionEnvironment {
+export function parseEnv(raw: unknown, where: string): ExecutionEnv {
   if (!isPlainObject(raw)) {
     throw new ContractError("schema", `${where}: object expected`);
   }
@@ -308,7 +308,7 @@ export function parseValidationRecord(raw: unknown, where: string): ValidationRe
     sha,
     status,
     source,
-    environment: env,
+    "environment": env,
     at,
     note,
   };
@@ -326,7 +326,7 @@ export interface QualityGateInput {
   /** Maximum evidence age; defaults to the contract default (7 days). */
   maxEvidenceAgeMs?: number;
   /** Attested environment of the host evaluating the gate. */
-  localEnvironment: ExecutionEnvironment;
+  "localEnvironment": ExecutionEnv;
   /** True when the working tree changed after the candidate SHA was recorded. */
   sourceMutated: boolean;
   required: readonly RequiredGate[];
@@ -358,7 +358,7 @@ export function isRecordStale(at: string, now: number, maxAgeMs: number): boolea
 }
 
 /** True when the record's environment genuinely satisfies the gate's host requirement. */
-function satisfiesHost(gate: RequiredGate, env: ExecutionEnvironment): boolean {
+function satisfiesHost(gate: RequiredGate, env: ExecutionEnv): boolean {
   if (gate.os !== null && env.os !== gate.os) return false;
   if (gate.native && env.wsl) return false; // WSL never satisfies a native gate
   return true;
@@ -465,7 +465,7 @@ export function evaluateQualityGate(input: unknown): QualityDecision {
     }
     // A failing eligible run is a real failure; a pass can never be
     // cherry-picked around it.
-    const eligible = current.filter((r) => satisfiesHost(gate, r.environment));
+    const eligible = current.filter((r) => satisfiesHost(gate, r["environment"]));
     if (eligible.some((r) => r.status === "fail")) {
       failures.push({ name: gate.name, reason: "gate failed on the current SHA" });
       continue;
@@ -478,7 +478,7 @@ export function evaluateQualityGate(input: unknown): QualityDecision {
         // and same WSL-ness); anything else is a misreported environment
         // (e.g. a WSL run labelled as windows native).
         (r.source === "ci" ||
-          (r.environment.os === localEnv.os && r.environment.wsl === localEnv.wsl)),
+          (r["environment"].os === localEnv.os && r["environment"].wsl === localEnv.wsl)),
     );
     if (passing) {
       satisfied.push(gate.name);
