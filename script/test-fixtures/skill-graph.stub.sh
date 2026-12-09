@@ -18,7 +18,7 @@ if [ "${1:-}" = "adapter" ] && [ "${2:-}" = "status" ]; then
 fi
 
 if [ "${1:-}" = "adapter" ] && [ "${2:-}" = "enable" ]; then
-  printf 'enable %s\n' "${3:-}" >> "${SG_FAKE_LOG:-/dev/null}"
+  printf 'enable %s via %s\n' "${3:-}" "$0" >> "${SG_FAKE_LOG:-/dev/null}"
   if [ -n "${SG_FAKE_FAIL:-}" ]; then
     echo "adapter enable failed" >&2
     exit 1
