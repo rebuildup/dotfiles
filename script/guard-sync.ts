@@ -904,6 +904,15 @@ export function check(env: NodeJS.ProcessEnv = process.env): number {
       console.log("skip    guard rules check: guard not adopted and binary not on PATH");
       return 0;
     }
+    // A recorded pending adoption (upstream catalog unpublished, first fetch
+    // failed) is a legitimate not-yet-established state, not a defect — mirror
+    // the no-binary skip instead of failing until upstream publishes rules/.
+    // A missing state file means sync never ran, so the fail below still
+    // prompts it.
+    if (state.adoption === "pending" && existsSync(statePath(configDir))) {
+      console.log(`skip    guard rules check: adoption pending (${state.reason ?? "not yet established"})`);
+      return 0;
+    }
     console.error("fail    guard config.json missing; run script/guard-sync.ts sync");
     return 1;
   }
