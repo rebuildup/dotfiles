@@ -35,5 +35,12 @@
     ]
   },
   "message": "{path}: too many direct files; group by responsibility or remove redundant files",
-  "required": true
+  "required": true,
+  "exceptions": [
+    {
+      "path": "./",
+      "reason": "This repository's root holds only tool-mandated configuration files (Vite/Vitest/Playwright/Wrangler/Biome/Knip/TS/Panda/PostCSS) and required project documents; every entry is placement-mandated, so the count cannot be reduced without breaking tooling contracts.",
+      "contract": "tool configuration placement contract"
+    }
+  ]
 }
