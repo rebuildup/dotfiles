@@ -65,6 +65,76 @@
       "path": "skills/**",
       "reason": "skills/ holds committed agent-managed links into .agents/skills/; its entries are the skill namespace contract owned by the Agent Skills lifecycle, not directory organization.",
       "contract": "Agent Skills lifecycle link convention"
+    },
+    {
+      "path": "docs/verification/**",
+      "reason": "Verification capture directories group tool-generated evidence artifacts per scenario; the capture tooling layout is the contract.",
+      "contract": "verification evidence generation contract"
+    },
+    {
+      "path": "release-assets/**",
+      "reason": "Release snapshot mirrors reproduce the published asset layout verbatim.",
+      "contract": "release asset snapshot contract"
+    },
+    {
+      "path": "scripts/fixtures/**",
+      "reason": "Fixture scenario trees keep data-owned flat layout referenced by fixture-loading code.",
+      "contract": "fixture scenario data contract"
+    },
+    {
+      "path": "quality/fixtures/**",
+      "reason": "Fixture scenario trees keep data-owned flat layout referenced by gate scripts.",
+      "contract": "fixture scenario data contract"
+    },
+    {
+      "path": "test/fixtures/**",
+      "reason": "Fixture scenario trees keep data-owned flat layout referenced by test code.",
+      "contract": "fixture scenario data contract"
+    },
+    {
+      "path": "public/**",
+      "reason": "Served asset directories mirror URL structure and cannot be regrouped without breaking URLs.",
+      "contract": "static asset URL contract"
+    },
+    {
+      "path": "external/**",
+      "reason": "Vendored upstream trees keep producer-assigned layout.",
+      "contract": "vendored upstream project contract"
+    },
+    {
+      "path": "migrations/**",
+      "reason": "Applied D1 migration history is an append-only flat sequence like the ADR archive.",
+      "contract": "database migration tooling contract"
+    },
+    {
+      "path": "docs/migration/**",
+      "reason": "Completed migration run records accumulate as a flat historical archive.",
+      "contract": "migration history archive contract"
+    },
+    {
+      "path": "docs/",
+      "reason": "The docs root holds the canonical top-level documentation set prescribed by the vendored onboarding skill (architecture.md, development.md, release.md, etc.).",
+      "contract": "canonical documentation root convention"
+    },
+    {
+      "path": "mockups/css/variants/",
+      "reason": "The 11 CSS theme variants are an enumeration compared side by side in mockups; grouping adds path depth without separating responsibility.",
+      "contract": "mockup theme variant enumeration"
+    },
+    {
+      "path": "src/vendor/**",
+      "reason": "Vendored upstream trees keep producer-assigned file layout.",
+      "contract": "vendored upstream project contract"
+    },
+    {
+      "path": "src/routes/",
+      "reason": "TanStack file-based routing mandates a flat route-file namespace; route files cannot be grouped into subdirectories without changing published URLs.",
+      "contract": "TanStack Start file routing contract"
+    },
+    {
+      "path": "src/content/",
+      "reason": "src/content/ is a flat content-collection registry with one module per site section; the flat listing is the domain classification.",
+      "contract": "content collection registry convention"
     }
   ],
   "examples": {
