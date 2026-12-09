@@ -125,7 +125,61 @@ def refresh(binary: str, live_config, overlay_config) -> list[str]:
     return refreshed
 
 
-binary = shutil.which("skill-graph")
+def _version_key(name: str):
+    # Numeric compare for version directory names like "1.0.1": a plain
+    # string sort would rank "9.9.0" above "10.0.0".
+    return [int(p) if p.isdigit() else -1 for p in re.split(r"[.-]", name)]
+
+
+def _newest_version(root: str, real_only: bool = False):
+    try:
+        names = os.listdir(root)
+    except OSError:
+        return None
+    versions = []
+    for name in names:
+        path = os.path.join(root, name)
+        if not name[:1].isdigit() or not os.path.isdir(path):
+            continue
+        # With real_only, a symlinked alias (latest, 0.6, global) must
+        # not count as a second version.
+        if real_only and os.path.islink(path):
+            continue
+        versions.append(name)
+    return max(versions, key=_version_key) if versions else None
+
+
+def resolve_binary():
+    """The binary the managed refresh registers.
+
+    SKILL_GRAPH_BIN wins — it is the owner's own choice — then the
+    candidate under trial while it is strictly newer than the managed
+    mise install, then PATH. Once a published release catches up, the
+    managed path takes over again so a stale candidate can never shadow
+    a later update (rebuildup/pc-setup#445)."""
+    override = os.environ.get("SKILL_GRAPH_BIN")
+    if override:
+        if os.sep in override or os.access(override, os.X_OK) or shutil.which(override):
+            return override
+        # Set but unresolvable: do not let it poison `adapter enable`
+        # inside the refresh — resolve the managed binary instead.
+        os.environ.pop("SKILL_GRAPH_BIN", None)
+    state = os.environ.get("XDG_STATE_HOME") or os.path.expanduser("~/.local/state")
+    cand_root = os.path.join(state, "pc-setup", "skill-graph-candidate")
+    candidate = _newest_version(cand_root)
+    if candidate:
+        data = os.environ.get("MISE_DATA_DIR") or os.path.join(
+            os.environ.get("XDG_DATA_HOME") or os.path.expanduser("~/.local/share"), "mise")
+        stable = _newest_version(
+            os.path.join(data, "installs", "github-rebuildup-skill-graph"), real_only=True)
+        binary = os.path.join(cand_root, candidate, "skill-graph")
+        if (stable is None or _version_key(candidate) > _version_key(stable)) \
+                and os.access(binary, os.X_OK):
+            return binary
+    return shutil.which("skill-graph")
+
+
+binary = resolve_binary()
 if not binary:
     # Without the CLI the registration cannot be verified or refreshed,
     # and a stale one cannot be told from a current one. Touching the

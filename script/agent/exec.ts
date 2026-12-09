@@ -8,7 +8,7 @@
  */
 
 import { constants as osConstants } from "node:os";
-import { accessSync, constants as fsConstants, existsSync, readdirSync } from "node:fs";
+import { accessSync, constants as fsConstants, existsSync, lstatSync, readdirSync } from "node:fs";
 
 import { Buffer } from "node:buffer";
 import { randomBytes } from "node:crypto";
@@ -249,6 +249,45 @@ function readInlineConfig(env: Record<string, string>, name: string): Record<str
   return {};
 }
 
+/** Numeric compare for version directory names like "1.0.1": a plain
+ * string sort would rank "9.9.0" above "10.0.0". */
+function compareVersions(a: string, b: string): number {
+  const parts = (v: string) => v.split(/[.-]/).map((p) => (/^\d+$/.test(p) ? Number(p) : -1));
+  const ka = parts(a);
+  const kb = parts(b);
+  for (let i = 0; i < Math.max(ka.length, kb.length); i++) {
+    const d = (ka[i] ?? 0) - (kb[i] ?? 0);
+    if (d !== 0) return d;
+  }
+  return 0;
+}
+
+/** The newest version the managed mise install actually provides.
+ *
+ * Alias directories (`latest`, `0.6`, `global`) are symlinks and must
+ * not count as a second version. */
+function managedSkillGraphVersion(): string | undefined {
+  const data = process.env.MISE_DATA_DIR ||
+    join(process.env.XDG_DATA_HOME || join(process.env.HOME || "", ".local", "share"), "mise");
+  const root = join(data, "installs", "github-rebuildup-skill-graph");
+  if (!existsSync(root)) return undefined;
+  let names: string[];
+  try {
+    names = readdirSync(root);
+  } catch {
+    return undefined;
+  }
+  const versions = names
+    .filter((name) => {
+      // lstat follows no links: a symlinked alias (latest, 0.6, global)
+      // is not a directory here and must not count as a second version.
+      const stat = /^\d/.test(name) ? lstatSync(join(root, name), { throwIfNoEntry: false }) : undefined;
+      return stat?.isDirectory() === true;
+    })
+    .sort(compareVersions);
+  return versions[versions.length - 1];
+}
+
 /** The skill-graph candidate a machine is trialling, if one is installed.
  *
  * pc-setup installs a release candidate under the state directory
@@ -256,6 +295,9 @@ function readInlineConfig(env: Record<string, string>, name: string): Record<str
  * under trial, and SKILL_GRAPH_BIN is the contract the hook honours
  * (rebuildup/skill-graph#600) — so the launch route points the hook at
  * it. The newest version wins: a candidate is replaced, not accumulated.
+ * And it only wins while it is strictly newer than the managed install —
+ * once a published release catches up, the managed path takes over again
+ * so a stale candidate can never shadow a later update.
  */
 export function skillGraphCandidate(): string | undefined {
   const root = join(
@@ -270,11 +312,13 @@ export function skillGraphCandidate(): string | undefined {
   } catch {
     return undefined;
   }
-  const candidates = versions
+  const newest = versions
     .filter((name) => existsSync(join(root, name, "skill-graph")))
-    .sort();
-  const newest = candidates[candidates.length - 1];
+    .sort(compareVersions)
+    .pop();
   if (!newest) return undefined;
+  const stable = managedSkillGraphVersion();
+  if (stable && compareVersions(newest, stable) <= 0) return undefined;
   const binary = join(root, newest, "skill-graph");
   return existsSync(binary) ? binary : undefined;
 }

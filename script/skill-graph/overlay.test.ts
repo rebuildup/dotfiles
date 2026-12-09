@@ -62,6 +62,10 @@ async function run(
     ...process.env,
     HOME: f.home,
     XDG_CONFIG_HOME: join(f.home, ".config"),
+    XDG_STATE_HOME: join(f.home, ".local", "state"),
+    XDG_DATA_HOME: join(f.home, ".local", "share"),
+    // Never leak a launcher-set override into the step under test.
+    SKILL_GRAPH_BIN: "",
     PATH: cli ? `${f.bin}:/usr/bin:/bin` : "/usr/bin:/bin",
     ...(cli
       ? {
@@ -223,6 +227,48 @@ describePosix("skill-graph-overlay", () => {
     expect(out).toContain("no skill-graph CLI found");
     const overlay = JSON.parse(readFileSync(f.overlay, "utf8"));
     expect(hooks(overlay)).toContain(LEGACY);
+  });
+
+  test("a candidate under trial is what the refresh registers", async () => {
+    const f = fixture(
+      { hooks: { UserPromptSubmit: [{ hooks: [{ type: "command", command: CURRENT }] }] } },
+      { hooks: { UserPromptSubmit: [{ hooks: [{ type: "command", command: CURRENT }] }] } },
+    );
+    const cli = fakeCli(f.bin, "claude-code (--user): enabled — 1 entry in /x/settings.json");
+    const candDir = join(
+      f.home, ".local", "state", "pc-setup", "skill-graph-candidate", "9.9.0",
+    );
+    mkdirSync(candDir, { recursive: true });
+    const cand = fakeCli(candDir, cli.status);
+    mkdirSync(
+      join(f.home, ".local", "share", "mise", "installs", "github-rebuildup-skill-graph", "0.6.0"),
+      { recursive: true },
+    );
+    expect(await run(f, cli)).toBe(0);
+    // The candidate answered the refresh, not the PATH binary.
+    expect(readFileSync(cli.log, "utf8")).toContain(`via ${cand.path}`);
+  });
+
+  test("a candidate that does not exceed the managed install is not registered", async () => {
+    const f = fixture(
+      { hooks: { UserPromptSubmit: [{ hooks: [{ type: "command", command: CURRENT }] }] } },
+      { hooks: { UserPromptSubmit: [{ hooks: [{ type: "command", command: CURRENT }] }] } },
+    );
+    const cli = fakeCli(f.bin, "claude-code (--user): enabled — 1 entry in /x/settings.json");
+    const candDir = join(
+      f.home, ".local", "state", "pc-setup", "skill-graph-candidate", "0.6.0",
+    );
+    mkdirSync(candDir, { recursive: true });
+    // The binary exists so the dir looks like a real candidate install;
+    // the assertion proves it is never invoked.
+    fakeCli(candDir, cli.status);
+    mkdirSync(
+      join(f.home, ".local", "share", "mise", "installs", "github-rebuildup-skill-graph", "9.9.9"),
+      { recursive: true },
+    );
+    expect(await run(f, cli)).toBe(0);
+    // The managed PATH binary answered; the shadowed candidate was never invoked.
+    expect(readFileSync(cli.log, "utf8")).toContain(`via ${cli.path}`);
   });
 
   test("the missing-baseline branch is harmless", async () => {
