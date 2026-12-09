@@ -93,10 +93,15 @@ def refresh(binary: str, live_config, overlay_config) -> list[str]:
     integration is never created. A refresh that fails is an error."""
     refreshed = []
     overridden = has_explicit_override(live_config) | has_explicit_override(overlay_config)
+    # `adapter enable` resolves what it embeds on its own (env, then
+    # PATH), so invoking the candidate binary is not enough — PATH's
+    # stable install would be embedded. SKILL_GRAPH_BIN makes the
+    # resolved binary explicit to the child.
+    child_env = dict(os.environ, SKILL_GRAPH_BIN=binary)
     for runtime in RUNTIMES:
         probe = subprocess.run(
             [binary, "adapter", "status", runtime, "--user"],
-            capture_output=True, text=True,
+            capture_output=True, text=True, env=child_env,
         )
         match = STATUS.search(probe.stdout)
         if not match:
@@ -107,13 +112,16 @@ def refresh(binary: str, live_config, overlay_config) -> list[str]:
             # An explicit override is the machine's own choice; the
             # managed refresh does not replace it.
             continue
-        if state != "enabled" or count < 1:
-            # Not enabled, broken, or carrying none of our entries: this
-            # machine has not opted in for this runtime.
+        if state != "enabled" and not (state == "broken" and count >= 1):
+            # Not enabled, or carrying none of our entries: this machine
+            # has not opted in for this runtime. A BROKEN route still
+            # carrying our entries is ours to repair — a removed
+            # candidate leaves a dead path behind, and skipping it would
+            # keep the rollback broken forever.
             continue
         result = subprocess.run(
             [binary, "adapter", "enable", runtime, "--user"],
-            capture_output=True, text=True,
+            capture_output=True, text=True, env=child_env,
         )
         if result.returncode != 0:
             sys.stderr.write(

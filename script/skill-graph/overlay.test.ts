@@ -271,6 +271,19 @@ describePosix("skill-graph-overlay", () => {
     expect(readFileSync(cli.log, "utf8")).toContain(`via ${cli.path}`);
   });
 
+  test("a broken route still carrying our entries is repaired, not skipped", async () => {
+    // A removed candidate leaves our registrations pointing at a dead
+    // path; status reports broken. Skipping it would keep the rollback
+    // broken forever.
+    const f = fixture(
+      { hooks: { UserPromptSubmit: [{ hooks: [{ type: "command", command: CURRENT }] }] } },
+      { hooks: { UserPromptSubmit: [{ hooks: [{ type: "command", command: CURRENT }] }] } },
+    );
+    const cli = fakeCli(f.bin, "claude-code (--user): broken — 2 entries in /x/settings.json");
+    expect(await run(f, cli)).toBe(0);
+    expect(readFileSync(cli.log, "utf8")).toContain("enable claude-code");
+  });
+
   test("the missing-baseline branch is harmless", async () => {
     // No shared baseline and no live file: the step must not fail, and
     // must not invent a registration.
