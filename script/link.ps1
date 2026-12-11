@@ -19,6 +19,9 @@
 # Symlink entries are read from the git index (mode 120000), not from the
 # working tree: with core.symlinks=false (the Git for Windows default without
 # Developer Mode) they are checked out as plain files holding the link text.
+# A link target may be a directory (agent submodule units such as .dsh) or a
+# file (sibling aliases such as home/bin/antigravity -> agy), and a relative
+# target is resolved from the symlink's own directory.
 #
 # Entries that only make sense on POSIX are skipped explicitly.
 [CmdletBinding()]
@@ -206,19 +209,32 @@ foreach ($entry in $entries) {
     $isDirectoryLink = $false
 
     if ($mode -eq '120000') {
-        if ($relative.Contains('/')) {
-            Add-Result -State 'skip' -Relative $relative -Detail 'nested symlink entries are not supported by the Windows adapter'
-            continue
-        }
         # Plain file holding the link text (core.symlinks=false) or a real link.
         # A missing/unreadable working copy (sparse checkout, deleted file) must
         # skip this entry, not abort the whole plan.
         try {
             $linkItem = Get-Item -LiteralPath $workingCopy -Force -ErrorAction Stop
             $linkText = if ($linkItem.LinkType) { [string]($linkItem.Target | Select-Object -First 1) } else { (Get-Content -LiteralPath $workingCopy -Raw -ErrorAction Stop).Trim() }
-            $resolved = [System.IO.Path]::GetFullPath((Join-Path $SourceRoot $linkText))
-            $hasContent = (Test-Path -LiteralPath $resolved -PathType Container) -and
-            [bool](Get-ChildItem -LiteralPath $resolved -Force -ErrorAction Stop | Select-Object -First 1)
+            # A relative target is relative to the symlink's own directory, not
+            # to home/. Getting this wrong turns home/bin/antigravity -> agy into
+            # home/agy, so an entry nested below home/ must still resolve from
+            # its containing directory.
+            $linkDir = Split-Path -Parent $workingCopy
+            $resolved = if ([System.IO.Path]::IsPathRooted($linkText)) {
+                [System.IO.Path]::GetFullPath($linkText)
+            }
+            else {
+                [System.IO.Path]::GetFullPath((Join-Path $linkDir $linkText))
+            }
+            # The adapter publishes both directory links (agent submodules such
+            # as .dsh) and file links (aliases such as
+            # home/bin/antigravity -> agy). A directory only counts when it has
+            # content, so an uninitialized submodule is skipped rather than
+            # linked as an empty directory.
+            $resolvedIsFile = Test-Path -LiteralPath $resolved -PathType Leaf
+            $hasContent = $resolvedIsFile -or
+            ((Test-Path -LiteralPath $resolved -PathType Container) -and
+            [bool](Get-ChildItem -LiteralPath $resolved -Force -ErrorAction Stop | Select-Object -First 1))
         }
         catch {
             Add-Result -State 'skip' -Relative $relative -Detail "cannot read symlink entry: $($_.Exception.Message)"
@@ -229,7 +245,7 @@ foreach ($entry in $entries) {
             continue
         }
         $source = $resolved
-        $isDirectoryLink = $true
+        $isDirectoryLink = -not $resolvedIsFile
     }
     elseif ($mode -eq '160000') {
         continue
