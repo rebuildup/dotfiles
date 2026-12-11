@@ -51,7 +51,9 @@ pwsh -NoProfile -File script/link.ps1 -Apply   # target が存在しない entry
 - 既存ファイルは置換・移動・削除しない。内容が同一なら `identical`、異なる/別先を指す symlink は `conflict` として手動マージ対象に残す(`-Apply` は conflict が残ると終了コード 1)。
 - symlink 権限が無い場合 (Developer Mode / 管理者が必要) は copy にフォールバックせず `error` を報告する。
 - symlink entry は git index (mode 120000) から読む。`core.symlinks=false` では plain file として checkout されるため。
+- symlink entry の target は directory (agent submodule unit の `.dsh` など) と file (sibling alias の `home/bin/antigravity` -> `agy` など) の両方を扱う。相対 target は `home/` ではなく symlink 自身の directory から解決する。
 - 未初期化 submodule の unit (`.dsh`) と POSIX 専用 entry (`.local/bin/agent`, `.claude/statusline-command.sh`) は理由付きで skip する。Windows の agent は `script/agent.ps1` と `agent shortcuts create` を使う。
+- checkout は LF 前提。`.gitattributes` が text file を LF で checkout する (Windows の `*.cmd` だけ CRLF)。CRLF のままだと POSIX 側の `script/link` / `script/check` が `home/manifest` の全 entry を "source missing" として扱い、link も check も何もできない。
 
 ### Direct dotfiles recovery
 

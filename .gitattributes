@@ -1,1 +1,13 @@
+# Text files are checked out with LF endings.
+#
+# The POSIX tooling of this repository (script/link, script/check,
+# script/lib/managed-targets.sh) parses the tab-separated home/manifest and the
+# shell payload runs from it. On a checkout with CRLF endings every source
+# path keeps a trailing CR, the manifest validation then reports every entry
+# as a missing source, and the POSIX linker cannot link anything at all. A
+# Windows checkout (core.autocrlf=true) produced exactly that.
+* text=auto eol=lf
+
+# The Windows command wrappers are the exception: cmd.exe reads them the way
+# Windows writes them.
 *.cmd text eol=crlf
