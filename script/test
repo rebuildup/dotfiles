@@ -8,6 +8,17 @@ trap 'rm -rf "$tmp"' EXIT
 clean_home="$tmp/clean-home"
 mkdir -p "$clean_home"
 
+# The POSIX tooling reads the tab-separated home/manifest with read(), so a
+# CRLF checkout leaves a trailing CR on every source path and the manifest
+# validation reports every entry as a missing source: nothing links and
+# nothing checks. The Linux runner cannot see that breakage on its own (its
+# checkout is LF), so the LF policy is asserted here instead. This is what
+# keeps a Windows checkout of this repository usable.
+if ! git -C "$repo_root" check-attr eol -- home/manifest | grep -q 'eol: lf'; then
+  printf 'home/manifest must be checked out with LF (see .gitattributes)\n' >&2
+  exit 1
+fi
+
 # Pin XDG_CONFIG_HOME alongside HOME so the Claude composer's overlay and state
 # file land under the test home instead of leaking to the runner user's real
 # ~/.config (CI Ubuntu defaults XDG_CONFIG_HOME to /home/runner/.config).
