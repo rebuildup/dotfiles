@@ -7,7 +7,7 @@
  * the windows-latest CI job (symlink creation needs an elevated runner).
  */
 
-import { describe, expect, test } from "bun:test";
+import { describe, expect, test as bunTest } from "bun:test";
 import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -15,6 +15,11 @@ import { dirname, join } from "node:path";
 const LINK_PS1 = join(dirname(dirname(realpathSync(import.meta.path))), "script", "link.ps1");
 
 const describeWin = process.platform !== "win32" ? describe.skip : describe;
+
+// Every case spawns git and a PowerShell process. On a Windows host the
+// default 5s per-test budget is too tight: PowerShell startup alone takes
+// seconds, and a timeout is then reported as if the adapter were broken.
+const test = (name: string, fn: () => void | Promise<void>) => bunTest(name, fn, { timeout: 30_000 });
 
 function run(cmd: string[], cwd?: string) {
   const r = Bun.spawnSync(cmd, { cwd, stdout: "pipe", stderr: "pipe" });
@@ -37,17 +42,23 @@ function makeRepo(root: string, { initSubmodule }: { initSubmodule: boolean }) {
   git(repo, "init", "-q");
   git(repo, "config", "core.symlinks", "false");
   writeFileSync(join(repo, "home", "manifest"),
-    ".gitconfig\tgit/gitconfig\n.config/git/ignore\tgit/ignore\n.local/bin/agent\tbin/agent\n.claude/statusline-command.sh\tclaude/statusline-command.sh\n.dsh\t.dsh\n");
+    ".gitconfig\tgit/gitconfig\n.config/git/ignore\tgit/ignore\n.local/bin/agent\tbin/agent\n.local/bin/antigravity\tbin/antigravity\n.claude/statusline-command.sh\tclaude/statusline-command.sh\n.dsh\t.dsh\n");
   writeFileSync(join(repo, "home", "git", "gitconfig"), "[user]\n\tname = managed\n");
   writeFileSync(join(repo, "home", "git", "ignore"), "*.log\n");
   writeFileSync(join(repo, "home", "bin", "agent"), "#!/bin/sh\n");
+  writeFileSync(join(repo, "home", "bin", "agy"), "#!/bin/sh\n");
   writeFileSync(join(repo, "home", "claude", "statusline-command.sh"), "#!/bin/sh\n");
   // core.symlinks=false checkout of a symlink: a plain file holding the link text.
   writeFileSync(join(repo, "home", ".dsh"), "../agents/dsh");
+  // A nested symlink whose target is a sibling file, not a directory. Its link
+  // text must resolve from home/bin/, not from home/.
+  writeFileSync(join(repo, "home", "bin", "antigravity"), "agy");
   if (initSubmodule) writeFileSync(join(repo, "agents", "dsh", "README"), "dsh\n");
   git(repo, "add", "-A", "--", "home");
   const blob = git(repo, "hash-object", "-w", join(repo, "home", ".dsh"));
   git(repo, "update-index", "--add", "--cacheinfo", `120000,${blob},home/.dsh`);
+  const aliasBlob = git(repo, "hash-object", "-w", join(repo, "home", "bin", "antigravity"));
+  git(repo, "update-index", "--add", "--cacheinfo", `120000,${aliasBlob},home/bin/antigravity`);
   return repo;
 }
 
@@ -99,6 +110,10 @@ describeWin("link.ps1 (Windows adoption adapter)", () => {
       // a directory unit is linked to the resolved agents/dsh checkout
       expect(isLink(join(home, ".dsh"))).toBe(true);
       expect(realpathSync.native(join(home, ".dsh"))).toBe(realpathSync.native(join(repo, "agents", "dsh")));
+      // a nested file symlink is linked to its sibling target, not to
+      // home/<link text>; the entry used to be skipped outright.
+      expect(isLink(join(home, ".local", "bin", "antigravity"))).toBe(true);
+      expect(realpathSync.native(join(home, ".local", "bin", "antigravity"))).toBe(realpathSync.native(join(repo, "home", "bin", "agy")));
       // POSIX-only entries are skipped, not linked
       expect(existsSync(join(home, ".local", "bin", "agent"))).toBe(false);
       expect(existsSync(join(home, ".claude", "statusline-command.sh"))).toBe(false);
