@@ -14,7 +14,7 @@ const HERDR_HOOK = { hooks: [{ type: "command", command: "herdr-session-start" }
 
 function fixture(): Paths & { root: string; sharedDir: string } {
   const root = realpathSync(mkdtempSync(join(tmpdir(), "claude-settings-")));
-  const sharedDir = join(root, "repo", "agents", "claude");
+  const sharedDir = join(root, "repo", "agent-config", "claude");
   mkdirSync(sharedDir, { recursive: true });
   const shared = join(sharedDir, "settings.json");
   writeFileSync(shared, JSON.stringify(SHARED, null, 2));
