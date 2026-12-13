@@ -1,15 +1,15 @@
-[submodule "agents/claude"]
-	path = agents/claude
+[submodule "agent-config/claude"]
+	path = agent-config/claude
 	url = https://github.com/rebuildup/my-claude-setting.git
-[submodule "agents/codex"]
-	path = agents/codex
+[submodule "agent-config/codex"]
+	path = agent-config/codex
 	url = https://github.com/rebuildup/my-codex-config.git
-[submodule "agents/opencode"]
-	path = agents/opencode
+[submodule "agent-config/opencode"]
+	path = agent-config/opencode
 	url = https://github.com/rebuildup/my-opencode-setting.git
-[submodule "agents/pi"]
-	path = agents/pi
+[submodule "agent-config/pi"]
+	path = agent-config/pi
 	url = https://github.com/rebuildup/pi-config.git
-[submodule "agents/dsh"]
-	path = agents/dsh
+[submodule "agent-config/dsh"]
+	path = agent-config/dsh
 	url = https://github.com/rebuildup/dsh-config.git

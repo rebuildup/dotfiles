@@ -78,29 +78,25 @@ function launcherLinkTarget(): string {
 
 
 
-async function main(argv: string[]): Promise<number> {
-  if (argv.length > 0 && argv[0] === "__exec") {
-    return cmdExec(argv.slice(1));
-  }
-
-  // Windows session-0 boundary (pc-setup#520 / dotfiles#357): when enabled,
-  // exec routes re-exec inside the session-0 sshd so harness processes
-  // cannot surface windows on the interactive desktop. Returns null for
-  // meta commands, non-Windows hosts and when already inside ssh.
-  const relocated = await maybeRelocateToSession0(argv, LAUNCHER_BASENAME);
-  if (relocated !== null) {
-    return relocated;
-  }
-
+/** Dispatcher body shared by the local entry (agent.ts) and the
+ * session-0 remote entry (agent-remote.ts). Everything after the
+ * session-0 relocation gate lives here so both entries behave
+ * identically. `launcherBase` is the invoked entry's basename — it is
+ * what invoked-name recovery compares against, so each entry passes
+ * its own. */
+export async function dispatchAgent(
+  argv: string[],
+  launcherBase: string,
+): Promise<number> {
   // Shortcut form via direct invocation: `<harness>-<provider> [args...]`.
   // The invoked file name is recovered from the kernel-level argv (Bun
   // resolves symlinked argv[1]); native harness commands never come through
   // here (they are separate binaries).
-  const invoked = invokedScriptPath(LAUNCHER_BASENAME);
+  const invoked = invokedScriptPath(launcherBase);
   if (invoked) {
     const name = basename(invoked);
     if (
-      name !== LAUNCHER_BASENAME &&
+      name !== launcherBase &&
       name !== "agent" &&
       name !== "bun" &&
       name.includes("-")
@@ -188,6 +184,24 @@ async function main(argv: string[]): Promise<number> {
   }
   const [, harnessKey, providerKey, model, passthru] = action;
   return cmdRun(config, harnessKey, providerKey, model, passthru, launcherLinkTarget());
+}
+
+async function main(argv: string[]): Promise<number> {
+  if (argv.length > 0 && argv[0] === "__exec") {
+    return cmdExec(argv.slice(1));
+  }
+
+  // Windows session-0 boundary (pc-setup#520 / dotfiles#357 / #529):
+  // when the boundary is armed (admin-provisioned admission file),
+  // exec routes re-exec inside the session-0 sshd under the dedicated
+  // non-admin identity. Returns null for meta commands, non-Windows
+  // hosts and when the boundary is not armed.
+  const relocated = await maybeRelocateToSession0(argv, LAUNCHER_BASENAME);
+  if (relocated !== null) {
+    return relocated;
+  }
+
+  return dispatchAgent(argv, LAUNCHER_BASENAME);
 }
 
 // Run the CLI only when this module is the process entry point. Other
