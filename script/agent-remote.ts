@@ -10,9 +10,11 @@
  *
  * Before dispatching anything this entry VERIFIES the boundary from the
  * live token — never from environment claims:
+ *   - deployment policy boundary.json must be state "armed"
+ *     (C:\ProgramData\pc-setup\exec-identity\, admin-owned)
  *   - process SessionId must be 0
  *   - token SID must equal the armed admission file's expectedSid
- *     (C:\ProgramData\pc-setup\exec-identity\armed.json, admin-owned)
+ *     (armed.json, same directory)
  *
  * On any mismatch it refuses (exit 42) — fail closed. It contains NO
  * relocation logic, so recursion is impossible by construction.
@@ -31,10 +33,15 @@ import { basename } from "node:path";
 import { fileURLToPath } from "node:url";
 import { spawnSync } from "node:child_process";
 import { dispatchAgent } from "./agent.ts";
-import { SESSION0_ARMED_PATH, type Session0Armed } from "./agent/session0.ts";
+import {
+  EXIT_BOUNDARY_REFUSED,
+  SESSION0_ARMED_PATH,
+  loadBoundaryState,
+  type Session0Armed,
+} from "./agent/session0.ts";
 import { AgentError } from "./agent/errors.ts";
 
-const EXIT_REFUSED = 42;
+const EXIT_REFUSED = EXIT_BOUNDARY_REFUSED;
 const LAUNCHER_BASE = basename(fileURLToPath(import.meta.url));
 
 interface RemotePayload {
@@ -120,6 +127,15 @@ async function main(): Promise<number> {
   }
   const argv = Array.isArray(payload.argv) ? payload.argv : [];
   if (argv.length === 0) fail("payload argv is empty");
+
+  // The remote entry exists solely to serve the armed boundary: it
+  // refuses unless the deployment policy is "armed". A halted policy
+  // (safe stop) or a missing/malformed marker must not be bypassed by
+  // connecting to the agent-exec alias directly.
+  const policy = loadBoundaryState();
+  if (policy !== "armed") {
+    fail(`boundary policy state=${policy} (expected armed)`);
+  }
 
   const armed = loadArmed();
   const id = measureIdentity();

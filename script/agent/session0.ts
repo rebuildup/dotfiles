@@ -14,31 +14,46 @@
  *   - SSH_CONNECTION / SSH_TTY / self-declared markers
  *   - caller-supplied hosts, users, or keys
  *
- * Instead it reads an admin-provisioned admission file at a fixed
- * machine-local path (C:\ProgramData\pc-setup\exec-identity\armed.json,
- * written by pc-setup arm-exec-route.ps1, readable but not writable by
- * the interactive user). The file binds:
- *   - the dedicated ssh config (Host alias, User svc-agent, dedicated
- *     IdentityFile, pinned UserKnownHostsFile, StrictHostKeyChecking)
- *   - the expected remote entry script and bun binary
- *   - the expected svc-agent SID, which the REMOTE side re-verifies
- *     against the live token before dispatching (agent-remote.ts)
+ * Instead it reads admin-provisioned files at fixed machine-local paths
+ * under C:\ProgramData\pc-setup\exec-identity\ (written by pc-setup
+ * arm-session0.ps1; the directory ACL grants the interactive user
+ * read-only access, so unelevated tampering is impossible):
  *
- * Gating: relocation applies on win32 whenever the armed file exists
- * and argv resolves to an exec route. There is no opt-in flag — once
- * provisioning arms the boundary, every managed exec route is forced
- * through it (fail-closed: ssh failure returns nonzero, never a
- * session-1 fallback). Before provisioning the file is absent and
- * behavior is unchanged (legacy local execution).
+ *   boundary.json — deployment policy marker. Three states:
+ *     absent          -> "legacy": boundary never deployed, local exec
+ *     {"state":"armed"}  -> relocation required; armed.json must be valid
+ *     {"state":"halted"} -> safe stop: exec routes are REFUSED (never a
+ *                          silent return to the legacy session-1 route)
+ *     present but unreadable/malformed/unknown -> treated as "halted"
+ *   armed.json    — ssh config path, host alias, expected svc-agent SID,
+ *                    remote entry path, bun path, optional secrets env
+ *                    file. Missing/corrupt WHILE state=armed is a refuse,
+ *                    not a fallback.
+ *
+ * The only way back to "legacy" is the explicit admin `-Retire` operation
+ * in arm-session0.ps1, which removes the policy marker entirely.
+ *
+ * `__exec` (the internal stage-2 protocol) is not a relocation route but
+ * must not become a bypass either: once the boundary is deployed, a
+ * session-1 `__exec` is refused unless the live process session is 0
+ * (the remote side's own children legitimately run there). The check
+ * queries the OS session id — never an environment claim.
+ *
+ * Gating: relocation applies on win32 whenever the boundary is armed
+ * and argv resolves to an exec route. Fail-closed: ssh failure, halted
+ * policy, or a missing/malformed admission file all exit nonzero —
+ * there is deliberately no session-1 fallback.
  *
  * Recursion is impossible by construction: the remote side runs
  * agent-remote.ts, a different entry that contains no relocation
- * logic, and verifies SessionId=0 + SID before dispatching.
+ * logic, and verifies SessionId=0 + SID + policy state before
+ * dispatching.
  */
 
 import { readFileSync, realpathSync } from "node:fs";
 import { basename } from "node:path";
 import { fileURLToPath } from "node:url";
+import { spawnSync } from "node:child_process";
 import { loadConfig } from "./config";
 import { invokedScriptPath, shortcutMap } from "./shortcuts";
 
@@ -46,6 +61,15 @@ import { invokedScriptPath, shortcutMap } from "./shortcuts";
  * writable). Its absence means the boundary is not armed. */
 export const SESSION0_ARMED_PATH =
   "C:\\ProgramData\\pc-setup\\exec-identity\\armed.json";
+
+/** Deployment policy marker written by arm-session0.ps1. Its presence
+ * (in any state) means the boundary has been deployed at least once;
+ * absence means legacy local execution is still permitted. */
+export const SESSION0_POLICY_PATH =
+  "C:\\ProgramData\\pc-setup\\exec-identity\\boundary.json";
+
+/** Exit code for boundary refusals (shared with agent-remote.ts). */
+export const EXIT_BOUNDARY_REFUSED = 42;
 
 export interface Session0Armed {
   version: number;
@@ -120,15 +144,50 @@ function isExecRoute(argv: string[], launcherBase: string): boolean {
   );
 }
 
-/** Read and validate the admission file. Returns null when the boundary
- * is not armed or the file is malformed (treated as not armed — a
- * corrupt admission file must not silently relocate to an attacker-
- * controlled endpoint, and must not break pre-provisioning usage). */
-export function loadSession0Armed(): Session0Armed | null {
-  if (process.platform !== "win32") return null;
+/** Deployment policy state derived from boundary.json. */
+export type BoundaryState = "legacy" | "armed" | "halted";
+
+/**
+ * Read the deployment policy marker. Pure file→state mapping, no
+ * platform gate (callers decide when it applies):
+ *   - file absent            -> "legacy" (never deployed)
+ *   - {"state":"armed"}      -> "armed"
+ *   - {"state":"halted"}     -> "halted" (safe stop)
+ *   - anything else          -> "halted" (fail closed: a present but
+ *     unreadable/malformed/unknown policy must never reopen the legacy
+ *     route)
+ */
+export function loadBoundaryState(
+  policyPath: string = SESSION0_POLICY_PATH,
+): BoundaryState {
   let raw: string;
   try {
-    raw = readFileSync(SESSION0_ARMED_PATH, "utf8");
+    raw = readFileSync(policyPath, "utf8");
+  } catch {
+    return "legacy";
+  }
+  try {
+    const p = JSON.parse(raw) as { state?: unknown };
+    if (p && typeof p === "object" && p.state === "armed") return "armed";
+    return "halted";
+  } catch {
+    return "halted";
+  }
+}
+
+/**
+ * Read and validate the admission file. Returns null when the file is
+ * absent or malformed — callers MUST treat null as a refusal whenever
+ * the policy state is "armed" (a corrupt admission file must not
+ * silently relocate to an attacker-controlled endpoint, and must not
+ * break pre-deployment usage where the policy file itself is absent).
+ */
+export function loadSession0Armed(
+  armedPath: string = SESSION0_ARMED_PATH,
+): Session0Armed | null {
+  let raw: string;
+  try {
+    raw = readFileSync(armedPath, "utf8");
   } catch {
     return null;
   }
@@ -154,22 +213,117 @@ export function loadSession0Armed(): Session0Armed | null {
   return a as Session0Armed;
 }
 
+export type Session0Gate =
+  | { action: "legacy" }
+  | { action: "refuse"; reason: string }
+  | { action: "relocate"; armed: Session0Armed };
+
 /**
- * Re-exec into the session-0 sshd when the boundary is armed.
- * Returns the remote exit code, or null when relocation does not apply
- * (non-Windows, not armed, or not an exec route).
+ * Pure gate decision for an exec route, given the already-read policy
+ * state and admission file. Separated from file IO so the fail-closed
+ * matrix is directly testable:
  *
- * Fail-closed: once armed, an ssh/transport failure exits nonzero —
- * there is deliberately no session-1 fallback.
+ *   legacy  + anything        -> legacy   (never deployed)
+ *   halted  + anything        -> refuse   (safe stop, no fallback)
+ *   armed   + valid armed     -> relocate
+ *   armed   + missing/corrupt -> refuse   (deployed but broken)
+ */
+export function gateSession0Exec(
+  state: BoundaryState,
+  armed: Session0Armed | null,
+  armedPath: string = SESSION0_ARMED_PATH,
+): Session0Gate {
+  if (state === "legacy") return { action: "legacy" };
+  if (state === "halted") {
+    return {
+      action: "refuse",
+      reason:
+        "session-0 execution boundary is HALTED (safe stop). " +
+        "Exec routes are refused rather than falling back to the " +
+        "legacy session-1 route. Admin: re-arm or retire via " +
+        "pc-setup arm-session0.ps1.",
+    };
+  }
+  if (!armed) {
+    return {
+      action: "refuse",
+      reason:
+        `session-0 boundary is armed but the admission file is ` +
+        `missing or malformed: ${armedPath}`,
+    };
+  }
+  return { action: "relocate", armed };
+}
+
+/** Live OS session id of this process, or null when it cannot be
+ * determined. Uses the process token/session via PowerShell — an
+ * environment variable would be forgeable and is never consulted. */
+function currentSessionId(): number | null {
+  const r = spawnSync(
+    "powershell",
+    [
+      "-NoProfile",
+      "-Command",
+      "[Diagnostics.Process]::GetCurrentProcess().SessionId",
+    ],
+    { encoding: "utf8", timeout: 15000 },
+  );
+  if (r.status !== 0) return null;
+  const n = Number((r.stdout || "").trim());
+  return Number.isInteger(n) ? n : null;
+}
+
+/**
+ * `__exec` bypass guard. The internal stage-2 protocol runs the harness
+ * directly, so once the boundary is deployed a session-1 `__exec`
+ * would silently bypass relocation. Rule:
+ *   - boundary not deployed (legacy)     -> allow (pre-deployment use)
+ *   - live session is 0                  -> allow (remote side's own
+ *     children legitimately spawn __exec inside session 0)
+ *   - anything else / probe failure      -> refuse (fail closed)
+ * Returns the exit code to refuse with, or null to proceed.
+ */
+export function guardSession1Exec(): number | null {
+  if (process.platform !== "win32") return null;
+  const state = loadBoundaryState();
+  if (state === "legacy") return null;
+  const sid = currentSessionId();
+  if (sid === 0) return null;
+  console.error(
+    `agent: __exec refused — boundary state=${state} and this ` +
+      `process runs in session ${sid ?? "unknown"} (expected 0). ` +
+      `Use a managed exec route; the boundary never falls back.`,
+  );
+  return EXIT_BOUNDARY_REFUSED;
+}
+
+/**
+ * Re-exec into the session-0 sshd when the boundary requires it.
+ * Returns the remote exit code, a refusal exit code, or null when
+ * relocation does not apply (non-Windows, not an exec route, or the
+ * boundary was never deployed).
+ *
+ * Fail-closed: once deployed (policy file present), halted state,
+ * missing/corrupt admission, or ssh/transport failure all exit
+ * nonzero — there is deliberately no session-1 fallback.
  */
 export async function maybeRelocateToSession0(
   argv: string[],
   launcherBase: string,
 ): Promise<number | null> {
   if (process.platform !== "win32") return null;
-  const armed = loadSession0Armed();
-  if (!armed) return null;
   if (!isExecRoute(argv, launcherBase)) return null;
+
+  const state = loadBoundaryState();
+  const armed =
+    state === "armed" ? loadSession0Armed() : null;
+  const gate = gateSession0Exec(state, armed);
+  if (gate.action === "legacy") return null;
+  if (gate.action === "refuse") {
+    console.error(`agent: ${gate.reason}`);
+    return EXIT_BOUNDARY_REFUSED;
+  }
+  const admission = gate.armed;
 
   // Canonical argv for the remote dispatch: when the local process was
   // invoked through a shortcut link, the route name lives in the invoked
@@ -208,25 +362,25 @@ export async function maybeRelocateToSession0(
     fileURLToPath(new URL("../agent-remote.ts", import.meta.url)),
   );
   // The ssh target is this same machine (session-0 sshd on localhost),
-  // so the module location IS the remote path. armed.remoteEntry is
+  // so the module location IS the remote path. admission.remoteEntry is
   // recorded by provisioning for verification/drift detection only.
-  const remoteCmd = `"${armed.bunPath}" "${remoteEntry}" ${payload}`;
+  const remoteCmd = `"${admission.bunPath}" "${remoteEntry}" ${payload}`;
 
   const tty = Boolean(process.stdin.isTTY && process.stdout.isTTY);
   const sshArgs = [
     "ssh",
     "-F",
-    armed.sshConfigPath,
+    admission.sshConfigPath,
     ...(tty ? ["-tt"] : []),
     "-o",
     "BatchMode=yes",
     "-o",
     "ConnectTimeout=8",
-    armed.sshAlias,
+    admission.sshAlias,
     remoteCmd,
   ];
   console.error(
-    `agent: relocating managed execution to session-0 via ssh ${armed.sshAlias} (pc-setup#520)`,
+    `agent: relocating managed execution to session-0 via ssh ${admission.sshAlias} (pc-setup#520)`,
   );
   const proc = Bun.spawn(sshArgs, {
     stdin: "inherit",

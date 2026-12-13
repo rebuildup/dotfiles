@@ -48,7 +48,7 @@ import {
 import { configPath, loadConfig } from "./agent/config";
 import { parseArgs } from "./agent/args";
 import { cmdExec } from "./agent/exec";
-import { maybeRelocateToSession0 } from "./agent/session0";
+import { guardSession1Exec, maybeRelocateToSession0 } from "./agent/session0";
 import { usageText } from "./agent/help";
 import {
   cmdAttestStatus,
@@ -188,6 +188,12 @@ export async function dispatchAgent(
 
 async function main(argv: string[]): Promise<number> {
   if (argv.length > 0 && argv[0] === "__exec") {
+    // __exec is the internal stage-2 protocol: it runs the harness
+    // directly, so once the session-0 boundary is deployed a session-1
+    // invocation would bypass relocation. The guard refuses it unless
+    // the live OS session is 0 (the remote side's own children).
+    const refused = guardSession1Exec();
+    if (refused !== null) return refused;
     return cmdExec(argv.slice(1));
   }
 
