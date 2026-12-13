@@ -84,8 +84,10 @@ export interface Session0Armed {
   remoteEntry: string;
   /** Absolute path of the bun binary usable by svc-agent. */
   bunPath: string;
-  /** Optional admin-provisioned env file (e.g. INFISICAL_TOKEN) the
-   * remote entry loads into process.env. Never logged. */
+  /** Optional admin-provisioned env file (e.g. Infisical Universal Auth
+   * clientId/clientSecret, exchanged for a process-scoped
+   * INFISICAL_TOKEN by agent-remote) the remote entry loads into
+   * process.env. Never logged. */
   secretsEnvFile?: string;
 }
 

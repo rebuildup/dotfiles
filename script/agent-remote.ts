@@ -22,10 +22,12 @@
  * Payload: argv[2] is a base64 JSON object { cwd, argv } produced by
  * the local side. cwd is restored when it still exists.
  *
- * Secrets: when armed.secretsEnvFile is set (admin-provisioned, e.g.
- * INFISICAL_TOKEN for the session-0 Infisical Machine Identity), its
- * KEY=VALUE lines are loaded into process.env before dispatch. Values
- * are never logged or placed in argv.
+ * Secrets: when armed.secretsEnvFile is set (admin-provisioned, svc-
+ * agent-only ACL — e.g. Infisical Universal Auth clientId/clientSecret
+ * for the session-0 Machine Identity), its KEY=VALUE lines are loaded
+ * into process.env before dispatch. Universal Auth credentials are
+ * exchanged for a short-lived INFISICAL_TOKEN in-process; values are
+ * never logged or placed in argv.
  */
 
 import { readFileSync } from "node:fs";
@@ -114,6 +116,36 @@ function loadSecretsEnv(path: string): void {
   }
 }
 
+/**
+ * Session-0 has no interactive logon session, so the Infisical CLI
+ * keyring backend is unreachable. When the provisioned secrets env
+ * carries Universal Auth credentials (INFISICAL_UNIVERSAL_AUTH_CLIENT_ID
+ * / _CLIENT_SECRET — the bootstrap secret, svc-agent-only ACL), exchange
+ * them for a short-lived access token and inject it as INFISICAL_TOKEN,
+ * process-scoped only. The token is never written to disk or logged.
+ * No-op when INFISICAL_TOKEN is already present or no MI credentials
+ * are provisioned.
+ */
+async function ensureInfisicalToken(): Promise<void> {
+  if (process.env.INFISICAL_TOKEN) return;
+  const clientId = process.env.INFISICAL_UNIVERSAL_AUTH_CLIENT_ID;
+  const clientSecret = process.env.INFISICAL_UNIVERSAL_AUTH_CLIENT_SECRET;
+  if (!clientId || !clientSecret) return;
+  const site =
+    process.env.INFISICAL_SITE_URL || "https://secrets.rebuildup.dev";
+  const res = await fetch(`${site}/api/v1/auth/universal-auth/login`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ clientId, clientSecret }),
+  });
+  if (!res.ok) {
+    fail(`infisical universal-auth login failed: HTTP ${res.status}`);
+  }
+  const body = (await res.json()) as { accessToken?: string };
+  if (!body.accessToken) fail("infisical universal-auth login: no accessToken");
+  process.env.INFISICAL_TOKEN = body.accessToken;
+}
+
 async function main(): Promise<number> {
   const b64 = process.argv[2];
   if (!b64) fail("usage: agent-remote <base64-payload>");
@@ -157,6 +189,7 @@ async function main(): Promise<number> {
   }
 
   if (armed.secretsEnvFile) loadSecretsEnv(armed.secretsEnvFile);
+  await ensureInfisicalToken();
 
   return dispatchAgent(argv, LAUNCHER_BASE);
 }
