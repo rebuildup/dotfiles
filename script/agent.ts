@@ -48,6 +48,7 @@ import {
 import { configPath, loadConfig } from "./agent/config";
 import { parseArgs } from "./agent/args";
 import { cmdExec } from "./agent/exec";
+import { maybeRelocateToSession0 } from "./agent/session0";
 import { usageText } from "./agent/help";
 import {
   cmdAttestStatus,
@@ -80,6 +81,15 @@ function launcherLinkTarget(): string {
 async function main(argv: string[]): Promise<number> {
   if (argv.length > 0 && argv[0] === "__exec") {
     return cmdExec(argv.slice(1));
+  }
+
+  // Windows session-0 boundary (pc-setup#520 / dotfiles#357): when enabled,
+  // exec routes re-exec inside the session-0 sshd so harness processes
+  // cannot surface windows on the interactive desktop. Returns null for
+  // meta commands, non-Windows hosts and when already inside ssh.
+  const relocated = await maybeRelocateToSession0(argv, LAUNCHER_BASENAME);
+  if (relocated !== null) {
+    return relocated;
   }
 
   // Shortcut form via direct invocation: `<harness>-<provider> [args...]`.
