@@ -256,6 +256,9 @@ fi
 legacy_repo="$tmp/legacy-repo"
 mkdir -p "$legacy_repo/home" "$legacy_repo/agent-config/dsh" "$tmp/legacy-real"
 cp -R "$repo_root/script" "$legacy_repo/script"
+# Physical path: macOS mktemp lives under /var (a symlink to /private/var)
+# and link records the resolved source, so comparisons must use pwd -P.
+legacy_repo="$(cd "$legacy_repo" && pwd -P)"
 printf '.dsh\t.dsh\n' > "$legacy_repo/home/manifest"
 ln -s '../agent-config/dsh' "$legacy_repo/home/.dsh"
 legacy_home="$tmp/legacy-home"
