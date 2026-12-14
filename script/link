@@ -76,33 +76,56 @@ while IFS= read -r -d '' entry; do
       continue
     fi
     if managed_is_stale_source "$target" "$source_root" "$relative"; then
-      rm "$target"
-      ln -s "$source" "$target"
-      printf 'relocated %s -> %s\n' "$target" "$source"
+      # Relocate through a sibling temp link: the replacement is created
+      # before the old link is removed, and a failure restores it, so a
+      # stale managed link is never left absent (same contract as directory
+      # adoption, dotfiles#359 audit R1).
+      tmp_target="$(dirname "$target")/.$(basename "$target").dotfiles-relocate-$$"
+      if ln -s "$source" "$tmp_target" 2>/dev/null; then
+        if rm "$target" && [[ ! -e "$target" && ! -L "$target" ]] && mv -- "$tmp_target" "$target" 2>/dev/null; then
+          printf 'relocated %s -> %s\n' "$target" "$source"
+        else
+          [[ -e "$target" || -L "$target" ]] || ln -s "$current" "$target" 2>/dev/null || true
+          rm -f "$tmp_target"
+          printf 'error    %s relocation failed; previous link restored\n' "$target" >&2
+          status=1
+        fi
+      else
+        printf 'error    %s cannot create replacement link\n' "$target" >&2
+        status=1
+      fi
       continue
     fi
   fi
 
   # Adopt a directory that preflight proved contains only known managed
-  # leftover links: remove the links (never their targets) and the emptied
-  # directories, then place the directory symlink. The tree is re-verified
-  # immediately before removal so a changed directory is left untouched.
+  # leftover links. managed_dir_adopt creates the replacement link before
+  # deleting anything, removes only the snapshot-recorded entries, and
+  # restores the recorded tree on failure — the old deployment is never
+  # lost (dotfiles#359 audit R1/R2).
   if [[ -d "$source" && -d "$target" && ! -L "$target" ]]; then
-    if managed_dir_adoptable "$target" "$relative" "$source_root" &&
-      managed_replace_adopted_dir "$target"; then
-      mkdir -p "$(dirname "$target")"
-      ln -s "$source" "$target"
-      printf 'adopted  %s -> %s\n' "$target" "$source"
-    else
-      printf 'conflict %s changed during directory adoption; left untouched\n' "$target" >&2
-      status=1
-    fi
+    adopt_rc=0
+    managed_dir_adopt "$target" "$source" "$relative" "$source_root" || adopt_rc=$?
+    case "$adopt_rc" in
+      0) printf 'adopted  %s -> %s\n' "$target" "$source" ;;
+      2)
+        printf 'error    %s directory adoption failed; previous deployment preserved\n' "$target" >&2
+        status=1
+        ;;
+      *)
+        printf 'conflict %s changed during directory adoption; left untouched\n' "$target" >&2
+        status=1
+        ;;
+    esac
     continue
   fi
 
-  mkdir -p "$(dirname "$target")"
-  ln -s "$source" "$target"
-  printf 'linked  %s -> %s\n' "$target" "$source"
+  if ! mkdir -p "$(dirname "$target")" || ! ln -s "$source" "$target"; then
+    printf 'error    %s could not be linked\n' "$target" >&2
+    status=1
+  else
+    printf 'linked   %s -> %s\n' "$target" "$source"
+  fi
 done < <(sources)
 
 exit "$status"

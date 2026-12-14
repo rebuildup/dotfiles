@@ -25,6 +25,27 @@ repo="$(cd "$repo" && pwd -P)"
 home="$(cd "$home" && pwd -P)"
 fake_bin="$(cd "$fake_bin" && pwd -P)"
 
+# MSYS2 (Git Bash) rewrites POSIX-looking path arguments to Windows form
+# when invoking native git.exe, so paths stored via `git config` read back
+# in a different spelling than the POSIX fixture paths. cygpath folds both
+# spellings together; elsewhere it is absent and values already agree.
+cfg_norm() {
+  local v line
+  if [ $# -gt 0 ]; then
+    for v in "$@"; do
+      if command -v cygpath >/dev/null 2>&1; then
+        cygpath -u "$v" 2>/dev/null || printf '%s\n' "$v"
+      else
+        printf '%s\n' "$v"
+      fi
+    done
+    return
+  fi
+  while IFS= read -r line; do
+    cfg_norm "$line"
+  done
+}
+
 git -C "$source_root" archive HEAD | tar -x -C "$repo"
 git -C "$repo" init -q -b main
 # Fixture commits must not run the operator's global hooks (e.g. guard):
@@ -200,7 +221,7 @@ EOF
 # Exported once for both bootstrap runs and the post-rerun check.
 export XDG_CONFIG_HOME="$home/.config"
 
-HOME="$home" PATH="$fake_bin:$PATH" FAKE_GH_LOG="$gh_log" FAKE_GH_STATE="$gh_state" FAKE_INFISICAL_LOG="$infisical_log" FAKE_INFISICAL_STATE="$infisical_state" FAKE_INFISICAL_VAULT_STATE="$infisical_vault_state" WSL_DISTRO_NAME=Ubuntu DOTFILES_GIT_NAME='Fallback User' DOTFILES_GIT_EMAIL='fallback@example.invalid' DOTFILES_ALLOW_INTERACTIVE_AUTH=1 DOTFILES_SKIP_AGENT_SUBMODULES=1 GUARD_SYNC_UNMANAGED=1 "$repo/script/bootstrap"
+HOME="$home" PATH="$fake_bin:$PATH" FAKE_GH_LOG="$gh_log" FAKE_GH_STATE="$gh_state" FAKE_INFISICAL_LOG="$infisical_log" FAKE_INFISICAL_STATE="$infisical_state" FAKE_INFISICAL_VAULT_STATE="$infisical_vault_state" WSL_DISTRO_NAME=Ubuntu DOTFILES_GIT_NAME='Fallback User' DOTFILES_GIT_EMAIL='fallback@example.invalid' DOTFILES_ALLOW_INTERACTIVE_AUTH=1 DOTFILES_SKIP_AGENT_SUBMODULES=1 GUARD_SYNC_UNMANAGED=1 SNIPPET_SYNC_PLATFORM=linux SNIPPET_SYNC_HOME="$home" "$repo/script/bootstrap"
 
 if [[ ! -L "$home/.gitconfig" || "$(readlink "$home/.gitconfig")" != "$repo/home/git/gitconfig" ]]; then
   printf 'bootstrap did not adopt ~/.gitconfig as the managed symlink\n' >&2
@@ -218,7 +239,7 @@ if [[ "$(git config --file "$home/.gitconfig.local" --get alias.co)" != 'checkou
 fi
 
 # Multi-valued keys must migrate every value, not just the first (#370).
-safe_dirs="$(git config --file "$home/.gitconfig.local" --get-all safe.directory)"
+safe_dirs="$(git config --file "$home/.gitconfig.local" --get-all safe.directory | cfg_norm)"
 if [[ "$(printf '%s\n' "$safe_dirs" | grep -c .)" -ne 2 ]] ||
    ! grep -qxF "$home/one" <<<"$safe_dirs" ||
    ! grep -qxF "$home/two" <<<"$safe_dirs"; then
@@ -236,7 +257,7 @@ if [[ ! -f "$home/.config/git/ignore.pre-dotfiles" ]]; then
   exit 1
 fi
 
-if [[ "$(git config --file "$home/.gitconfig.local" --get core.excludesFile)" != "$home/.config/git/ignore.local" ]]; then
+if [[ "$(git config --file "$home/.gitconfig.local" --get core.excludesFile | cfg_norm)" != "$home/.config/git/ignore.local" ]]; then
   printf 'bootstrap did not activate the merged local global-ignore override\n' >&2
   exit 1
 fi
@@ -346,7 +367,7 @@ if ! grep -q 'localOnly' "$legacy_backup"; then
   exit 1
 fi
 
-HOME="$home" PATH="$fake_bin:$PATH" FAKE_GH_LOG="$gh_log" FAKE_GH_STATE="$gh_state" FAKE_INFISICAL_LOG="$infisical_log" FAKE_INFISICAL_STATE="$infisical_state" FAKE_INFISICAL_VAULT_STATE="$infisical_vault_state" WSL_DISTRO_NAME=Ubuntu DOTFILES_ALLOW_INTERACTIVE_AUTH=1 DOTFILES_SKIP_AGENT_SUBMODULES=1 GUARD_SYNC_UNMANAGED=1 "$repo/script/bootstrap"
+HOME="$home" PATH="$fake_bin:$PATH" FAKE_GH_LOG="$gh_log" FAKE_GH_STATE="$gh_state" FAKE_INFISICAL_LOG="$infisical_log" FAKE_INFISICAL_STATE="$infisical_state" FAKE_INFISICAL_VAULT_STATE="$infisical_vault_state" WSL_DISTRO_NAME=Ubuntu DOTFILES_ALLOW_INTERACTIVE_AUTH=1 DOTFILES_SKIP_AGENT_SUBMODULES=1 GUARD_SYNC_UNMANAGED=1 SNIPPET_SYNC_PLATFORM=linux SNIPPET_SYNC_HOME="$home" "$repo/script/bootstrap"
 
 if [[ "$(find "$home" -maxdepth 1 -name '.gitconfig.pre-dotfiles*' -type f | wc -l)" -ne 1 ]]; then
   printf 'bootstrap created duplicate ~/.gitconfig migration backups on rerun\n' >&2

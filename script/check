@@ -47,6 +47,22 @@ while IFS= read -r -d '' entry; do
   printf 'ok      %s\n' "$target"
 done < <(sources)
 
+# Editor snippet deployment is part of the managed contract (dotfiles#360):
+# verify every detected editor target and the LuaSnip manifest consistency.
+# Without an interpreter the check cannot run and is reported as a skip.
+snippet_py=''
+for candidate in python3 python; do
+  if command -v "$candidate" >/dev/null 2>&1; then
+    snippet_py="$candidate"
+    break
+  fi
+done
+if [[ -n "$snippet_py" ]]; then
+  "$snippet_py" "$repo_root/script/snippet-sync.py" verify || status=1
+else
+  printf 'skip    snippet verify: python3/python not on PATH\n'
+fi
+
 # Claude settings are generated, so verify the live file matches the composition.
 if command -v bun >/dev/null 2>&1; then
   bun "$repo_root/script/claude-settings.ts" check || status=1

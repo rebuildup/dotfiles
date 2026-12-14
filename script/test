@@ -416,6 +416,45 @@ if [[ "$(readlink "$foreign_link_home/.config/nvim/foreign.lua")" != "$tmp/elsew
   exit 1
 fi
 
+# Acceptance-audit R1 (dotfiles#359): when the replacement link cannot be
+# created, directory adoption must leave the old deployment fully intact —
+# never delete first and fail second. A PATH shim makes every ln fail.
+fail_home="$tmp/fail-adopt-home"
+mkdir -p "$fail_home/vimfiles/keymap"
+ln -s "$repo_root/home/vim/onishi.vim" "$fail_home/vimfiles/keymap/onishi.vim"
+mkdir -p "$tmp/failbin"
+printf '#!/bin/sh\nexit 1\n' > "$tmp/failbin/ln"
+chmod +x "$tmp/failbin/ln"
+if PATH="$tmp/failbin:$PATH" HOME="$fail_home" XDG_CONFIG_HOME="$fail_home/.config" "$repo_root/script/link" >/dev/null 2>&1; then
+  printf 'link reported success while ln was failing\n' >&2
+  exit 1
+fi
+if [[ -L "$fail_home/vimfiles" || ! -d "$fail_home/vimfiles" || ! -L "$fail_home/vimfiles/keymap/onishi.vim" ]]; then
+  printf 'failed adoption did not preserve the previous directory deployment\n' >&2
+  exit 1
+fi
+
+# Acceptance-audit R2: an entry injected after the adoption snapshot must
+# never be deleted. The hook adds a foreign symlink between the temp-link
+# creation and the deletion phase; adoption must abort, keep the foreign
+# link, and restore every recorded leftover link.
+r2_home="$tmp/r2-home"
+mkdir -p "$r2_home/vimfiles/keymap"
+ln -s "$repo_root/home/vim/onishi.vim" "$r2_home/vimfiles/keymap/onishi.vim"
+if DOTFILES_TEST_ADOPT_HOOK="ln -s '$tmp/elsewhere' \"\$DOTFILES_TEST_ADOPT_DIR/evil\"" \
+  HOME="$r2_home" XDG_CONFIG_HOME="$r2_home/.config" "$repo_root/script/link" >/dev/null 2>&1; then
+  printf 'link adopted a directory that gained a foreign entry mid-apply\n' >&2
+  exit 1
+fi
+if [[ -L "$r2_home/vimfiles" || ! -d "$r2_home/vimfiles/keymap" || ! -L "$r2_home/vimfiles/keymap/onishi.vim" ]]; then
+  printf 'aborted adoption did not restore the recorded leftover links\n' >&2
+  exit 1
+fi
+if [[ ! -L "$r2_home/vimfiles/evil" || "$(readlink "$r2_home/vimfiles/evil")" != "$tmp/elsewhere" ]]; then
+  printf 'aborted adoption deleted or altered the injected foreign link\n' >&2
+  exit 1
+fi
+
 # Manifest validation rejects nested managed destinations: a directory unit
 # owns its subtree, so `a` and `a/b` may not both be declared.
 nested_repo="$tmp/nested-repo"

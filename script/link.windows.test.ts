@@ -21,8 +21,8 @@ const describeWin = process.platform !== "win32" ? describe.skip : describe;
 // seconds, and a timeout is then reported as if the adapter were broken.
 const test = (name: string, fn: () => void | Promise<void>) => bunTest(name, fn, { timeout: 30_000 });
 
-function run(cmd: string[], cwd?: string) {
-  const r = Bun.spawnSync(cmd, { cwd, stdout: "pipe", stderr: "pipe" });
+function run(cmd: string[], cwd?: string, env?: Record<string, string>) {
+  const r = Bun.spawnSync(cmd, { cwd, stdout: "pipe", stderr: "pipe", env: env ? { ...process.env, ...env } : undefined });
   return { code: r.exitCode, out: r.stdout.toString(), err: r.stderr.toString() };
 }
 
@@ -106,8 +106,10 @@ function envWithPath(path: string) {
   return env;
 }
 
-function link(repo: string, home: string, ...extra: string[]) {
-  return run(["pwsh", "-NoProfile", "-File", LINK_PS1, "-RepoRoot", repo, "-HomeDir", home, ...extra]);
+function link(repo: string, home: string, ...extra: (string | Record<string, string>)[]) {
+  const env = extra.find((a): a is Record<string, string> => typeof a === "object");
+  const args = extra.filter((a): a is string => typeof a === "string");
+  return run(["pwsh", "-NoProfile", "-File", LINK_PS1, "-RepoRoot", repo, "-HomeDir", home, ...args], undefined, env);
 }
 
 function withTemp(fn: (root: string) => void) {
@@ -399,6 +401,47 @@ describeWin("link.ps1 (Windows adoption adapter)", () => {
       expect(r.code).toBe(1);
       expect(r.err).toContain("nests");
       expect(existsSync(join(home, "vimfiles"))).toBe(false);
+    });
+  });
+
+  test("audit R2: an entry injected mid-apply is never deleted and the tree is restored", () => {
+    withTemp((root) => {
+      const repo = makeDirRepo(root);
+      const home = join(root, "home");
+      // Pre-directory layout: real dirs containing per-file links to the
+      // retired managed sources.
+      makeLink(join(repo, "home", "vim", "onishi.vim"), join(home, "vimfiles", "keymap", "onishi.vim"));
+      makeLink(join(repo, "home", "vimfiles", "shared", "base.vim"), join(home, "vimfiles", "shared", "base.vim"));
+      // Inject a foreign file between the temp link and the deletion.
+      const r = link(repo, home, "-Apply", {
+        DOTFILES_LINK_TEST_ADOPT_HOOK:
+          `New-Item -ItemType File -Path (Join-Path $env:DOTFILES_LINK_TEST_ADOPT_DIR 'evil.txt') -Value x -Force | Out-Null`,
+      });
+      expect(r.code).toBe(1);
+      expect(r.out).toContain("changed during adoption");
+      // The foreign file survives and every recorded leftover is restored.
+      const dir = join(home, "vimfiles");
+      expect(isLink(dir)).toBe(false);
+      expect(readFileSync(join(dir, "evil.txt"), "utf8")).toBe("x");
+      expect(isLink(join(dir, "keymap", "onishi.vim"))).toBe(true);
+      expect(isLink(join(dir, "shared", "base.vim"))).toBe(true);
+    });
+  });
+
+  test("snippet payload present but no python interpreter is an error, not a skip", () => {
+    withTemp((root) => {
+      const repo = makeDirRepo(root);
+      mkdirSync(join(repo, "home", "snippets", "vscode"), { recursive: true });
+      writeFileSync(join(repo, "home", "snippets", "vscode", "x.json"), "{}\n");
+      const home = join(root, "home");
+      mkdirSync(home);
+      // A PATH that resolves git but cannot resolve python/python3/py;
+      // pwsh itself runs by absolute path.
+      const pwshExe = Bun.which("pwsh")!;
+      const r = run([pwshExe, "-NoProfile", "-File", LINK_PS1, "-RepoRoot", repo, "-HomeDir", home, "-Apply"],
+        undefined, envWithPath("C:\\Program Files\\Git\\cmd;C:\\Windows\\System32"));
+      expect(r.code).toBe(1);
+      expect(r.out).toContain("snippets: no python interpreter");
     });
   });
 

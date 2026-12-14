@@ -20,15 +20,20 @@ different content) is a conflict that is left untouched.
 
 Commands:
     link     deploy (preflight all targets, then apply)
-    verify   report whether every detected target is the correct link
+    verify   report whether every detected target is the correct link and
+             the LuaSnip package manifest matches the snippet files
 
 Test hooks (not part of the contract):
     SNIPPET_SYNC_SOURCE    override the deployed source directory
     SNIPPET_SYNC_HOME      override $HOME for target resolution
     SNIPPET_SYNC_PLATFORM  override platform detection (darwin|windows|linux|wsl)
-    SNIPPET_SYNC_APPDATA   override the Windows APPDATA root (also feeds WSL)
+    SNIPPET_SYNC_APPDATA   override the Windows APPDATA root
+    SNIPPET_SYNC_TEST_FAIL_LINK   make the replacement-link creation fail
+    SNIPPET_SYNC_TEST_ADOPT_HOOK  python code evaluated between the temp
+                                  link and deletion (target = `target`)
 """
 
+import json
 import os
 import platform
 import re
@@ -45,7 +50,7 @@ HOME_DIR = Path(os.environ.get("SNIPPET_SYNC_HOME", Path.home()))
 # <repo>/home/snippets/<name>.json. The repo was historically checked out at
 # ~/.dotfiles, so leftovers may resolve under either root; both are proven
 # managed payloads, never user data.
-LEGACY_DIRS = {SOURCE_DIR.parent, Path.home() / ".dotfiles" / "home" / "snippets"}
+LEGACY_DIRS = {SOURCE_DIR.parent, HOME_DIR / ".dotfiles" / "home" / "snippets"}
 
 
 def _platform():
@@ -92,7 +97,7 @@ def editor_targets():
     it for an absent app would manufacture configuration roots.
     """
     plat = _platform()
-    appdata = _windows_appdata() if plat in ("windows", "wsl") else None
+    appdata = _windows_appdata() if plat == "windows" else None
     candidates = []
     if plat == "darwin":
         base = HOME_DIR / "Library" / "Application Support"
@@ -100,14 +105,12 @@ def editor_targets():
     elif plat == "windows":
         if appdata:
             candidates = [("Code", appdata / "Code"), ("Cursor", appdata / "Cursor")]
-    else:  # linux / wsl
+    else:  # linux / wsl — WSL manages only its own ~/.config roots; the
+        # Windows-side %APPDATA% installs belong to the Windows-native
+        # deployment (script/link.ps1), whose symlinks WSL cannot create
+        # readably (dotfiles#360 audit S4).
         base = HOME_DIR / ".config"
         candidates = [("Code", base / "Code"), ("Cursor", base / "Cursor")]
-        if plat == "wsl" and appdata:
-            candidates += [
-                ("Code (Windows)", appdata / "Code"),
-                ("Cursor (Windows)", appdata / "Cursor"),
-            ]
     for app, root in candidates:
         if root.is_dir():
             yield app, root / "User" / "snippets"
@@ -163,24 +166,48 @@ def _known_leftover(path, name):
     return False
 
 
+def _dir_snapshot(target):
+    """Record the exact tree _dir_adoptable proves safe (dotfiles#360 audit
+    S1/S2, same contract as managed_dir_snapshot): returns (links, dirs)
+    where links is a list of (path, raw target text) for every known
+    leftover symlink and dirs every real directory including target
+    itself — or None on any unmanaged entry."""
+    links = []
+    dirs = []
+
+    def walk(d):
+        try:
+            entries = list(os.scandir(d))
+        except OSError:
+            return False
+        for entry in entries:
+            kind = _entry_kind(entry.path)
+            if kind == "dir":
+                dirs.append(Path(entry.path))
+                if not walk(entry.path):
+                    return False
+            elif kind == "link":
+                if not _known_leftover(entry.path, entry.name):
+                    return False
+                try:
+                    raw = os.readlink(entry.path)
+                except OSError:
+                    return False
+                links.append((Path(entry.path), raw))
+            else:
+                return False
+        return True
+
+    if not walk(target):
+        return None
+    dirs.append(Path(target))
+    return links, dirs
+
+
 def _dir_adoptable(target):
     """Every entry below target is a real directory or a known leftover
     link. An unreadable or foreign entry makes the whole target a conflict."""
-    try:
-        entries = list(os.scandir(target))
-    except OSError:
-        return False
-    for entry in entries:
-        kind = _entry_kind(entry.path)
-        if kind == "dir":
-            if not _dir_adoptable(entry.path):
-                return False
-        elif kind == "link":
-            if not _known_leftover(entry.path, entry.name):
-                return False
-        else:
-            return False
-    return True
+    return _dir_snapshot(target) is not None
 
 
 def _same_link(target, source):
@@ -206,37 +233,141 @@ def _plan(src, dst):
     return "conflict", "a non-directory file occupies the snippets path"
 
 
-def _remove_adopted_dir(target):
-    """Delete the known leftover links and emptied directories proven by
-    _dir_adoptable, deepest first. Returns False if anything remains."""
-    for root, dirs, files in os.walk(target, topdown=False):
-        for name in files:
-            os.remove(os.path.join(root, name))
-        for name in dirs:
-            path = os.path.join(root, name)
-            # os.walk does not descend into symlinked dirs; remove the link
-            # itself, never rmdir through it.
-            if os.path.islink(path):
-                os.remove(path)
-            else:
-                os.rmdir(path)
+def _remove_snapshot(snapshot):
+    """Delete exactly the snapshot-recorded entries (dotfiles#360 audit
+    S2): each link only while it still is the recorded link with the same
+    raw target, directories only via rmdir which refuses anything not
+    empty — an entry added or changed after the snapshot can never be
+    deleted. Returns False on any mismatch so the caller restores."""
+    links, dirs = snapshot
+    for path, raw in links:
+        try:
+            if not (os.path.islink(path) and os.readlink(path) == raw):
+                return False
+            os.remove(path)
+        except OSError:
+            return False
+    for d in sorted(dirs, key=lambda p: len(p.parts), reverse=True):
+        try:
+            os.rmdir(d)
+        except OSError:
+            return False
+    return True
+
+
+def _restore_snapshot(snapshot):
+    """Recreate the recorded tree after a failed adoption: directories
+    first so links land inside them, then each leftover link with its
+    original target text. Best effort — the caller still reports failure."""
+    links, dirs = snapshot
+    for d in dirs:
+        try:
+            os.makedirs(d, exist_ok=True)
+        except OSError:
+            pass
+    for path, raw in links:
+        try:
+            if not os.path.lexists(path):
+                os.symlink(raw, path)
+        except OSError:
+            pass
+
+
+def _read_through(dst):
+    """Real I/O through the deployed link: an unreadable link is not a
+    successful deployment (same contract as link.ps1's probe)."""
     try:
-        os.rmdir(target)
+        os.listdir(dst)
+        return True
     except OSError:
         return False
-    return not os.path.lexists(target)
 
 
 def _apply(src, dst, action):
+    dst = Path(dst)
+    snapshot = None
+    tmp = None
     if action == "adopt":
-        if not _dir_adoptable(dst) or not _remove_adopted_dir(dst):
-            return False, "target changed during adoption; left untouched"
+        snapshot = _dir_snapshot(dst)
+        if snapshot is None:
+            return False, "target is not adoptable; left untouched"
+        # The replacement link is created BEFORE anything is deleted, so a
+        # permission failure leaves the old deployment fully intact
+        # (dotfiles#360 audit S1).
+        tmp = dst.parent / f".{dst.name}.dotfiles-adopt-{os.getpid()}-{id(dst):x}"
+        hook = os.environ.get("SNIPPET_SYNC_TEST_FAIL_LINK")
+        if hook:
+            return False, f"symlink failed: {hook}"
+        try:
+            os.symlink(src, tmp, target_is_directory=True)
+        except OSError as exc:
+            return False, f"symlink failed: {exc}"
+        inject = os.environ.get("SNIPPET_SYNC_TEST_ADOPT_HOOK")
+        if inject:
+            try:
+                exec(inject, {"os": os, "Path": Path, "target": dst})
+            except Exception:
+                pass
+        if not _remove_snapshot(snapshot) or os.path.lexists(dst):
+            _restore_snapshot(snapshot)
+            _remove_quiet(tmp)
+            return False, "target changed during adoption; recorded tree restored"
+    else:
+        try:
+            os.makedirs(os.path.dirname(dst), exist_ok=True)
+            if os.environ.get("SNIPPET_SYNC_TEST_FAIL_LINK"):
+                raise OSError(os.environ["SNIPPET_SYNC_TEST_FAIL_LINK"])
+            os.symlink(src, dst, target_is_directory=True)
+        except OSError as exc:
+            return False, f"symlink failed: {exc}"
+        if not _read_through(dst):
+            _remove_quiet(dst)
+            return False, "link created but cannot be read through"
+        return True, "linked"
+
     try:
-        os.makedirs(os.path.dirname(dst), exist_ok=True)
-        os.symlink(src, dst, target_is_directory=True)
+        os.rename(tmp, dst)
     except OSError as exc:
-        return False, f"symlink failed: {exc}"
+        _restore_snapshot(snapshot)
+        _remove_quiet(tmp)
+        return False, f"rename failed: {exc}"
+    _remove_quiet(tmp)
+    if not _read_through(dst):
+        _remove_quiet(dst)
+        _restore_snapshot(snapshot)
+        return False, "link created but cannot be read through"
     return True, "linked"
+
+
+def _remove_quiet(path):
+    try:
+        os.remove(path)
+    except OSError:
+        pass
+
+
+def _manifest_problems():
+    """LuaSnip from_vscode loads only the files registered in
+    home/snippets/package.json contributes.snippets (dotfiles#360 audit
+    S5): every deployed snippet JSON must be registered and every
+    registration must have a file, or the snippet silently loads on the
+    GUI editors but not in Neovim."""
+    pkg = SOURCE_DIR.parent / "package.json"
+    problems = []
+    try:
+        data = json.loads(pkg.read_text(encoding="utf-8"))
+        snippets = data.get("contributes", {}).get("snippets", [])
+        # contributes.snippets is a list of {"language": ..., "path": ...};
+        # several languages may share one file, so compare file names.
+        registered = {Path(entry["path"]).name for entry in snippets}
+    except (OSError, ValueError, AttributeError, KeyError, TypeError) as exc:
+        return [f"cannot read snippet manifest {pkg}: {exc}"]
+    files = {p.name for p in SOURCE_DIR.glob("*.json")}
+    for name in sorted(files - registered):
+        problems.append(f"{name} is not registered in package.json contributes.snippets")
+    for name in sorted(registered - files):
+        problems.append(f"contributes.snippets entry {name} has no file in {SOURCE_DIR}")
+    return problems
 
 
 def main():
@@ -246,14 +377,23 @@ def main():
     cmd = sys.argv[1]
 
     if not SOURCE_DIR.is_dir():
-        print(f"snippet source missing: {SOURCE_DIR}", file=sys.stderr)
-        sys.exit(1)
+        # A repository without the snippet payload skips the step entirely
+        # (same gate as script/link.ps1); it is not a deployment failure.
+        print("snippet payload absent; nothing to do")
+        return 0
+
+    # The LuaSnip manifest must cover exactly the deployed snippet files;
+    # drift means a snippet loads on the GUI editors but not in Neovim, so
+    # it is reported even when no GUI editor is installed.
+    manifest_problems = _manifest_problems()
+    for problem in manifest_problems:
+        print(f"manifest  {'':15}  {problem}", file=sys.stderr)
 
     src = str(SOURCE_DIR)
     targets = list(editor_targets())
     if not targets:
         print("no VS Code/Cursor install detected; nothing to do")
-        return 0
+        return 1 if cmd == "verify" and manifest_problems else 0
 
     plans = []
     failed = False
@@ -268,7 +408,7 @@ def main():
         print(f"{action:9} {app:15} {dst}  ({detail})")
 
     if cmd == "verify":
-        return 1 if failed or any(a != "ok" for _, _, a, _ in plans) else 0
+        return 1 if failed or manifest_problems or any(a != "ok" for _, _, a, _ in plans) else 0
     if failed:
         print("conflicts found; nothing was changed", file=sys.stderr)
         return 1
