@@ -218,9 +218,10 @@ if [[ "$(git config --file "$home/.gitconfig.local" --get alias.co)" != 'checkou
 fi
 
 # Multi-valued keys must migrate every value, not just the first (#370).
-if [[ "$(git config --file "$home/.gitconfig.local" --get-all safe.directory | wc -l)" -ne 2 ]] ||
-   ! git config --file "$home/.gitconfig.local" --get-all safe.directory | grep -qxF "$home/one" ||
-   ! git config --file "$home/.gitconfig.local" --get-all safe.directory | grep -qxF "$home/two"; then
+safe_dirs="$(git config --file "$home/.gitconfig.local" --get-all safe.directory)"
+if [[ "$(printf '%s\n' "$safe_dirs" | grep -c .)" -ne 2 ]] ||
+   ! grep -qxF "$home/one" <<<"$safe_dirs" ||
+   ! grep -qxF "$home/two" <<<"$safe_dirs"; then
   printf 'bootstrap dropped values of a multi-valued Git config key\n' >&2
   exit 1
 fi

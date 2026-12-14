@@ -106,7 +106,7 @@ migrate_unmanaged_gitconfig() {
     # Multi-valued keys (safe.directory, filter.lfs.*, ...) must migrate every
     # value: dedup on the exact key+value pair, not on key existence, or all
     # but the first value would be silently dropped (#370).
-    if git config --file "$local_git_config" --get-all "$key" 2>/dev/null | grep -qxF -- "$value"; then
+    if grep -qxF -- "$value" < <(git config --file "$local_git_config" --get-all "$key" 2>/dev/null); then
       continue
     fi
 
