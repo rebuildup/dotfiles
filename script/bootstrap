@@ -316,9 +316,9 @@ printf 'ok      GitHub HTTPS credential helper stored in %s\n' "$local_git_confi
 # bootstrap terminates before Infisical setup.
 sync_agent_submodules
 
-shared_claude_baseline="$repo_root/agents/claude/settings.json"
+shared_claude_baseline="$repo_root/agent-config/claude/settings.json"
 if [[ ! -f "$shared_claude_baseline" ]]; then
-  printf 'shared Claude baseline missing: %s\nrun: git submodule update --init agents/claude\n' "$shared_claude_baseline" >&2
+  printf 'shared Claude baseline missing: %s\nrun: git submodule update --init agent-config/claude\n' "$shared_claude_baseline" >&2
   exit 1
 fi
 

@@ -194,6 +194,22 @@ function Test-OldManagedSource {
     return ((& $normalize $Actual) -eq $expected)
 }
 
+# The agents/ -> agent-config/ rename (dotfiles#361): links created before
+# the rename resolve into <repo>/agents/<unit>; the same unit now lives at
+# <repo>/agent-config/<unit>. Only links inside this repo whose path
+# differs solely by that first segment are provably ours — anything else
+# stays a conflict.
+function Test-LegacyAgentConfigSource {
+    param([string]$Actual, [string]$Expected)
+    $normalize = { param($p) [System.IO.Path]::GetFullPath($p).TrimEnd('\').ToLowerInvariant() }
+    $a = & $normalize $Actual
+    $e = & $normalize $Expected
+    $legacyRoot = (& $normalize (Join-Path $RepoRoot 'agents')) + '\'
+    $currentRoot = & $normalize (Join-Path $RepoRoot 'agent-config')
+    if (-not $a.StartsWith($legacyRoot, [System.StringComparison]::Ordinal)) { return $false }
+    return ($currentRoot + '\' + $a.Substring($legacyRoot.Length)) -eq $e
+}
+
 foreach ($entry in $entries) {
     $relative = $entry.Relative
     $sourceRel = $entry.SourceRel
@@ -280,6 +296,11 @@ foreach ($entry in $entries) {
             # manifest restructure). It points at this destination's exact
             # pre-manifest mirror source, so it is provably ours.
             Add-Result -State 'stale' -Relative $relative -Source $source -Detail "points to $actual" -LinkTarget $actual
+        }
+        elseif (Test-LegacyAgentConfigSource -Actual $actual -Expected $source) {
+            # Stale link from before the agents/ -> agent-config/ rename:
+            # provably ours (same repo, same unit, renamed root only).
+            Add-Result -State 'stale' -Relative $relative -Source $source -Detail "points to $actual (pre-rename agents/ path)" -LinkTarget $actual
         }
         else {
             Add-Result -State 'conflict' -Relative $relative -Detail "symlink points to $actual (expected $source)"
