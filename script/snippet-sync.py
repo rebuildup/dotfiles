@@ -42,9 +42,38 @@ import subprocess
 import sys
 from pathlib import Path
 
-REPO_HOME = Path(__file__).resolve().parents[1] / "home"
+REPO_ROOT = Path(__file__).resolve().parents[1]
+REPO_HOME = REPO_ROOT / "home"
 SOURCE_DIR = Path(os.environ.get("SNIPPET_SYNC_SOURCE", REPO_HOME / "snippets" / "vscode"))
 HOME_DIR = Path(os.environ.get("SNIPPET_SYNC_HOME", Path.home()))
+
+
+def _in_linked_worktree():
+    """True when this checkout is a linked git worktree (git-dir differs
+    from git-common-dir) — the deployment-entry guard from dotfiles#375:
+    ticket worktrees must not rewrite the live deployment."""
+    if os.environ.get("DOTFILES_DEPLOY_FROM_WORKTREE") == "1":
+        return False
+    try:
+        gd = subprocess.run(
+            ["git", "-C", str(REPO_ROOT), "rev-parse", "--git-dir"],
+            capture_output=True, text=True, timeout=15,
+        )
+        cd = subprocess.run(
+            ["git", "-C", str(REPO_ROOT), "rev-parse", "--git-common-dir"],
+            capture_output=True, text=True, timeout=15,
+        )
+        if gd.returncode != 0 or cd.returncode != 0:
+            return False
+        def resolve(p):
+            p = p.strip()
+            path = Path(p)
+            if not path.is_absolute():
+                path = REPO_ROOT / path
+            return path.resolve()
+        return resolve(gd.stdout) != resolve(cd.stdout)
+    except (OSError, subprocess.SubprocessError):
+        return False
 
 # The previous deployment linked <editor>/User/snippets/<name>.json to
 # <repo>/home/snippets/<name>.json. The repo was historically checked out at
@@ -376,6 +405,17 @@ def main():
         sys.exit(2)
     cmd = sys.argv[1]
 
+    worktree = _in_linked_worktree()
+    if worktree:
+        if cmd == "link":
+            print(
+                f"refusing to deploy snippets from a linked git worktree ({REPO_ROOT}); "
+                "run from the primary deployment clone or set DOTFILES_DEPLOY_FROM_WORKTREE=1",
+                file=sys.stderr,
+            )
+            return 1
+        print("notice: linked git worktree detected; link mode will refuse without DOTFILES_DEPLOY_FROM_WORKTREE=1")
+
     if not SOURCE_DIR.is_dir():
         # A repository without the snippet payload skips the step entirely
         # (same gate as script/link.ps1); it is not a deployment failure.
@@ -388,6 +428,13 @@ def main():
     manifest_problems = _manifest_problems()
     for problem in manifest_problems:
         print(f"manifest  {'':15}  {problem}", file=sys.stderr)
+
+    if worktree and cmd == "verify":
+        # Live snippet links resolve into the primary deployment checkout,
+        # not this worktree, so deployment-state comparison would report
+        # false drift. Only the repo-local manifest consistency above is
+        # meaningful here (dotfiles#375).
+        return 1 if manifest_problems else 0
 
     src = str(SOURCE_DIR)
     targets = list(editor_targets())

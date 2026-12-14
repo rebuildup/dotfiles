@@ -5,6 +5,38 @@
 # pair per line. Source payloads are grouped by responsibility, not by
 # destination path, so repo layout and install layout stay independent.
 
+# Deployment-entry guard (dotfiles#375): the checkout at ~/.dotfiles is the
+# production deployment that running apps, managed links, and guard rules
+# read directly. Ticket development happens in linked git worktrees, and a
+# worktree must never rewrite the real HOME deployment: git-dir and
+# git-common-dir differ exactly when the checkout is a linked worktree.
+# Primary clones anywhere (including a fresh clone at a nonstandard path)
+# keep working; DOTFILES_DEPLOY_FROM_WORKTREE=1 is the explicit opt-in for
+# the rare intentional case. $1 is the repository root to inspect — never
+# the caller's cwd, which may be unrelated to the checkout being deployed.
+# Returns 0 when $1 is a linked git worktree (and the opt-out is unset), 1
+# otherwise — including when git is unavailable, matching the historical
+# no-op behavior for non-git fixture trees.
+managed_in_linked_worktree() {
+  local repo_root="${1:-$PWD}"
+  [[ "${DOTFILES_DEPLOY_FROM_WORKTREE:-0}" == "1" ]] && return 1
+  local git_dir common_dir
+  git_dir="$(git -C "$repo_root" rev-parse --path-format=absolute --git-dir 2>/dev/null)" || return 1
+  common_dir="$(git -C "$repo_root" rev-parse --path-format=absolute --git-common-dir 2>/dev/null)" || return 1
+  local norm_git norm_common
+  norm_git="$(managed_physical_path "$git_dir")" || norm_git="$git_dir"
+  norm_common="$(managed_physical_path "$common_dir")" || norm_common="$common_dir"
+  [[ -n "$norm_git" && -n "$norm_common" && "$norm_git" != "$norm_common" ]]
+}
+
+managed_deployment_guard() {
+  if managed_in_linked_worktree "$1"; then
+    printf 'refusing to deploy from a linked git worktree (%s); check out the primary deployment clone or set DOTFILES_DEPLOY_FROM_WORKTREE=1\n' "$(managed_physical_path "$1" 2>/dev/null || printf '%s' "$1")" >&2
+    return 1
+  fi
+  return 0
+}
+
 # home/AppData mirrors %LOCALAPPDATA% for Windows-native editors. POSIX link/check
 # must never create ~/AppData; the Windows adapter (script/link.ps1) owns those
 # entries. Skipped sources are never deleted, so an older POSIX link stays put.

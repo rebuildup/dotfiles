@@ -13,7 +13,10 @@ status=0
 source "$repo_root/script/lib/managed-targets.sh"
 
 # Fail closed on any malformed, unsafe, duplicated, or missing manifest
-# entry before touching HOME.
+# entry before touching HOME. Deployment entries also refuse to run from a
+# linked git worktree: ~/.dotfiles is the production checkout and ticket
+# work must not rewrite the live deployment (dotfiles#375).
+managed_deployment_guard "$repo_root" || exit 1
 managed_validate "$source_root" || exit 1
 
 sources() {

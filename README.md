@@ -234,6 +234,21 @@ Historical ciphertext remains in Git history. Migrated credentials should be rot
 
 ## Add a dotfile
 
+`~/.dotfiles` is the production deployment checkout: running apps, managed
+symlinks, and guard rules read it directly, so ticket development must not
+switch its branch. Develop in a linked git worktree instead:
+
+```bash
+git -C ~/.dotfiles worktree add ~/Desktop/dotfiles-<issue> -b <issue> release-0-2-0
+cd ~/Desktop/dotfiles-<issue>
+```
+
+Deployment entries (`script/link`, `script/bootstrap`, `script/link.ps1`,
+`script/snippet-sync.py link`, `script/claude-settings.ts compose`) refuse
+to run from a linked worktree unless `DOTFILES_DEPLOY_FROM_WORKTREE=1` is
+set explicitly (ADR-0032). Verification against fixture HOMEs
+(`script/test`, `script/test-workflow`) is unaffected.
+
 Place the source at the same relative path under `home/` that it should have below `$HOME`, then run:
 
 ```bash
@@ -286,6 +301,7 @@ entry point; the configuration itself lives once under `home/vimfiles/`:
 - [`ADR-0029`](docs/adr/ADR-0029.md) — VS Code/Cursor snippet deployment as one directory symlink per editor
 - [`ADR-0030`](docs/adr/ADR-0030.md) — agent-config submodule root rename (`agents/` → `agent-config/`)
 - [`ADR-0031`](docs/adr/ADR-0031.md) — failure-safe directory adoption and native read-through verification
+- [`ADR-0032`](docs/adr/ADR-0032.md) — deployment checkout ownership: `~/.dotfiles` is production-only, worktrees never deploy
 - [`dotfiles survey`](docs/research/dotfiles-survey.md)
 
 ### デバイスへの SSH / Herdr 接続

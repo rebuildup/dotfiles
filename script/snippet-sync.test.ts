@@ -30,6 +30,9 @@ function sync(home: string, source: string, platform: string, appdata?: string, 
     SNIPPET_SYNC_HOME: home,
     SNIPPET_SYNC_SOURCE: source,
     SNIPPET_SYNC_PLATFORM: platform,
+    // These tests exercise deployment mechanics against fixture homes; the
+    // linked-worktree deployment guard (dotfiles#375) is covered separately.
+    DOTFILES_DEPLOY_FROM_WORKTREE: "1",
     ...extraEnv,
   };
   if (appdata) env.SNIPPET_SYNC_APPDATA = appdata;
@@ -217,6 +220,69 @@ describePy("snippet-sync.py directory deployment", () => {
       expect(readFileSync(join(dir, "user.json"), "utf8")).toBe("{}");
       expect(lstatSync(dir).isSymbolicLink()).toBe(false);
       expect(lstatSync(join(dir, "cpp.json")).isSymbolicLink()).toBe(true);
+    });
+  });
+
+  test("audit #375: a linked git worktree refuses link and verify only warns", () => {
+    withTemp((root) => {
+      const { vscode } = makeSource(root);
+      const repo = join(root, "repo");
+      mkdirSync(join(repo, "script"), { recursive: true });
+      const wtScript = join(repo, "script", "snippet-sync.py");
+      writeFileSync(wtScript, readFileSync(SCRIPT));
+
+      // Hermetic git: never read the host's global/system config.
+      const emptyGitConfig = join(root, "gitconfig.empty");
+      writeFileSync(emptyGitConfig, "");
+      const gitEnv = { ...process.env, GIT_CONFIG_GLOBAL: emptyGitConfig, GIT_CONFIG_NOSYSTEM: "1" };
+      const git = (args: string[], cwd = repo) => {
+        const r = Bun.spawnSync(["git", ...args], { cwd, env: gitEnv, stdout: "pipe", stderr: "pipe" });
+        expect(r.exitCode).toBe(0);
+      };
+      git(["init", "-q"]);
+      git(["config", "user.email", "t@example.invalid"]);
+      git(["config", "user.name", "Test"]);
+      git(["config", "core.hooksPath", join(root, "empty-hooks")]);
+      // The host's default excludesFile may be a symlink into the live
+      // deployment; keep the fixture independent of it.
+      git(["config", "core.excludesFile", emptyGitConfig]);
+      mkdirSync(join(root, "empty-hooks"));
+      git(["add", "-A"]);
+      git(["commit", "-qm", "init"]);
+      const wt = join(root, "wt");
+      git(["worktree", "add", "--detach", wt]);
+
+      const home = join(root, "home");
+      mkdirSync(join(home, "Library", "Application Support", "Code"), { recursive: true });
+      const env: Record<string, string> = {
+        ...process.env,
+        SNIPPET_SYNC_HOME: home,
+        SNIPPET_SYNC_SOURCE: vscode,
+        SNIPPET_SYNC_PLATFORM: "darwin",
+      };
+      delete env.DOTFILES_DEPLOY_FROM_WORKTREE;
+
+      const run = (cmd: "link" | "verify") =>
+        Bun.spawnSync([PYTHON!, join(wt, "script", "snippet-sync.py"), cmd], {
+          env, stdout: "pipe", stderr: "pipe",
+        });
+
+      const refused = run("link");
+      expect(refused.exitCode).toBe(1);
+      expect(refused.stderr.toString() + refused.stdout.toString()).toContain("linked git worktree");
+      expect(existsSync(join(home, "Library", "Application Support", "Code", "User", "snippets"))).toBe(false);
+
+      const verified = run("verify");
+      expect(verified.exitCode).toBe(0);
+      expect(verified.stdout.toString()).toContain("linked git worktree");
+
+      // The explicit opt-in restores deployment from the worktree.
+      const optedIn = Bun.spawnSync([PYTHON!, join(wt, "script", "snippet-sync.py"), "link"], {
+        env: { ...env, DOTFILES_DEPLOY_FROM_WORKTREE: "1" },
+        stdout: "pipe", stderr: "pipe",
+      });
+      expect(optedIn.exitCode).toBe(0);
+      expect(lstatSync(join(home, "Library", "Application Support", "Code", "User", "snippets")).isSymbolicLink()).toBe(true);
     });
   });
 

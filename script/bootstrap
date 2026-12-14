@@ -258,6 +258,11 @@ for command in git gh infisical; do
   require_command "$command"
 done
 
+# Bootstrap rewrites real user-level configuration, so it carries the same
+# deployment-checkout guard as script/link: never run it from a linked git
+# worktree unless explicitly opted in (dotfiles#375).
+managed_deployment_guard "$repo_root" || exit 1
+
 preflight_git_migrations
 
 mkdir -p "$(dirname "$local_git_config")"
