@@ -74,6 +74,20 @@ managed_validate() {
       failed=1
       continue
     fi
+    # A directory unit owns its whole destination subtree, so no other
+    # managed destination may nest inside it (or contain it).
+    local nested=0 seen_dest
+    while IFS= read -r seen_dest; do
+      [[ -z "$seen_dest" ]] && continue
+      if [[ "$dest" == "$seen_dest/"* || "$seen_dest" == "$dest/"* ]]; then
+        printf 'manifest line %d: destination %q nests with managed destination %q\n' "$line_no" "$dest" "$seen_dest" >&2
+        nested=1
+      fi
+    done <<< "$seen_dests"
+    if [[ "$nested" -ne 0 ]]; then
+      failed=1
+      continue
+    fi
     seen_dests="${seen_dests}${dest}"$'\n'
     source="$source_root/$src"
     if [[ ! -e "$source" && ! -L "$source" ]]; then
@@ -158,6 +172,80 @@ managed_is_stale_source() {
   canonical="$(managed_link_target "$link")" || return 1
   expected="$(managed_physical_path "$source_root/$relative")" || return 1
   [[ "$canonical" == "$expected" ]]
+}
+
+# Print the retired managed source for destination-relative path $2, if an
+# earlier manifest revision managed that exact destination. Reads
+# home/manifest.retired; advisory only — malformed or missing entries simply
+# mean "not a known leftover" and keep the target a conflict.
+managed_retired_src() {
+  local source_root="$1" relative="$2"
+  local manifest="$source_root/manifest.retired"
+  local line dest src
+  [[ -f "$manifest" ]] || return 1
+  while IFS= read -r line || [[ -n "$line" ]]; do
+    [[ -z "$line" || "$line" == \#* ]] && continue
+    dest="${line%%$'\t'*}"
+    src="${line#*$'\t'}"
+    if [[ "$dest" == "$relative" && -n "$src" && "$src" != *$'\t'* ]]; then
+      printf '%s\n' "$src"
+      return 0
+    fi
+  done < "$manifest"
+  return 1
+}
+
+# True only when the symlink at $1 is a provably dotfiles-managed leftover for
+# destination-relative path $3: the path must be a retired managed
+# destination, and the link must resolve to either the pre-manifest mirror
+# source home/<dest> or the retired managed source from
+# home/manifest.retired. Anything else — unmanaged files' links, foreign
+# symlinks, links into other home/ payloads — is not a known leftover.
+managed_is_known_leftover() {
+  local link="$1" source_root="$2" relative="$3"
+  local canonical expected src
+  src="$(managed_retired_src "$source_root" "$relative")" || return 1
+  canonical="$(managed_link_target "$link")" || return 1
+  expected="$(managed_physical_path "$source_root/$relative")" || return 1
+  [[ "$canonical" == "$expected" ]] && return 0
+  expected="$(managed_physical_path "$source_root/$src")" || return 1
+  [[ "$canonical" == "$expected" ]]
+}
+
+# True when directory $1 may be replaced by the managed directory symlink for
+# destination $2: every entry below it is a real directory or a symlink that
+# is a known managed leftover for its destination-relative path. An empty
+# directory is adoptable; a single unmanaged file or foreign symlink makes
+# the whole target a conflict. An unreadable tree is also a conflict.
+managed_dir_adoptable() {
+  local dir="$1" dest="$2" source_root="$3"
+  local list_file entry rel adoptable=0
+  [[ -d "$dir" && ! -L "$dir" ]] || return 1
+  list_file="$(mktemp)" || return 1
+  if find "$dir" -mindepth 1 -print0 > "$list_file" 2>/dev/null; then
+    adoptable=1
+    while IFS= read -r -d '' entry; do
+      rel="${entry#"$dir"/}"
+      if [[ -L "$entry" ]]; then
+        managed_is_known_leftover "$entry" "$source_root" "$dest/$rel" || { adoptable=0; break; }
+      elif [[ ! -d "$entry" ]]; then
+        adoptable=0
+        break
+      fi
+    done < "$list_file"
+  fi
+  rm -f "$list_file"
+  return "$((1 - adoptable))"
+}
+
+# Remove a directory already proven adoptable by managed_dir_adoptable:
+# deletes the known leftover links (never their targets) and the directories
+# they empty, deepest first, then the top directory itself. Returns nonzero
+# when anything remains, so a changed tree is never linked over.
+managed_replace_adopted_dir() {
+  local dir="$1"
+  find "$dir" -depth \( -type l -o -type d -empty \) -delete 2>/dev/null || true
+  [[ ! -e "$dir" && ! -L "$dir" ]]
 }
 
 # Emit every managed entry as NUL-separated `absolute-source<TAB>destination`

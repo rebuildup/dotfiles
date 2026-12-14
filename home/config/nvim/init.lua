@@ -1,8 +1,8 @@
--- Thin Neovim entry point. Windows reads it from %LOCALAPPDATA%\nvim
--- (home/AppData/Local/nvim/init.lua), POSIX from ~/.config/nvim
--- (home/.config/nvim/init.lua); the two files are byte-identical on purpose
--- and source the one canonical config, home/vimfiles/nvim/init.lua, so the
--- configuration is never duplicated across operating systems.
+-- Thin Neovim entry point. The whole directory is deployed as one unit:
+-- POSIX links ~/.config/nvim and Windows links %LOCALAPPDATA%\nvim (both to
+-- this home/config/nvim directory via home/manifest). It sources the
+-- canonical config, home/vimfiles/nvim/init.lua, so the configuration is
+-- never duplicated across operating systems.
 local shared = vim.fn.expand("~/vimfiles/nvim/init.lua")
 if vim.fn.filereadable(shared) == 1 then
 	vim.cmd.source(shared)

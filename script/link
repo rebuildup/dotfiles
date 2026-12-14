@@ -43,6 +43,17 @@ while IFS= read -r -d '' entry; do
     continue
   fi
 
+  # A directory unit may adopt an existing directory only when every entry
+  # inside is a known managed leftover; anything else stays a conflict.
+  if [[ -d "$source" && -d "$target" && ! -L "$target" ]]; then
+    if managed_dir_adoptable "$target" "$relative" "$source_root"; then
+      continue
+    fi
+    printf 'conflict %s is a directory with unmanaged content\n' "$target" >&2
+    status=1
+    continue
+  fi
+
   if [[ -e "$target" ]]; then
     printf 'conflict %s already exists and is unmanaged\n' "$target" >&2
     status=1
@@ -70,6 +81,23 @@ while IFS= read -r -d '' entry; do
       printf 'relocated %s -> %s\n' "$target" "$source"
       continue
     fi
+  fi
+
+  # Adopt a directory that preflight proved contains only known managed
+  # leftover links: remove the links (never their targets) and the emptied
+  # directories, then place the directory symlink. The tree is re-verified
+  # immediately before removal so a changed directory is left untouched.
+  if [[ -d "$source" && -d "$target" && ! -L "$target" ]]; then
+    if managed_dir_adoptable "$target" "$relative" "$source_root" &&
+      managed_replace_adopted_dir "$target"; then
+      mkdir -p "$(dirname "$target")"
+      ln -s "$source" "$target"
+      printf 'adopted  %s -> %s\n' "$target" "$source"
+    else
+      printf 'conflict %s changed during directory adoption; left untouched\n' "$target" >&2
+      status=1
+    fi
+    continue
   fi
 
   mkdir -p "$(dirname "$target")"
