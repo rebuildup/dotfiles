@@ -243,10 +243,16 @@ export function plan(paths: Paths): Plan {
     }
     // agent-config/claude/settings.json → agent-config/claude → agents → repo (3 hops)
     const repoRoot = resolve(paths.shared, "..", "..", "..");
-    const oldLayoutRoot = join(repoRoot, "home", ".claude");
+    // Pre-manifest mirror layout (home/.claude) and the pre-rename
+    // agent-config location (agents/claude, dotfiles#357) are both
+    // provably ours; anything else is foreign.
+    const oldLayoutRoots = [
+      join(repoRoot, "home", ".claude"),
+      join(repoRoot, "agents", "claude"),
+    ].map((p) => p.replaceAll("\\", "/"));
     const isUnder = (path: string): boolean => {
-      if (path === oldLayoutRoot) return true;
-      return path.startsWith(`${oldLayoutRoot}/`);
+      const n = path.replaceAll("\\", "/");
+      return oldLayoutRoots.some((root) => n === root || n.startsWith(`${root}/`));
     };
     const absLinkText = resolve(dirname(paths.target), linkText);
     const isOldLayout =

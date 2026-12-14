@@ -190,6 +190,13 @@ async function main(): Promise<number> {
 
   if (armed.secretsEnvFile) loadSecretsEnv(armed.secretsEnvFile);
   await ensureInfisicalToken();
+  // The Universal Auth pair is the durable bootstrap secret: once the
+  // short-lived INFISICAL_TOKEN exists (or was already provisioned) it
+  // has served its purpose. Remove both from process.env so no
+  // descendant — managed or native route, harness plugins included —
+  // can inherit them.
+  delete process.env.INFISICAL_UNIVERSAL_AUTH_CLIENT_ID;
+  delete process.env.INFISICAL_UNIVERSAL_AUTH_CLIENT_SECRET;
 
   return dispatchAgent(argv, LAUNCHER_BASE);
 }

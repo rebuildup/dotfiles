@@ -107,12 +107,26 @@ export function cmdRunShortcut(config: Config, name: string, argv: string[], lau
   return cmdRun(config, harnessKey, providerKey, model, passthru, launcherTarget);
 }
 
+/** Launcher/Infisical material that must never reach a harness child or
+ * its plugins (mirrors the managed-route drop_env tail in agents.toml).
+ * On the session-0 remote entry these arrive via the admin-provisioned
+ * secrets env file; native mode has no Plan/finalize to strip them, so
+ * the filter lives here. */
+const NATIVE_DROP_ENV = new Set([
+  "INFISICAL_TOKEN",
+  "INFISICAL_ACCESS_TOKEN",
+  "INFISICAL_UNIVERSAL_AUTH_CLIENT_ID",
+  "INFISICAL_UNIVERSAL_AUTH_CLIENT_SECRET",
+]);
+
 export function cmdRunNative(config: Config, harnessKey: string, passthru: string[]): Promise<number> {
   // Native mode: no provider, no route, no Plan — the environment is passed
   // through exactly as-is (nothing injected, filtered or unset), matching
   // the contract of running the harness directly (subscription login,
   // harness-owned auth/model), plus the launcher's resolution, argument
-  // guard and exit-code/signal handling.
+  // guard and exit-code/signal handling. Sole exception: launcher-held
+  // credential material is stripped — it authenticates secret fetches,
+  // not the harness.
   const harness = requireHarness(config, harnessKey);
   checkPassthru(passthru, harness);
   console.error(
@@ -121,7 +135,7 @@ export function cmdRunNative(config: Config, harnessKey: string, passthru: strin
   );
   const env: Record<string, string> = {};
   for (const [name, value] of Object.entries(process.env)) {
-    if (value !== undefined) env[name] = value;
+    if (value !== undefined && !NATIVE_DROP_ENV.has(name)) env[name] = value;
   }
   const resolvedCmd = which(harness.command, env["PATH"]);
   if (!resolvedCmd) {
