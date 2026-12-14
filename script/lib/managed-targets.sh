@@ -168,10 +168,21 @@ managed_link_target() {
 # under home/ or paths that reach it through `..`, must keep conflicting.
 managed_is_stale_source() {
   local link="$1" source_root="$2" relative="$3"
-  local canonical expected
+  local canonical expected root_phys legacy_root
   canonical="$(managed_link_target "$link")" || return 1
   expected="$(managed_physical_path "$source_root/$relative")" || return 1
-  [[ "$canonical" == "$expected" ]]
+  [[ "$canonical" == "$expected" ]] && return 0
+  # The agents/ -> agent-config/ rename (dotfiles#361): a link created before
+  # the rename resolves into <repo>/agents/<unit>; the same unit now lives at
+  # <repo>/agent-config/<unit>. source_root is <repo>/home, so the renamed
+  # roots sit one level up. Only a path that differs solely by that first
+  # segment is provably ours — anything else stays foreign.
+  root_phys="$(managed_physical_path "$source_root/..")" || return 1
+  legacy_root="$root_phys/agents/"
+  if [[ "$canonical" == "$legacy_root"* ]]; then
+    [[ "$root_phys/agent-config/${canonical#"$legacy_root"}" == "$expected" ]] && return 0
+  fi
+  return 1
 }
 
 # Print the retired managed source for destination-relative path $2, if an
