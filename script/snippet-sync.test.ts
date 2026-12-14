@@ -1,0 +1,159 @@
+#!/usr/bin/env bun
+/**
+ * Contract tests for script/snippet-sync.py (#360): one directory symlink
+ * per detected editor install, legacy per-file link adoption, and
+ * conflict-safe behavior. Everything runs against throwaway directories via
+ * the SNIPPET_SYNC_* test hooks; the real HOME and repo are never touched.
+ */
+
+import { describe, expect, test } from "bun:test";
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+
+const SCRIPT = join(dirname(dirname(realpathSync(import.meta.path))), "script", "snippet-sync.py");
+const PYTHON = Bun.which("python3") ?? Bun.which("python");
+
+// The platform override exercises Windows path math on any host; real
+// symlink creation needs an elevated shell on Windows, which the CI runner
+// provides (same assumption as link.windows.test.ts).
+const describePy = PYTHON ? describe : describe.skip;
+
+// Python may store absolute link targets with a \\?\ prefix on Windows.
+function linkTarget(p: string) {
+  const t = readlinkSync(p);
+  return t.startsWith("\\\\?\\") ? t.slice(4) : t;
+}
+
+function sync(home: string, source: string, platform: string, appdata?: string, cmd: "link" | "verify" = "link") {
+  const env: Record<string, string> = {
+    SNIPPET_SYNC_HOME: home,
+    SNIPPET_SYNC_SOURCE: source,
+    SNIPPET_SYNC_PLATFORM: platform,
+  };
+  if (appdata) env.SNIPPET_SYNC_APPDATA = appdata;
+  const r = Bun.spawnSync([PYTHON!, SCRIPT, cmd], {
+    env: { ...process.env, ...env },
+    stdout: "pipe",
+    stderr: "pipe",
+  });
+  return { code: r.exitCode, out: r.stdout.toString(), err: r.stderr.toString() };
+}
+
+function withTemp(fn: (root: string) => void) {
+  const root = realpathSync.native(mkdtempSync(join(tmpdir(), "snippet-sync-")));
+  try {
+    fn(root);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+}
+
+/** Fixture: <root>/repo/home/snippets/vscode/*.json plus a legacy payload dir. */
+function makeSource(root: string) {
+  const snippets = join(root, "repo", "home", "snippets");
+  const vscode = join(snippets, "vscode");
+  mkdirSync(vscode, { recursive: true });
+  writeFileSync(join(vscode, "cpp.json"), '{"x":1}\n');
+  writeFileSync(join(vscode, "rust.json"), '{"x":2}\n');
+  // The LuaSnip manifest lives one level up and is never deployed.
+  writeFileSync(join(snippets, "package.json"), '{"name":"snippets"}\n');
+  return { snippets, vscode };
+}
+
+describePy("snippet-sync.py directory deployment", () => {
+  test("link deploys one directory symlink per detected editor and is idempotent", () => {
+    withTemp((root) => {
+      const home = join(root, "home");
+      const { vscode } = makeSource(root);
+      const code = join(home, "Library", "Application Support", "Code");
+      const cursor = join(home, "Library", "Application Support", "Cursor");
+      mkdirSync(code, { recursive: true });
+      mkdirSync(cursor, { recursive: true });
+
+      const r = sync(home, vscode, "darwin");
+      expect(r.code).toBe(0);
+      for (const app of [code, cursor]) {
+        const target = join(app, "User", "snippets");
+        expect(lstatSync(target).isSymbolicLink()).toBe(true);
+        expect(linkTarget(target)).toBe(vscode);
+      }
+
+      const again = sync(home, vscode, "darwin");
+      expect(again.code).toBe(0);
+      expect(again.out).toContain("ok");
+
+      const verify = sync(home, vscode, "darwin", undefined, "verify");
+      expect(verify.code).toBe(0);
+    });
+  });
+
+  test("an editor that is not installed gets no config root", () => {
+    withTemp((root) => {
+      const home = join(root, "home");
+      const { vscode } = makeSource(root);
+      mkdirSync(home, { recursive: true });
+      const r = sync(home, vscode, "darwin");
+      expect(r.code).toBe(0);
+      expect(r.out).toContain("no VS Code/Cursor install detected");
+      expect(existsSync(join(home, "Library"))).toBe(false);
+    });
+  });
+
+  test("adopts a snippets dir holding only legacy per-file links", () => {
+    withTemp((root) => {
+      const home = join(root, "home");
+      const { snippets, vscode } = makeSource(root);
+      // Legacy payload: the per-file deployment linked to home/snippets/*.json.
+      writeFileSync(join(snippets, "cpp.json"), '{"old":true}\n');
+      writeFileSync(join(snippets, "deleted-snippet.json"), '{"old":true}\n');
+      const dir = join(home, "Library", "Application Support", "Code", "User", "snippets");
+      mkdirSync(dir, { recursive: true });
+      symlinkSync(join(snippets, "cpp.json"), join(dir, "cpp.json"));
+      // A snippet deleted from the repo still resolves inside the managed
+      // payload and must not block adoption.
+      symlinkSync(join(snippets, "deleted-snippet.json"), join(dir, "deleted-snippet.json"));
+
+      const r = sync(home, vscode, "darwin");
+      expect(r.code).toBe(0);
+      expect(r.out).toContain("adopt");
+      expect(lstatSync(dir).isSymbolicLink()).toBe(true);
+      expect(linkTarget(dir)).toBe(vscode);
+      // The legacy payload files are untouched — only the links were removed.
+      expect(readFileSync(join(snippets, "cpp.json"), "utf8")).toBe('{"old":true}\n');
+    });
+  });
+
+  test("a foreign file or foreign symlink makes the target a conflict", () => {
+    withTemp((root) => {
+      const home = join(root, "home");
+      const { snippets, vscode } = makeSource(root);
+      const dir = join(home, "Library", "Application Support", "Code", "User", "snippets");
+      mkdirSync(dir, { recursive: true });
+      writeFileSync(join(snippets, "cpp.json"), '{"old":true}\n');
+      symlinkSync(join(snippets, "cpp.json"), join(dir, "cpp.json"));
+      writeFileSync(join(dir, "mine.json"), '{"mine":true}\n');
+
+      const r = sync(home, vscode, "darwin");
+      expect(r.code).toBe(1);
+      expect(r.out).toContain("conflict");
+      expect(lstatSync(dir).isSymbolicLink()).toBe(false);
+      expect(readFileSync(join(dir, "mine.json"), "utf8")).toBe('{"mine":true}\n');
+      expect(readlinkSync(join(dir, "cpp.json"))).toContain("cpp.json");
+    });
+  });
+
+  test("windows platform deploys under APPDATA for each detected editor", () => {
+    withTemp((root) => {
+      const appdata = join(root, "appdata");
+      const { vscode } = makeSource(root);
+      mkdirSync(join(appdata, "Code"), { recursive: true });
+      const r = sync(join(root, "home"), vscode, "windows", appdata);
+      expect(r.code).toBe(0);
+      const target = join(appdata, "Code", "User", "snippets");
+      expect(lstatSync(target).isSymbolicLink()).toBe(true);
+      // Cursor was not installed: no root is manufactured for it.
+      expect(existsSync(join(appdata, "Cursor"))).toBe(false);
+    });
+  });
+});

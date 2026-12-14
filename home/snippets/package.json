@@ -1,1 +1,61 @@
-{"name":"dotfiles-snippets","version":"1.0.0","description":"Shared snippets for VS Code and Neovim (LuaSnip)","main":"index.js","scripts":{"test":"echo \"Error: no test specified\" && exit 1"},"keywords":["snippets","vscode","neovim","luasnip"],"author":"","license":"MIT","contributes":{"snippets":[{"language":"rust","path":"./rust.json"},{"language":"typescript","path":"./typescript.json"},{"language":"javascript","path":"./javascript.json"},{"language":"typescriptreact","path":"./typescript.json"},{"language":"javascriptreact","path":"./javascript.json"},{"language":"html","path":"./html.json"},{"language":"css","path":"./css.json"},{"language":"json","path":"./json.json"},{"language":"cpp","path":"./cpp.json"},{"language":"c","path":"./cpp.json"}]}}
+{
+  "name": "dotfiles-snippets",
+  "version": "1.0.0",
+  "description": "Shared snippets for VS Code and Neovim (LuaSnip)",
+  "main": "index.js",
+  "scripts": {
+    "test": "echo \"Error: no test specified\" && exit 1"
+  },
+  "keywords": [
+    "snippets",
+    "vscode",
+    "neovim",
+    "luasnip"
+  ],
+  "author": "",
+  "license": "MIT",
+  "contributes": {
+    "snippets": [
+      {
+        "language": "rust",
+        "path": "./vscode/rust.json"
+      },
+      {
+        "language": "typescript",
+        "path": "./vscode/typescript.json"
+      },
+      {
+        "language": "javascript",
+        "path": "./vscode/javascript.json"
+      },
+      {
+        "language": "typescriptreact",
+        "path": "./vscode/typescript.json"
+      },
+      {
+        "language": "javascriptreact",
+        "path": "./vscode/javascript.json"
+      },
+      {
+        "language": "html",
+        "path": "./vscode/html.json"
+      },
+      {
+        "language": "css",
+        "path": "./vscode/css.json"
+      },
+      {
+        "language": "json",
+        "path": "./vscode/json.json"
+      },
+      {
+        "language": "cpp",
+        "path": "./vscode/cpp.json"
+      },
+      {
+        "language": "c",
+        "path": "./vscode/cpp.json"
+      }
+    ]
+  }
+}
