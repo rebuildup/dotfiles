@@ -29,7 +29,7 @@ git -C "$source_root" archive HEAD | tar -x -C "$repo"
 git -C "$repo" init -q -b main
 # Fixture commits must not run the operator's global hooks (e.g. guard):
 # the archived tree is a test scaffold, not a conformance candidate, and
-# `git archive` drops submodule gitlinks so agents/ legitimately differs.
+# `git archive` drops submodule gitlinks so agent-config/ legitimately differs.
 mkdir -p "$tmp/empty-hooks"
 git -C "$repo" config core.hooksPath "$tmp/empty-hooks"
 git -C "$repo" config user.name 'Test Committer'
@@ -48,12 +48,12 @@ git -C "$repo" add home/git/gitconfig
 git -C "$repo" commit -qm 'fixture: misplaced managed identity'
 
 # Materialize a shared Claude baseline inside the test repo. `git archive` does
-# not recurse into submodules, so `agents/claude/` arrives as an empty tree;
+# not recurse into submodules, so `agent-config/claude/` arrives as an empty tree;
 # without this fixture, bootstrap fails the "shared Claude baseline missing"
 # pre-flight and the regression for the compose-before-check ordering cannot be
 # exercised.
-mkdir -p "$repo/agents/claude"
-cat > "$repo/agents/claude/settings.json" <<'EOF'
+mkdir -p "$repo/agent-config/claude"
+cat > "$repo/agent-config/claude/settings.json" <<'EOF'
 {
   "permissions": {
     "defaultMode": "bypassPermissions",
@@ -70,7 +70,7 @@ cat > "$repo/agents/claude/settings.json" <<'EOF'
   }
 }
 EOF
-git -C "$repo" add agents/claude/settings.json
+git -C "$repo" add agent-config/claude/settings.json
 git -C "$repo" commit -qm 'fixture: shared Claude baseline'
 
 cat > "$fake_bin/gh" <<'EOF'
