@@ -802,7 +802,7 @@ map("n", "<leader>as", function() cargo_compete("submit") end, "Cargo compete su
 -- =============================================================
 vim.api.nvim_create_user_command("SnippetEdit", function(opts)
 	local lang = opts.args ~= "" and opts.args or vim.bo.filetype
-	local snippet_dir = vim.fn.expand("~/.dotfiles/home/snippets")
+	local snippet_dir = vim.fn.expand("~/.dotfiles/home/snippets/vscode")
 	local file = snippet_dir .. "/" .. lang .. ".json"
 	if vim.fn.filereadable(file) == 0 then
 		vim.fn.mkdir(snippet_dir, "p")
