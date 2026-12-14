@@ -25,11 +25,12 @@ function linkTarget(p: string) {
   return t.startsWith("\\\\?\\") ? t.slice(4) : t;
 }
 
-function sync(home: string, source: string, platform: string, appdata?: string, cmd: "link" | "verify" = "link") {
+function sync(home: string, source: string, platform: string, appdata?: string, cmd: "link" | "verify" = "link", extraEnv: Record<string, string> = {}) {
   const env: Record<string, string> = {
     SNIPPET_SYNC_HOME: home,
     SNIPPET_SYNC_SOURCE: source,
     SNIPPET_SYNC_PLATFORM: platform,
+    ...extraEnv,
   };
   if (appdata) env.SNIPPET_SYNC_APPDATA = appdata;
   const r = Bun.spawnSync([PYTHON!, SCRIPT, cmd], {
@@ -56,8 +57,14 @@ function makeSource(root: string) {
   mkdirSync(vscode, { recursive: true });
   writeFileSync(join(vscode, "cpp.json"), '{"x":1}\n');
   writeFileSync(join(vscode, "rust.json"), '{"x":2}\n');
-  // The LuaSnip manifest lives one level up and is never deployed.
-  writeFileSync(join(snippets, "package.json"), '{"name":"snippets"}\n');
+  // The LuaSnip manifest lives one level up and is never deployed; it must
+  // register every snippet file or verify reports manifest drift (#360 S5).
+  writeFileSync(join(snippets, "package.json"), JSON.stringify({
+    contributes: { snippets: [
+      { language: "cpp", path: "./vscode/cpp.json" },
+      { language: "rust", path: "./vscode/rust.json" },
+    ] },
+  }));
   return { snippets, vscode };
 }
 
@@ -154,6 +161,77 @@ describePy("snippet-sync.py directory deployment", () => {
       expect(lstatSync(target).isSymbolicLink()).toBe(true);
       // Cursor was not installed: no root is manufactured for it.
       expect(existsSync(join(appdata, "Cursor"))).toBe(false);
+    });
+  });
+
+  test("wsl manages only its own config roots, never Windows %APPDATA%", () => {
+    withTemp((root) => {
+      const home = join(root, "home");
+      const appdata = join(root, "appdata");
+      const { vscode } = makeSource(root);
+      // Both a WSL-native install and a Windows-side install exist.
+      mkdirSync(join(home, ".config", "Code"), { recursive: true });
+      mkdirSync(join(appdata, "Code"), { recursive: true });
+      const r = sync(home, vscode, "wsl", appdata);
+      expect(r.code).toBe(0);
+      expect(lstatSync(join(home, ".config", "Code", "User", "snippets")).isSymbolicLink()).toBe(true);
+      // The Windows-side root must be left for the Windows-native deploy.
+      expect(existsSync(join(appdata, "Code", "User"))).toBe(false);
+    });
+  });
+
+  test("audit S1: a failed replacement link preserves the old deployment", () => {
+    withTemp((root) => {
+      const home = join(root, "home");
+      const { snippets, vscode } = makeSource(root);
+      writeFileSync(join(snippets, "cpp.json"), '{"old":true}\n');
+      const dir = join(home, "Library", "Application Support", "Code", "User", "snippets");
+      mkdirSync(dir, { recursive: true });
+      symlinkSync(join(snippets, "cpp.json"), join(dir, "cpp.json"));
+
+      const r = sync(home, vscode, "darwin", undefined, "link",
+        { SNIPPET_SYNC_TEST_FAIL_LINK: "injected permission error" });
+      expect(r.code).toBe(1);
+      expect(r.out).toContain("error");
+      // The old directory and its managed leftover link are fully intact.
+      expect(lstatSync(dir).isSymbolicLink()).toBe(false);
+      expect(lstatSync(join(dir, "cpp.json")).isSymbolicLink()).toBe(true);
+    });
+  });
+
+  test("audit S2: an entry injected mid-apply is never deleted", () => {
+    withTemp((root) => {
+      const home = join(root, "home");
+      const { snippets, vscode } = makeSource(root);
+      writeFileSync(join(snippets, "cpp.json"), '{"old":true}\n');
+      const dir = join(home, "Library", "Application Support", "Code", "User", "snippets");
+      mkdirSync(dir, { recursive: true });
+      symlinkSync(join(snippets, "cpp.json"), join(dir, "cpp.json"));
+
+      // Inject a foreign file between the temp link and the deletion.
+      const hook = `open(${JSON.stringify(join(dir, "user.json"))}, "w").write("{}")`;
+      const r = sync(home, vscode, "darwin", undefined, "link",
+        { SNIPPET_SYNC_TEST_ADOPT_HOOK: hook });
+      expect(r.code).toBe(1);
+      // The foreign file survives and the recorded leftover is restored.
+      expect(readFileSync(join(dir, "user.json"), "utf8")).toBe("{}");
+      expect(lstatSync(dir).isSymbolicLink()).toBe(false);
+      expect(lstatSync(join(dir, "cpp.json")).isSymbolicLink()).toBe(true);
+    });
+  });
+
+  test("audit S5: verify fails when a snippet file is not in the LuaSnip manifest", () => {
+    withTemp((root) => {
+      const home = join(root, "home");
+      const { vscode } = makeSource(root);
+      // A new language snippet (:SnippetEdit) that nobody registered.
+      writeFileSync(join(vscode, "zig.json"), '{"x":3}\n');
+      mkdirSync(join(home, "Library", "Application Support", "Code"), { recursive: true });
+
+      const r = sync(home, vscode, "darwin", undefined, "verify");
+      expect(r.code).toBe(1);
+      expect(r.err).toContain("zig.json");
+      expect(r.err).toContain("contributes.snippets");
     });
   });
 });

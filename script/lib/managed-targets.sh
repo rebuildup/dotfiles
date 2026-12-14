@@ -249,14 +249,165 @@ managed_dir_adoptable() {
   return "$((1 - adoptable))"
 }
 
-# Remove a directory already proven adoptable by managed_dir_adoptable:
-# deletes the known leftover links (never their targets) and the directories
-# they empty, deepest first, then the top directory itself. Returns nonzero
-# when anything remains, so a changed tree is never linked over.
-managed_replace_adopted_dir() {
-  local dir="$1"
-  find "$dir" -depth \( -type l -o -type d -empty \) -delete 2>/dev/null || true
+# Record the exact tree managed_dir_adoptable proved safe as NUL-separated
+# fields on stdout: 'L'<NUL>path<NUL>raw-link-target<NUL> for every known
+# leftover symlink and 'D'<NUL>path<NUL> for every real directory (the top
+# directory itself last). Fails — emitting nothing trustworthy — on any
+# unmanaged entry, so the record is always the complete deletion set.
+managed_dir_snapshot() {
+  local dir="$1" dest="$2" source_root="$3"
+  local list_file entry rel ok=1
+  [[ -d "$dir" && ! -L "$dir" ]] || return 1
+  list_file="$(mktemp)" || return 1
+  if ! find "$dir" -mindepth 1 -print0 > "$list_file" 2>/dev/null; then
+    rm -f "$list_file"
+    return 1
+  fi
+  while IFS= read -r -d '' entry; do
+    rel="${entry#"$dir"/}"
+    if [[ -L "$entry" ]]; then
+      managed_is_known_leftover "$entry" "$source_root" "$dest/$rel" || { ok=0; break; }
+      printf 'L\0%s\0%s\0' "$entry" "$(readlink "$entry")"
+    elif [[ -d "$entry" ]]; then
+      printf 'D\0%s\0' "$entry"
+    else
+      ok=0
+      break
+    fi
+  done < "$list_file"
+  rm -f "$list_file"
+  [[ "$ok" -eq 1 ]] || return 1
+  printf 'D\0%s\0' "$dir"
+  return 0
+}
+
+# Parse a snapshot file into the parallel arrays used by apply/restore.
+# Record grammar: 'L' path raw-target | 'D' path, all NUL-terminated.
+managed_dir_parse() {
+  local snap="$1"
+  MANAGED_L_PATHS=() MANAGED_L_TARGETS=() MANAGED_D_PATHS=()
+  local kind path raw
+  while IFS= read -r -d '' kind && IFS= read -r -d '' path; do
+    if [[ "$kind" == L ]]; then
+      IFS= read -r -d '' raw || return 1
+      MANAGED_L_PATHS+=("$path")
+      MANAGED_L_TARGETS+=("$raw")
+    elif [[ "$kind" == D ]]; then
+      MANAGED_D_PATHS+=("$path")
+    else
+      return 1
+    fi
+  done < "$snap"
+  return 0
+}
+
+# Recreate the recorded tree after a failed adoption: directories first so
+# links land inside them (mkdir -p tolerates survivors), then each leftover
+# link with its original target text. Best effort — the caller still reports
+# the failure; this only guarantees nothing recorded is left missing when
+# the filesystem still allows it.
+managed_dir_restore() {
+  local snap="$1" i
+  managed_dir_parse "$snap" || return 1
+  # ${#arr[@]} guards keep bash 3.2 (macOS) from tripping set -u on the
+  # empty-array expansions below.
+  if ((${#MANAGED_D_PATHS[@]} > 0)); then
+    for i in "${!MANAGED_D_PATHS[@]}"; do
+      mkdir -p "${MANAGED_D_PATHS[$i]}" 2>/dev/null || true
+    done
+  fi
+  if ((${#MANAGED_L_PATHS[@]} > 0)); then
+    for i in "${!MANAGED_L_PATHS[@]}"; do
+      if [[ ! -e "${MANAGED_L_PATHS[$i]}" && ! -L "${MANAGED_L_PATHS[$i]}" ]]; then
+        ln -s "${MANAGED_L_TARGETS[$i]}" "${MANAGED_L_PATHS[$i]}" 2>/dev/null || true
+      fi
+    done
+  fi
+  return 0
+}
+
+# Delete exactly the snapshot-recorded entries: leftover links are removed
+# only while they still are the recorded link (same raw target), and
+# directories only via rmdir, which refuses anything that is not empty —
+# so an entry added or changed after the snapshot can never be deleted.
+# Any mismatch or failed removal returns nonzero and the caller restores.
+managed_dir_apply_snapshot() {
+  local dir="$1" snap="$2" i p remaining
+  managed_dir_parse "$snap" || return 1
+  if ((${#MANAGED_L_PATHS[@]} > 0)); then
+    for i in "${!MANAGED_L_PATHS[@]}"; do
+      p="${MANAGED_L_PATHS[$i]}"
+      if [[ ! -L "$p" || "$(readlink "$p")" != "${MANAGED_L_TARGETS[$i]}" ]]; then
+        return 1
+      fi
+      rm -f -- "$p" || return 1
+    done
+  fi
+  # Directories are removed by repeated rmdir passes: a directory still
+  # holding an unrecorded entry simply never becomes empty, the loop makes
+  # no progress, and the whole adoption is rolled back.
+  remaining=("${MANAGED_D_PATHS[@]+"${MANAGED_D_PATHS[@]}"}")
+  while ((${#remaining[@]} > 0)); do
+    local -a next=()
+    for p in "${remaining[@]}"; do
+      if rmdir -- "$p" 2>/dev/null; then
+        :
+      else
+        next+=("$p")
+      fi
+    done
+    ((${#next[@]} == ${#remaining[@]})) && return 1
+    # bash 3.2 (macOS) treats "${next[@]}" on an empty array as unbound
+    # under set -u; the + guard expands to nothing instead.
+    remaining=("${next[@]+"${next[@]}"}")
+  done
   [[ ! -e "$dir" && ! -L "$dir" ]]
+}
+
+# Replace a directory proven adoptable with the managed directory symlink
+# without ever losing the old deployment (dotfiles#359 acceptance audit):
+#
+#   1. snapshot the tree — fails on any unmanaged entry, recording exactly
+#      the links and directories that may be removed;
+#   2. create the replacement symlink at a sibling temp path BEFORE
+#      anything is deleted, so a permission failure leaves the old
+#      deployment fully intact;
+#   3. delete only the recorded entries, each re-verified at deletion time;
+#   4. rename the temp link into place;
+#   5. on any failure after deletion began, restore the recorded tree and
+#      remove the temp link.
+#
+# Returns 0 on success, 1 when the tree is not adoptable or changed, 2 on
+# infrastructure failure (link creation / rename). Test hook:
+# DOTFILES_TEST_ADOPT_HOOK runs between the temp link and the deletion so
+# fixtures can inject a foreign entry deterministically.
+managed_dir_adopt() {
+  local dir="$1" source="$2" dest="$3" source_root="$4" snap tmp
+  snap="$(mktemp)" || return 2
+  if ! managed_dir_snapshot "$dir" "$dest" "$source_root" > "$snap"; then
+    rm -f "$snap"
+    return 1
+  fi
+  tmp="$(dirname "$dir")/.$(basename "$dir").dotfiles-adopt-$$"
+  if ! ln -s "$source" "$tmp" 2>/dev/null; then
+    rm -f "$snap"
+    return 2
+  fi
+  if [[ -n "${DOTFILES_TEST_ADOPT_HOOK:-}" ]]; then
+    DOTFILES_TEST_ADOPT_DIR="$dir" bash -c "$DOTFILES_TEST_ADOPT_HOOK" || true
+  fi
+  if ! managed_dir_apply_snapshot "$dir" "$snap" || [[ -e "$dir" || -L "$dir" ]]; then
+    managed_dir_restore "$snap"
+    rm -f "$snap" "$tmp"
+    return 1
+  fi
+  if ! mv -- "$tmp" "$dir" 2>/dev/null; then
+    managed_dir_restore "$snap"
+    rm -f "$snap" "$tmp"
+    return 2
+  fi
+  rm -f "$snap"
+  return 0
 }
 
 # Emit every managed entry as NUL-separated `absolute-source<TAB>destination`

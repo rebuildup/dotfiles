@@ -283,6 +283,9 @@ entry point; the configuration itself lives once under `home/vimfiles/`:
 - [`ADR-0026`](docs/adr/ADR-0026.md) — guard adoption contract: config dir, rule roots, and hook activation
 - [`ADR-0027`](docs/adr/ADR-0027.md) — preservation boundary for user-level state during unattended recovery
 - [`ADR-0028`](docs/adr/ADR-0028.md) — directory-unit deployment for settings-only directories with `home/manifest.retired` adoption proof
+- [`ADR-0029`](docs/adr/ADR-0029.md) — VS Code/Cursor snippet deployment as one directory symlink per editor
+- [`ADR-0030`](docs/adr/ADR-0030.md) — agent-config submodule root rename (`agents/` → `agent-config/`)
+- [`ADR-0031`](docs/adr/ADR-0031.md) — failure-safe directory adoption and native read-through verification
 - [`dotfiles survey`](docs/research/dotfiles-survey.md)
 
 ### デバイスへの SSH / Herdr 接続

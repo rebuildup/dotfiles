@@ -802,6 +802,9 @@ map("n", "<leader>as", function() cargo_compete("submit") end, "Cargo compete su
 -- =============================================================
 -- Snippet Management Commands
 -- =============================================================
+-- A snippet file for a language not yet in home/snippets/package.json
+-- contributes.snippets loads on the GUI editors but not here; register it
+-- there (script/snippet-sync.py verify reports the drift).
 vim.api.nvim_create_user_command("SnippetEdit", function(opts)
 	local lang = opts.args ~= "" and opts.args or vim.bo.filetype
 	local snippet_dir = vim.fn.expand("~/.dotfiles/home/snippets/vscode")

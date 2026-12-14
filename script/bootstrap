@@ -74,6 +74,28 @@ preflight_git_migrations() {
   fi
 }
 
+# MSYS2 (Git Bash) rewrites POSIX-looking path arguments to Windows form
+# when invoking native git.exe, so a path stored via `git config` reads back
+# in a different spelling than the POSIX path it was set from. cygpath
+# folds both spellings to the same form; on non-MSYS hosts it is absent
+# and the values already agree, so normalization is a no-op there.
+config_path_norm() {
+  local v line
+  if [ $# -gt 0 ]; then
+    for v in "$@"; do
+      if command -v cygpath >/dev/null 2>&1; then
+        cygpath -u "$v" 2>/dev/null || printf '%s\n' "$v"
+      else
+        printf '%s\n' "$v"
+      fi
+    done
+    return
+  fi
+  while IFS= read -r line; do
+    config_path_norm "$line"
+  done
+}
+
 migrate_unmanaged_gitconfig() {
   local target="$HOME/.gitconfig"
   local backup
@@ -106,7 +128,7 @@ migrate_unmanaged_gitconfig() {
     # Multi-valued keys (safe.directory, filter.lfs.*, ...) must migrate every
     # value: dedup on the exact key+value pair, not on key existence, or all
     # but the first value would be silently dropped (#370).
-    if grep -qxF -- "$value" < <(git config --file "$local_git_config" --get-all "$key" 2>/dev/null); then
+    if grep -qxF -- "$(config_path_norm "$value")" < <(git config --file "$local_git_config" --get-all "$key" 2>/dev/null | config_path_norm); then
       continue
     fi
 
@@ -148,7 +170,7 @@ migrate_unmanaged_gitignore() {
   } | awk '!seen[$0]++' > "$temp"
   mv "$temp" "$local_ignore"
 
-  configured_excludes="$(git config --file "$local_git_config" --get core.excludesFile 2>/dev/null || true)"
+  configured_excludes="$(git config --file "$local_git_config" --get core.excludesFile 2>/dev/null | config_path_norm || true)"
   if [[ -z "$configured_excludes" || "$configured_excludes" == "$local_ignore" ]]; then
     git config --file "$local_git_config" core.excludesFile "$local_ignore"
   else
@@ -165,7 +187,7 @@ refresh_local_gitignore_override() {
   local configured_excludes
   local temp
 
-  configured_excludes="$(git config --file "$local_git_config" --get core.excludesFile 2>/dev/null || true)"
+  configured_excludes="$(git config --file "$local_git_config" --get core.excludesFile 2>/dev/null | config_path_norm || true)"
   if [[ "$configured_excludes" != "$local_ignore" || ! -f "$local_ignore" ]]; then
     return
   fi
@@ -327,10 +349,22 @@ fi
 
 "$repo_root/script/link"
 
-# Sync VS Code snippets with dotfiles (single source of truth)
-if command -v python3 >/dev/null 2>&1; then
-  python3 "$repo_root/script/snippet-sync.py" link || true
+# Deploy editor snippets with dotfiles (single source of truth). This is
+# part of the managed deployment contract (dotfiles#360): a missing
+# interpreter or a conflicted target must fail bootstrap, not be silently
+# skipped — the same treatment bun receives above.
+snippet_py=''
+for candidate in python3 python; do
+  if command -v "$candidate" >/dev/null 2>&1; then
+    snippet_py="$candidate"
+    break
+  fi
+done
+if [[ -z "$snippet_py" ]]; then
+  printf 'missing required command: python3/python (required by script/snippet-sync.py)\n' >&2
+  exit 1
 fi
+"$snippet_py" "$repo_root/script/snippet-sync.py" link
 
 # Compose the effective Claude settings from the shared baseline plus the
 # machine-local overlay. Live-only values (e.g. the Herdr hook) are imported
