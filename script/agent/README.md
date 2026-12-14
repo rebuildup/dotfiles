@@ -66,5 +66,5 @@ Claude Code, OpenCode, Pi and DSH) use the unified `agent` launcher; see
 
 When a future provider needs to be added, the only required change is
 adding a new entrypoint in this directory. The Claude common
-configuration in `home/` and the `agents/claude` submodule remain
+configuration in `home/` and the `agent-config/claude` submodule remain
 untouched.

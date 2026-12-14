@@ -116,7 +116,7 @@ git submodule status --recursive
 ├── config/
 │   ├── infisical.sh      # non-secret self-host site/API/project metadata
 │   └── agent-init.bash   # interactive-shell delegation to a provider entrypoint
-├── agents/               # pinned private agent-config submodules
+├── agent-config/         # pinned private agent-config submodules
 │   ├── claude/
 │   ├── codex/
 │   └── opencode/
@@ -161,18 +161,18 @@ Personal placement defaults are maintained in [workspace-policy.md](home/config/
 
 ## Agent configuration
 
-Global Claude Code, Codex, and OpenCode repositories are pinned as sibling submodules under `agents/`. A fresh clone does not need `--recurse-submodules`: `script/bootstrap` authenticates GitHub, stores the GitHub credential helper in machine-local `~/.gitconfig.local`, links the stable global Git config, then initializes the exact commits recorded by the parent repository.
+Global Claude Code, Codex, and OpenCode repositories are pinned as sibling submodules under `agent-config/`. A fresh clone does not need `--recurse-submodules`: `script/bootstrap` authenticates GitHub, stores the GitHub credential helper in machine-local `~/.gitconfig.local`, links the stable global Git config, then initializes the exact commits recorded by the parent repository.
 
-The Claude submodule is **active**: `home/.claude/settings.json` is a tracked symlink into `agents/claude/settings.json`, and `script/link` publishes it at `~/.claude/settings.json`. `home/` therefore contains both regular managed files and symlinks into the agent submodules, and `script/link` / `script/check` traverse both.
+The Claude submodule is **active**: `home/.claude/settings.json` is a tracked symlink into `agent-config/claude/settings.json`, and `script/link` publishes it at `~/.claude/settings.json`. `home/` therefore contains both regular managed files and symlinks into the agent submodules, and `script/link` / `script/check` traverse both.
 
-`~/.claude/settings.json` is generated, not a symlink: `script/claude-settings.ts` composes the shared `agents/claude/settings.json` with the machine-local overlay at `~/.config/dotfiles/claude/settings.local.json` (Herdr's hook lives there). Live-only values are imported into the overlay and the previous file is backed up before regeneration. See ADR-0010.
+`~/.claude/settings.json` is generated, not a symlink: `script/claude-settings.ts` composes the shared `agent-config/claude/settings.json` with the machine-local overlay at `~/.config/dotfiles/claude/settings.local.json` (Herdr's hook lives there). Live-only values are imported into the overlay and the previous file is backed up before regeneration. See ADR-0010.
 
 The Codex and OpenCode submodules are fetched but **not yet linked into active agent config paths**. Each remaining child repository must first be made cross-platform. Activation before that cleanup would make the same dotfiles commit behave differently across operating systems.
 
 The composition is:
 
 ```text
-agents/
+agent-config/
 ├── common/      # future shared global instructions / Agent Skills
 ├── claude/      # Claude-specific settings
 ├── codex/       # Codex-specific settings

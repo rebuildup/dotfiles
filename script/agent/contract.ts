@@ -50,6 +50,16 @@ import { join } from "node:path";
 /** Semver of this contract. Breaking shape changes bump the major version. */
 export const CONTRACT_VERSION = "1.0.0";
 
+/** Launcher/Infisical credential material that authenticates secret
+ * fetches — never harness/review/worker children. Stripped by native
+ * mode, managed-route finalize, and review env filtering alike. */
+export const LAUNCHER_CREDENTIAL_ENV = new Set([
+  "INFISICAL_TOKEN",
+  "INFISICAL_ACCESS_TOKEN",
+  "INFISICAL_UNIVERSAL_AUTH_CLIENT_ID",
+  "INFISICAL_UNIVERSAL_AUTH_CLIENT_SECRET",
+]);
+
 /** Error thrown for every contract violation. `code` is machine-readable. */
 export type ContractErrorCode =
   | "schema" // wrong shape, unknown field, bad type

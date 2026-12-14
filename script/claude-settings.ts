@@ -1,6 +1,6 @@
 #!/usr/bin/env bun
 // Compose the effective Claude Code user settings from:
-//   - the shared baseline   agents/claude/settings.json   (submodule, canonical)
+//   - the shared baseline   agent-config/claude/settings.json   (submodule, canonical)
 //   - a machine-local overlay  ~/.config/dotfiles/claude/settings.local.json
 // into the live file ~/.claude/settings.json (generated, never a symlink).
 //
@@ -187,7 +187,7 @@ export function plan(paths: Paths): Plan {
   if (!existsSync(paths.shared)) {
     return {
       status: "skip",
-      reason: `shared baseline missing: ${paths.shared} (run: git submodule update --init agents/claude)`,
+      reason: `shared baseline missing: ${paths.shared} (run: git submodule update --init agent-config/claude)`,
     };
   }
   const shared = readJsonFile(paths.shared, "shared baseline");
@@ -241,12 +241,18 @@ export function plan(paths: Paths): Plan {
     } catch {
       real = undefined;
     }
-    // agents/claude/settings.json → agents/claude → agents → repo (3 hops)
+    // agent-config/claude/settings.json → agent-config/claude → agents → repo (3 hops)
     const repoRoot = resolve(paths.shared, "..", "..", "..");
-    const oldLayoutRoot = join(repoRoot, "home", ".claude");
+    // Pre-manifest mirror layout (home/.claude) and the pre-rename
+    // agent-config location (agents/claude, dotfiles#357) are both
+    // provably ours; anything else is foreign.
+    const oldLayoutRoots = [
+      join(repoRoot, "home", ".claude"),
+      join(repoRoot, "agents", "claude"),
+    ].map((p) => p.replaceAll("\\", "/"));
     const isUnder = (path: string): boolean => {
-      if (path === oldLayoutRoot) return true;
-      return path.startsWith(`${oldLayoutRoot}/`);
+      const n = path.replaceAll("\\", "/");
+      return oldLayoutRoots.some((root) => n === root || n.startsWith(`${root}/`));
     };
     const absLinkText = resolve(dirname(paths.target), linkText);
     const isOldLayout =
@@ -394,7 +400,7 @@ export function compose(paths: Paths): string[] {
 export function pathsFor(home: string, repoRoot: string): Paths {
   const stateDir = join(process.env.XDG_CONFIG_HOME || join(home, ".config"), "dotfiles", "claude");
   return {
-    shared: join(repoRoot, "agents", "claude", "settings.json"),
+    shared: join(repoRoot, "agent-config", "claude", "settings.json"),
     overlay: join(stateDir, "settings.local.json"),
     target: join(home, ".claude", "settings.json"),
     stateFile: join(stateDir, "settings.generated.sha256"),

@@ -50,7 +50,7 @@ interface HerdrSpawnResult {
   code: number;
 }
 
-async function herdrSpawn(args: string[], cwd?: string): Promise<HerdrSpawnResult | null> {
+async function herdrSpawnRaw(args: string[], cwd?: string): Promise<HerdrSpawnResult | null> {
   try {
     const proc = await Bun.spawn([herdrBin(), ...args], {
       stdout: "pipe",
@@ -65,6 +65,49 @@ async function herdrSpawn(args: string[], cwd?: string): Promise<HerdrSpawnResul
     // "Executable not found in $PATH" — herdr not installed
     return null;
   }
+}
+
+function herdrServerDown(r: HerdrSpawnResult | null): boolean {
+  return !!r && `${r.stdout}\n${r.stderr}`.includes("server_not_running");
+}
+
+// Session-0 exec has no interactive `herdr` TUI to implicitly start the
+// headless server, so the first server-dependent call would fail. Lazily
+// spawn `herdr server` detached and wait for the API socket. The server
+// lives only as long as the spawning session unless ops provisions a
+// persistent task (pc-setup provision-toolchain.ps1).
+let serverEnsure: Promise<boolean> | null = null;
+
+function ensureHerdrServer(): Promise<boolean> {
+  serverEnsure ??= (async () => {
+    try {
+      const proc = await Bun.spawn([herdrBin(), "server"], {
+        stdin: "ignore",
+        stdout: "ignore",
+        stderr: "ignore",
+        windowsHide: true,
+      });
+      proc.unref?.();
+    } catch {
+      return false;
+    }
+    const deadline = Date.now() + 15000;
+    while (Date.now() < deadline) {
+      const st = await herdrSpawnRaw(["status", "server"]);
+      if (st && /status:\s*running/.test(st.stdout)) return true;
+      await new Promise((r) => setTimeout(r, 500));
+    }
+    return false;
+  })();
+  return serverEnsure;
+}
+
+async function herdrSpawn(args: string[], cwd?: string): Promise<HerdrSpawnResult | null> {
+  const r = await herdrSpawnRaw(args, cwd);
+  if (herdrServerDown(r) && (await ensureHerdrServer())) {
+    return herdrSpawnRaw(args, cwd);
+  }
+  return r;
 }
 
 // ---------------------------------------------------------------------------

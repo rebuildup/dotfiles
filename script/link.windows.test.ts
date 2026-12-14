@@ -38,7 +38,7 @@ function makeRepo(root: string, { initSubmodule }: { initSubmodule: boolean }) {
   mkdirSync(join(repo, "home", "git"), { recursive: true });
   mkdirSync(join(repo, "home", "bin"), { recursive: true });
   mkdirSync(join(repo, "home", "claude"), { recursive: true });
-  mkdirSync(join(repo, "agents", "dsh"), { recursive: true });
+  mkdirSync(join(repo, "agent-config", "dsh"), { recursive: true });
   git(repo, "init", "-q");
   git(repo, "config", "core.symlinks", "false");
   writeFileSync(join(repo, "home", "manifest"),
@@ -49,11 +49,11 @@ function makeRepo(root: string, { initSubmodule }: { initSubmodule: boolean }) {
   writeFileSync(join(repo, "home", "bin", "agy"), "#!/bin/sh\n");
   writeFileSync(join(repo, "home", "claude", "statusline-command.sh"), "#!/bin/sh\n");
   // core.symlinks=false checkout of a symlink: a plain file holding the link text.
-  writeFileSync(join(repo, "home", ".dsh"), "../agents/dsh");
+  writeFileSync(join(repo, "home", ".dsh"), "../agent-config/dsh");
   // A nested symlink whose target is a sibling file, not a directory. Its link
   // text must resolve from home/bin/, not from home/.
   writeFileSync(join(repo, "home", "bin", "antigravity"), "agy");
-  if (initSubmodule) writeFileSync(join(repo, "agents", "dsh", "README"), "dsh\n");
+  if (initSubmodule) writeFileSync(join(repo, "agent-config", "dsh", "README"), "dsh\n");
   git(repo, "add", "-A", "--", "home");
   const blob = git(repo, "hash-object", "-w", join(repo, "home", ".dsh"));
   git(repo, "update-index", "--add", "--cacheinfo", `120000,${blob},home/.dsh`);
@@ -107,9 +107,9 @@ describeWin("link.ps1 (Windows adoption adapter)", () => {
       expect(link(repo, home, "-Apply").code).toBe(0);
       expect(isLink(join(home, ".gitconfig"))).toBe(true);
       expect(realpathSync.native(join(home, ".gitconfig"))).toBe(realpathSync.native(join(repo, "home", "git", "gitconfig")));
-      // a directory unit is linked to the resolved agents/dsh checkout
+      // a directory unit is linked to the resolved agent-config/dsh checkout
       expect(isLink(join(home, ".dsh"))).toBe(true);
-      expect(realpathSync.native(join(home, ".dsh"))).toBe(realpathSync.native(join(repo, "agents", "dsh")));
+      expect(realpathSync.native(join(home, ".dsh"))).toBe(realpathSync.native(join(repo, "agent-config", "dsh")));
       // a nested file symlink is linked to its sibling target, not to
       // home/<link text>; the entry used to be skipped outright.
       expect(isLink(join(home, ".local", "bin", "antigravity"))).toBe(true);

@@ -62,6 +62,8 @@ drop_env = [
   # Launcher/Infisical material, not harness material
   "INFISICAL_TOKEN",
   "INFISICAL_ACCESS_TOKEN",
+  "INFISICAL_UNIVERSAL_AUTH_CLIENT_ID",
+  "INFISICAL_UNIVERSAL_AUTH_CLIENT_SECRET",
 ]
 
 # ---------------------------------------------------------------------------
