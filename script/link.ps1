@@ -65,7 +65,7 @@ $PosixOnly = @{
     '.local/bin/place'              = 'POSIX bash launcher; on Windows run `bun ~/.dotfiles/script/placement.ts`'
     '.claude/statusline-command.sh' = 'bash status line renderer; not wired for Windows-native Claude Code'
     '.vimrc'                        = 'POSIX Vim entry point; Windows uses %LOCALAPPDATA%\Programs\Vim\_vimrc'
-    '.config/nvim/init.lua'         = 'POSIX Neovim entry point; Windows uses %LOCALAPPDATA%\nvim\init.lua'
+    '.config/nvim'                  = 'POSIX Neovim config root; Windows uses %LOCALAPPDATA%\nvim'
 }
 
 $SourceRoot = Join-Path $RepoRoot 'home'
@@ -168,6 +168,35 @@ if ($entries.Count -eq 0) {
     exit 1
 }
 
+# A directory unit owns its whole destination subtree: no managed destination
+# may nest inside another (same contract as managed_validate in
+# script/lib/managed-targets.sh).
+foreach ($entry in $entries) {
+    foreach ($other in $entries) {
+        if ($entry -eq $other) { continue }
+        if ($entry.Relative.StartsWith("$($other.Relative)/") -or $other.Relative.StartsWith("$($entry.Relative)/")) {
+            [Console]::Error.WriteLine("manifest: destination '$($entry.Relative)' nests with '$($other.Relative)'")
+            exit 1
+        }
+    }
+}
+
+# home/manifest.retired lists destinations managed by earlier manifest
+# revisions. Nothing here is linked; the map only proves that leftover
+# symlinks inside a directory unit are dotfiles-managed before the directory
+# is adopted (same contract as managed_retired_src in
+# script/lib/managed-targets.sh).
+$retiredSources = @{}
+$retiredPath = Join-Path $SourceRoot 'manifest.retired'
+if (Test-Path -LiteralPath $retiredPath) {
+    foreach ($line in (Get-Content -LiteralPath $retiredPath)) {
+        if (-not $line -or $line.StartsWith('#')) { continue }
+        $parts = $line -split "`t"
+        if ($parts.Count -ne 2 -or -not $parts[0] -or -not $parts[1]) { continue }
+        $retiredSources[$parts[0] -replace '\\', '/'] = $parts[1]
+    }
+}
+
 $results = [System.Collections.Generic.List[object]]::new()
 
 function Add-Result {
@@ -208,6 +237,43 @@ function Test-LegacyAgentConfigSource {
     $currentRoot = & $normalize (Join-Path $RepoRoot 'agent-config')
     if (-not $a.StartsWith($legacyRoot, [System.StringComparison]::Ordinal)) { return $false }
     return ($currentRoot + '\' + $a.Substring($legacyRoot.Length)) -eq $e
+}
+
+# True only when the link at $Actual is a provably dotfiles-managed leftover
+# for destination-relative path $Relative (same contract as
+# managed_is_known_leftover in script/lib/managed-targets.sh): the path must
+# be a retired managed destination, and the link must resolve to either the
+# pre-manifest mirror source home/<dest> or the retired managed source.
+function Test-KnownLeftover {
+    param([string]$Actual, [string]$Relative)
+    if (-not $retiredSources.ContainsKey($Relative)) { return $false }
+    $normalize = { param($p) [System.IO.Path]::GetFullPath($p).TrimEnd('\').ToLowerInvariant() }
+    $canonical = & $normalize $Actual
+    $mirror = & $normalize (Join-Path $SourceRoot ($Relative -replace '/', '\'))
+    if ($canonical -eq $mirror) { return $true }
+    $retired = & $normalize (Join-Path $SourceRoot (($retiredSources[$Relative]) -replace '/', '\'))
+    return ($canonical -eq $retired)
+}
+
+# True when directory $Dir may be replaced by the managed directory symlink:
+# every entry below it is a real directory or a symlink that is a known
+# managed leftover for its destination-relative path under $HomeDir. An
+# empty directory is adoptable; a single unmanaged file or foreign symlink
+# makes the whole target a conflict (same contract as managed_dir_adoptable).
+function Test-DirAdoptable {
+    param([string]$Dir, [string]$HomeDir)
+    $homeFull = [System.IO.Path]::GetFullPath($HomeDir).TrimEnd('\')
+    foreach ($item in (Get-ChildItem -LiteralPath $Dir -Recurse -Force)) {
+        if ($item.PSIsContainer -and -not $item.LinkType) { continue }
+        if (-not $item.LinkType) { return $false }
+        $actual = [string]($item.Target | Select-Object -First 1)
+        if (-not $actual) { return $false }
+        if (-not [System.IO.Path]::IsPathRooted($actual)) { $actual = Join-Path (Split-Path -Parent $item.FullName) $actual }
+        if (-not $item.FullName.StartsWith($homeFull, [System.StringComparison]::OrdinalIgnoreCase)) { return $false }
+        $rel = $item.FullName.Substring($homeFull.Length).TrimStart('\', '/') -replace '\\', '/'
+        if (-not (Test-KnownLeftover -Actual $actual -Relative $rel)) { return $false }
+    }
+    return $true
 }
 
 foreach ($entry in $entries) {
@@ -308,6 +374,23 @@ foreach ($entry in $entries) {
         continue
     }
 
+    # A real directory where a directory unit belongs may be adopted only
+    # when every entry inside is a known managed leftover; anything else is
+    # a conflict (same contract as script/link). A junction or other reparse
+    # point is never adopted: scanning through it could reach foreign data.
+    if ($existing.PSIsContainer) {
+        if ($existing.LinkType) {
+            Add-Result -State 'conflict' -Relative $relative -Detail 'reparse point where a directory unit belongs; left untouched'
+        }
+        elseif ((Test-Path -LiteralPath $source -PathType Container) -and (Test-DirAdoptable -Dir $target -HomeDir $HomeDir)) {
+            Add-Result -State 'adopt-dir' -Relative $relative -Source $source
+        }
+        else {
+            Add-Result -State 'conflict' -Relative $relative -Detail 'directory exists and is not adoptable; left untouched'
+        }
+        continue
+    }
+
     # A locked or unreadable file (e.g. a credentials file held open) cannot be
     # proven identical, so it is a conflict rather than a fatal error.
     $same = $false
@@ -387,6 +470,54 @@ foreach ($result in $results) {
                 $kept = Test-Path -LiteralPath $tmpLink
                 $hint = if ($kept) { "; replacement preserved at $tmpLink" } else { '' }
                 Write-Host ("error      {0}: {1}$hint (enable Developer Mode or use an elevated shell)" -f $line, $_.Exception.Message)
+                $failed++
+            }
+        }
+        'adopt-dir' {
+            if (-not $Apply) {
+                Write-Host ("would-link {0} (adopt directory of known managed links)" -f $line)
+                break
+            }
+            $target = Join-Path $HomeDir ($line -replace '/', '\')
+            # Re-verify immediately before mutating: the plan ran earlier in
+            # this same invocation, and a changed tree must stay untouched.
+            if (-not (Test-DirAdoptable -Dir $target -HomeDir $HomeDir)) {
+                Write-Host ("conflict   {0}  (changed since plan; left untouched)" -f $line)
+                $failed++
+                break
+            }
+            # Build the replacement at a sibling temp path first so a
+            # permission failure leaves the existing directory untouched.
+            $tmpLink = "$target.dotfiles-tmp-$([guid]::NewGuid().ToString('N'))"
+            try {
+                New-Item -ItemType SymbolicLink -Path $tmpLink -Target $result.Source -ErrorAction Stop | Out-Null
+            }
+            catch {
+                Write-Host ("error      {0}: {1} (existing directory preserved; enable Developer Mode or use an elevated shell)" -f $line, $_.Exception.Message)
+                $failed++
+                break
+            }
+            try {
+                # Remove deepest entries first. .NET Delete on a reparse point
+                # removes the link itself, never the target's content; real
+                # directories are already empty once their children are gone.
+                $items = @(Get-ChildItem -LiteralPath $target -Recurse -Force)
+                foreach ($item in ($items | Sort-Object { $_.FullName.Length } -Descending)) {
+                    if ($item.PSIsContainer -or $item.LinkType -eq 'Junction') {
+                        [System.IO.Directory]::Delete($item.FullName)
+                    }
+                    else {
+                        [System.IO.File]::Delete($item.FullName)
+                    }
+                }
+                [System.IO.Directory]::Delete($target)
+                Move-Item -LiteralPath $tmpLink -Destination $target -ErrorAction Stop
+                Write-Host ("adopted    {0} -> {1}" -f $line, $result.Source)
+            }
+            catch {
+                $kept = Test-Path -LiteralPath $tmpLink
+                if ($kept) { Remove-Item -LiteralPath $tmpLink -Force -ErrorAction SilentlyContinue }
+                Write-Host ("error      {0}: {1}; adoption aborted, existing content preserved where possible" -f $line, $_.Exception.Message)
                 $failed++
             }
         }

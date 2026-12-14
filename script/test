@@ -275,6 +275,137 @@ for bad_case in missing-source dup-dest malformed unsafe-path; do
   fi
 done
 
+# Directory units: settings-only directories deploy as ONE directory
+# symlink, never as per-child links. vimfiles, the Neovim config root, the
+# agy payload and the .dsh submodule unit are all directory sources.
+for pair in \
+  'vimfiles|vimfiles' \
+  '.config/nvim|config/nvim' \
+  '.config/agy|config/agy' \
+  '.dsh|.dsh'; do
+  dest="${pair%%|*}"
+  src="${pair#*|}"
+  if [[ "$(readlink "$clean_home/$dest")" != "$repo_root/home/$src" ]]; then
+    printf 'directory unit %s was not linked to home/%s\n' "$dest" "$src" >&2
+    exit 1
+  fi
+done
+# The Neovim directory unit carries the plugin-manager lockfile with it, so
+# both OSes share one canonical config directory. Assert on the resolved
+# source: some platforms cannot traverse a directory symlink in tests.
+nvim_src="$(readlink "$clean_home/.config/nvim")"
+if [[ ! -f "$nvim_src/lazy-lock.json" || ! -f "$nvim_src/init.lua" ]]; then
+  printf 'Neovim directory unit is missing managed files\n' >&2
+  exit 1
+fi
+
+# Upgrade path: a HOME deployed by the pre-directory manifest holds real
+# directories containing only the old per-file links. link must prove every
+# entry is a known managed leftover and adopt the parent directory; a second
+# run must be a no-op and check must pass.
+dir_upgrade_home="$tmp/dir-upgrade-home"
+mkdir -p "$dir_upgrade_home/vimfiles/keymap" "$dir_upgrade_home/vimfiles/nvim" \
+  "$dir_upgrade_home/vimfiles/shared" "$dir_upgrade_home/.config/nvim" \
+  "$dir_upgrade_home/.config/agy" "$dir_upgrade_home/.config/git" "$dir_upgrade_home/.local/bin"
+ln -s "$repo_root/home/vim/onishi.vim" "$dir_upgrade_home/vimfiles/keymap/onishi.vim"
+ln -s "$repo_root/home/vim/nvim-init.lua" "$dir_upgrade_home/vimfiles/nvim/init.lua"
+ln -s "$repo_root/home/vim/base.vim" "$dir_upgrade_home/vimfiles/shared/base.vim"
+ln -s "$repo_root/home/config/nvim/init.lua" "$dir_upgrade_home/.config/nvim/init.lua"
+ln -s "$repo_root/home/config/agy-review.json" "$dir_upgrade_home/.config/agy/review.settings.json"
+ln -s "$repo_root/home/git/gitconfig" "$dir_upgrade_home/.gitconfig"
+ln -s "$repo_root/home/vim/posix-vimrc" "$dir_upgrade_home/.vimrc"
+
+XDG_CONFIG_HOME="$dir_upgrade_home/.config" HOME="$dir_upgrade_home" "$repo_root/script/link" >/dev/null
+for pair in \
+  'vimfiles|vimfiles' \
+  '.config/nvim|config/nvim' \
+  '.config/agy|config/agy'; do
+  dest="${pair%%|*}"
+  src="${pair#*|}"
+  if [[ "$(readlink "$dir_upgrade_home/$dest")" != "$repo_root/home/$src" ]]; then
+    printf 'directory unit %s was not adopted from old per-file links\n' "$dest" >&2
+    exit 1
+  fi
+done
+# The old per-file links must be gone: each child path now resolves through
+# the directory link to a managed regular file, never to a leftover link.
+for child in vimfiles/keymap/onishi.vim vimfiles/nvim/init.lua vimfiles/shared/base.vim; do
+  if [[ -L "$dir_upgrade_home/$child" ]]; then
+    printf 'old per-file link survived adoption at %s\n' "$child" >&2
+    exit 1
+  fi
+done
+
+second_dir_run="$(XDG_CONFIG_HOME="$dir_upgrade_home/.config" HOME="$dir_upgrade_home" "$repo_root/script/link" 2>&1)"
+if grep -q 'adopted\|linked\|relocated' <<<"$second_dir_run"; then
+  printf 'second directory-unit link run was not a no-op: %s\n' "$second_dir_run" >&2
+  exit 1
+fi
+XDG_CONFIG_HOME="$dir_upgrade_home/.config" HOME="$dir_upgrade_home" bun "$repo_root/script/claude-settings.ts" compose >/dev/null
+XDG_CONFIG_HOME="$dir_upgrade_home/.config" HOME="$dir_upgrade_home" "$repo_root/script/check" >/dev/null
+
+# Pre-ADR-0025 mirror links (home/<dest> payloads) inside the old
+# directories are equally provable managed leftovers and must adopt too.
+mirror_home="$tmp/mirror-dir-home"
+mkdir -p "$mirror_home/vimfiles/keymap" "$mirror_home/vimfiles/nvim"
+ln -s "$repo_root/home/vimfiles/keymap/onishi.vim" "$mirror_home/vimfiles/keymap/onishi.vim"
+ln -s "$repo_root/home/vimfiles/nvim/init.lua" "$mirror_home/vimfiles/nvim/init.lua"
+XDG_CONFIG_HOME="$mirror_home/.config" HOME="$mirror_home" "$repo_root/script/link" >/dev/null
+if [[ "$(readlink "$mirror_home/vimfiles")" != "$repo_root/home/vimfiles" ]]; then
+  printf 'mirror-layout links inside vimfiles were not adopted\n' >&2
+  exit 1
+fi
+
+# A directory unit must never adopt unmanaged content: one foreign file or
+# one foreign symlink makes the whole target a conflict and changes nothing.
+foreign_dir_home="$tmp/foreign-dir-home"
+mkdir -p "$foreign_dir_home/vimfiles/keymap"
+ln -s "$repo_root/home/vim/onishi.vim" "$foreign_dir_home/vimfiles/keymap/onishi.vim"
+printf 'keep me\n' > "$foreign_dir_home/vimfiles/notes.txt"
+if HOME="$foreign_dir_home" XDG_CONFIG_HOME="$foreign_dir_home/.config" "$repo_root/script/link" >/dev/null 2>&1; then
+  printf 'link adopted a directory containing an unmanaged file\n' >&2
+  exit 1
+fi
+if [[ "$(cat "$foreign_dir_home/vimfiles/notes.txt")" != 'keep me' ]]; then
+  printf 'link modified unmanaged content inside a directory unit\n' >&2
+  exit 1
+fi
+if [[ -L "$foreign_dir_home/vimfiles" || -e "$foreign_dir_home/.gitconfig" ]]; then
+  printf 'link partially applied other managed targets before aborting\n' >&2
+  exit 1
+fi
+
+foreign_link_home="$tmp/foreign-link-home"
+mkdir -p "$foreign_link_home/.config/nvim"
+ln -s "$repo_root/home/config/nvim/init.lua" "$foreign_link_home/.config/nvim/init.lua"
+ln -s "$tmp/elsewhere" "$foreign_link_home/.config/nvim/foreign.lua"
+if HOME="$foreign_link_home" XDG_CONFIG_HOME="$foreign_link_home/.config" "$repo_root/script/link" >/dev/null 2>&1; then
+  printf 'link adopted a directory containing a foreign symlink\n' >&2
+  exit 1
+fi
+if [[ "$(readlink "$foreign_link_home/.config/nvim/foreign.lua")" != "$tmp/elsewhere" ]]; then
+  printf 'link modified a foreign symlink inside a directory unit\n' >&2
+  exit 1
+fi
+
+# Manifest validation rejects nested managed destinations: a directory unit
+# owns its subtree, so `a` and `a/b` may not both be declared.
+nested_repo="$tmp/nested-repo"
+mkdir -p "$nested_repo/home/config/nvim"
+cp -R "$repo_root/script" "$nested_repo/script"
+printf '.config/nvim\tconfig/nvim\n.config/nvim/init.lua\tconfig/nvim/init.lua\n' > "$nested_repo/home/manifest"
+printf 'x\n' > "$nested_repo/home/config/nvim/init.lua"
+nested_home="$tmp/nested-home"
+mkdir -p "$nested_home"
+if HOME="$nested_home" XDG_CONFIG_HOME="$nested_home/.config" "$nested_repo/script/link" >/dev/null 2>&1; then
+  printf 'link accepted a manifest with nested destinations\n' >&2
+  exit 1
+fi
+if HOME="$nested_home" XDG_CONFIG_HOME="$nested_home/.config" "$nested_repo/script/check" >/dev/null 2>&1; then
+  printf 'check accepted a manifest with nested destinations\n' >&2
+  exit 1
+fi
+
 # The relocated devices launcher must resolve the repository root from its
 # new home/bin depth and reach script/devices.ts.
 devices_out="$(HOME="$clean_home" "$clean_home/.local/bin/devices" 2>&1 || true)"

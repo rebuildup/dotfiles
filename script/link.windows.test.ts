@@ -62,6 +62,42 @@ function makeRepo(root: string, { initSubmodule }: { initSubmodule: boolean }) {
   return repo;
 }
 
+/**
+ * Repo with a directory unit: home/vimfiles/ deploys as ONE link to ~/vimfiles.
+ * home/manifest.retired records the per-file entries the previous manifest
+ * managed, so leftover links inside the old directory are provably ours.
+ */
+function makeDirRepo(root: string) {
+  const repo = makeRepo(root, { initSubmodule: true });
+  mkdirSync(join(repo, "home", "vimfiles", "keymap"), { recursive: true });
+  mkdirSync(join(repo, "home", "vimfiles", "shared"), { recursive: true });
+  mkdirSync(join(repo, "home", "vim"), { recursive: true });
+  writeFileSync(join(repo, "home", "vimfiles", "keymap", "onishi.vim"), "let g:x = 1\n");
+  writeFileSync(join(repo, "home", "vimfiles", "shared", "base.vim"), "let g:y = 1\n");
+  writeFileSync(join(repo, "home", "vim", "onishi.vim"), "let g:old = 1\n");
+  writeFileSync(join(repo, "home", "manifest.retired"),
+    "vimfiles/keymap/onishi.vim\tvim/onishi.vim\nvimfiles/shared/base.vim\tvim/base.vim\n");
+  writeFileSync(join(repo, "home", "manifest"),
+    ".gitconfig\tgit/gitconfig\nvimfiles\tvimfiles\n");
+  git(repo, "add", "-A", "--", "home");
+  return repo;
+}
+
+function makeLink(target: string, linkPath: string) {
+  mkdirSync(dirname(linkPath), { recursive: true });
+  Bun.spawnSync(["pwsh", "-NoProfile", "-Command",
+    `New-Item -ItemType SymbolicLink -Path '${linkPath}' -Target '${target}' | Out-Null`]);
+}
+
+// readlinkSync returns the stored target verbatim; normalize separators and
+// case so the comparison does not depend on how the link was spelled.
+function linkTarget(p: string) {
+  return readlinkSync(p).replace(/\\/g, "/").replace(/\/+$/, "").toLowerCase();
+}
+function canon(p: string) {
+  return p.replace(/\\/g, "/").replace(/\/+$/, "").toLowerCase();
+}
+
 /** Windows env names are case-insensitive: drop every PATH spelling before setting one. */
 function envWithPath(path: string) {
   const env: Record<string, string> = {};
@@ -303,6 +339,69 @@ describeWin("link.ps1 (Windows adoption adapter)", () => {
       expect(r.out).toContain("would-link .gitconfig");
     });
   });
+  test("a directory unit links as one symlink on a fresh HOME", () => {
+    withTemp((root) => {
+      const repo = makeDirRepo(root);
+      const home = join(root, "home");
+      mkdirSync(home);
+      const r = link(repo, home, "-Apply");
+      expect(r.code).toBe(0);
+      expect(r.out).toContain("linked     vimfiles");
+      expect(isLink(join(home, "vimfiles"))).toBe(true);
+      expect(linkTarget(join(home, "vimfiles"))).toBe(canon(join(repo, "home", "vimfiles")));
+      const again = link(repo, home, "-Apply");
+      expect(again.out).toContain("ok         vimfiles");
+    });
+  });
+
+  test("adopts a directory holding only known managed leftover links", () => {
+    withTemp((root) => {
+      const repo = makeDirRepo(root);
+      const home = join(root, "home");
+      // Pre-directory layout: real dirs containing per-file links to the
+      // retired managed sources.
+      makeLink(join(repo, "home", "vim", "onishi.vim"), join(home, "vimfiles", "keymap", "onishi.vim"));
+      makeLink(join(repo, "home", "vimfiles", "shared", "base.vim"), join(home, "vimfiles", "shared", "base.vim"));
+      const r = link(repo, home, "-Apply");
+      expect(r.code).toBe(0);
+      expect(r.out).toContain("adopted    vimfiles");
+      expect(isLink(join(home, "vimfiles"))).toBe(true);
+      expect(linkTarget(join(home, "vimfiles"))).toBe(canon(join(repo, "home", "vimfiles")));
+      const again = link(repo, home, "-Apply");
+      expect(again.out).toContain("ok         vimfiles");
+    });
+  });
+
+  test("a directory with unmanaged content is a conflict and stays untouched", () => {
+    withTemp((root) => {
+      const repo = makeDirRepo(root);
+      const home = join(root, "home");
+      makeLink(join(repo, "home", "vim", "onishi.vim"), join(home, "vimfiles", "keymap", "onishi.vim"));
+      writeFileSync(join(home, "vimfiles", "notes.txt"), "keep me\n");
+      const r = link(repo, home, "-Apply");
+      expect(r.code).toBe(1);
+      expect(r.out).toContain("conflict   vimfiles");
+      expect(isLink(join(home, "vimfiles"))).toBe(false);
+      expect(readFileSync(join(home, "vimfiles", "notes.txt"), "utf8")).toBe("keep me\n");
+      // The safe file entry was still adopted: conflicts are per-entry.
+      expect(isLink(join(home, ".gitconfig"))).toBe(true);
+    });
+  });
+
+  test("a manifest with nested destinations fails closed", () => {
+    withTemp((root) => {
+      const repo = makeDirRepo(root);
+      writeFileSync(join(repo, "home", "manifest"),
+        "vimfiles\tvimfiles\nvimfiles/keymap/onishi.vim\tvimfiles/keymap/onishi.vim\n");
+      const home = join(root, "home");
+      mkdirSync(home);
+      const r = link(repo, home, "-Apply");
+      expect(r.code).toBe(1);
+      expect(r.err).toContain("nests");
+      expect(existsSync(join(home, "vimfiles"))).toBe(false);
+    });
+  });
+
   test("an explicitly empty repository root is rejected", () => {
     withTemp((root) => {
       makeRepo(root, { initSubmodule: true });
