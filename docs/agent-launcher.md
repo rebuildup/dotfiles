@@ -500,5 +500,7 @@ bun script/agent.ts check
   delivery channel.
 - Real provider E2E, Windows/WSL/macOS native, and Herdr pane round-trip
   are tracked in #104/#105.
-- `home/snippets/` is not on release branches; `script/check` treats missing
-  snippets as pre-existing state (not a failure of agent launcher changes).
+- `home/snippets/` (now `home/snippets/vscode/` snippet JSON deployed as one
+  directory symlink per editor by `script/snippet-sync.py`) is not on release
+  branches; `script/check` treats missing snippets as pre-existing state
+  (not a failure of agent launcher changes).
