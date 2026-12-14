@@ -3,7 +3,7 @@
 This repository manages personal CLI configuration. Preserve these project-local invariants:
 
 - `dotfiles` owns user-level CLI configuration and Infisical bootstrap/runtime wrappers; `pc-setup` owns software installation, OS setup, and machine provisioning.
-- `home/` groups managed payloads by responsibility; `home/manifest` maps each `$HOME` destination to its source, and `script/link` links them individually rather than copying.
+- `home/` groups managed payloads by responsibility; `home/manifest` maps each `$HOME` destination to its source, and `script/link` links file sources individually and directory sources as one directory symlink rather than copying.
 - `script/link` must remain idempotent and non-destructive. Never silently replace an unmanaged file, directory, or foreign symlink.
 - Git identity belongs in `~/.gitconfig.local`. Do not instruct users to run `git config --global user.*` against the symlink-managed global config.
 - GitHub HTTPS Git authentication uses `gh auth setup-git`; do not introduce account-password authentication.
