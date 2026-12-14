@@ -157,6 +157,9 @@ mkdir -p "$home/.config/git"
 cat > "$home/.gitconfig" <<EOF
 [alias]
 	co = checkout
+[safe]
+	directory = $home/one
+	directory = $home/two
 [core]
 	excludesFile = $home/.config/git/ignore
 EOF
@@ -211,6 +214,14 @@ fi
 
 if [[ "$(git config --file "$home/.gitconfig.local" --get alias.co)" != 'checkout' ]]; then
   printf 'bootstrap did not preserve user-owned Git config in the local config\n' >&2
+  exit 1
+fi
+
+# Multi-valued keys must migrate every value, not just the first (#370).
+if [[ "$(git config --file "$home/.gitconfig.local" --get-all safe.directory | wc -l)" -ne 2 ]] ||
+   ! git config --file "$home/.gitconfig.local" --get-all safe.directory | grep -qxF "$home/one" ||
+   ! git config --file "$home/.gitconfig.local" --get-all safe.directory | grep -qxF "$home/two"; then
+  printf 'bootstrap dropped values of a multi-valued Git config key\n' >&2
   exit 1
 fi
 
