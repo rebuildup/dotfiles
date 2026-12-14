@@ -249,6 +249,31 @@ if [[ "$(readlink "$attack_home/.gitconfig")" != "$attack_repo/jump/../home/.git
   exit 1
 fi
 
+# Pre-rename leftover (dotfiles#361): a deployed link resolving into
+# <repo>/agents/<unit> is provably ours — the same unit now lives at
+# <repo>/agent-config/<unit> — and must be relocated as stale, not conflict.
+# A link into agents/ that does NOT match the expected unit stays foreign.
+legacy_repo="$tmp/legacy-repo"
+mkdir -p "$legacy_repo/home" "$legacy_repo/agent-config/dsh" "$tmp/legacy-real"
+cp -R "$repo_root/script" "$legacy_repo/script"
+printf '.dsh\t.dsh\n' > "$legacy_repo/home/manifest"
+ln -s '../agent-config/dsh' "$legacy_repo/home/.dsh"
+legacy_home="$tmp/legacy-home"
+mkdir -p "$legacy_home"
+ln -s "$legacy_repo/agents/dsh" "$legacy_home/.dsh"
+HOME="$legacy_home" "$legacy_repo/script/link" >/dev/null
+if [[ "$(readlink "$legacy_home/.dsh")" != "$legacy_repo/home/.dsh" ]]; then
+  printf 'link did not relocate the pre-rename agents/ .dsh link\n' >&2
+  exit 1
+fi
+foreign_legacy_home="$tmp/foreign-legacy-home"
+mkdir -p "$foreign_legacy_home"
+ln -s "$legacy_repo/agents/other" "$foreign_legacy_home/.dsh"
+if HOME="$foreign_legacy_home" "$legacy_repo/script/link" >/dev/null 2>&1; then
+  printf 'link accepted a pre-rename agents/ link for a different unit\n' >&2
+  exit 1
+fi
+
 # Manifest validation is fail closed for both consumers: a missing source, a
 # duplicate destination, a malformed line, and an unsafe ../ path each abort
 # link and check instead of silently dropping the entry.
