@@ -32,6 +32,20 @@ export XDG_CONFIG_HOME
 GUARD_SYNC_UNMANAGED=1
 export GUARD_SYNC_UNMANAGED
 
+# This suite exercises deployment mechanics against fixture HOMEs, never the
+# real one, so it opts out of the linked-worktree deployment guard
+# (dotfiles#375) — the guard itself is covered by a dedicated fixture below.
+DOTFILES_DEPLOY_FROM_WORKTREE=1
+export DOTFILES_DEPLOY_FROM_WORKTREE
+
+# script/check also verifies editor snippet deployment. Point it at empty
+# fixture roots so a run from any checkout never judges the live
+# %APPDATA% links, which resolve into the deployment checkout
+# (dotfiles#375).
+SNIPPET_SYNC_HOME="$tmp/snippet-home"
+SNIPPET_SYNC_APPDATA="$tmp/snippet-appdata/Roaming"
+export SNIPPET_SYNC_HOME SNIPPET_SYNC_APPDATA
+
 HOME="$clean_home" "$repo_root/script/link"
 HOME="$clean_home" bun "$repo_root/script/claude-settings.ts" compose
 HOME="$clean_home" "$repo_root/script/check"
@@ -240,11 +254,14 @@ ln -s "$tmp/attack-real" "$attack_repo/jump"
 attack_home="$tmp/attack-home"
 mkdir -p "$attack_home"
 ln -s "$attack_repo/jump/../home/.gitconfig" "$attack_home/.gitconfig"
+attack_link_before="$(readlink "$attack_home/.gitconfig")"
 if HOME="$attack_home" "$attack_repo/script/link" >/dev/null 2>&1; then
   printf 'link retargeted a foreign symlink hidden behind a symlinked .. component\n' >&2
   exit 1
 fi
-if [[ "$(readlink "$attack_home/.gitconfig")" != "$attack_repo/jump/../home/.gitconfig" ]]; then
+# Compare the recorded target verbatim: MSYS may normalize `..` when the
+# fixture link is created, so the literal spelling is platform-dependent.
+if [[ "$(readlink "$attack_home/.gitconfig")" != "$attack_link_before" ]]; then
   printf 'link modified the foreign symlink\n' >&2
   exit 1
 fi
@@ -470,6 +487,82 @@ if HOME="$nested_home" XDG_CONFIG_HOME="$nested_home/.config" "$nested_repo/scri
 fi
 if HOME="$nested_home" XDG_CONFIG_HOME="$nested_home/.config" "$nested_repo/script/check" >/dev/null 2>&1; then
   printf 'check accepted a manifest with nested destinations\n' >&2
+  exit 1
+fi
+
+# Deployment-entry guard (dotfiles#375): a linked git worktree must refuse
+# to deploy into HOME unless explicitly opted in. The fixture repo needs a
+# commit before `git worktree add` can check it out.
+wt_repo="$tmp/wt-repo"
+mkdir -p "$wt_repo/home/git"
+cp -R "$repo_root/script" "$wt_repo/script"
+printf '.gitconfig\tgit/gitconfig\n' > "$wt_repo/home/manifest"
+printf '[user]\n\tname = t\n' > "$wt_repo/home/git/gitconfig"
+# Match the real repo's .gitattributes: without eol=lf a Windows autocrlf
+# checkout rewrites the manifest CRLF and every source path gains a \r.
+printf '* text=auto eol=lf\n' > "$wt_repo/.gitattributes"
+git -C "$wt_repo" init -q
+mkdir -p "$tmp/empty-hooks"
+git -C "$wt_repo" config core.hooksPath "$tmp/empty-hooks"
+git -C "$wt_repo" config user.name 'Test'
+git -C "$wt_repo" config user.email 't@example.invalid'
+git -C "$wt_repo" add -A
+git -C "$wt_repo" commit -qm init
+wt_checkout="$tmp/wt-checkout"
+git -C "$wt_repo" worktree add --detach "$wt_checkout" >/dev/null 2>&1
+wt_home="$tmp/wt-home"
+mkdir -p "$wt_home"
+if env -u DOTFILES_DEPLOY_FROM_WORKTREE HOME="$wt_home" XDG_CONFIG_HOME="$wt_home/.config" \
+  "$wt_checkout/script/link" >"$tmp/wt-link.out" 2>&1; then
+  printf 'link deployed from a linked git worktree without opt-in\n' >&2
+  exit 1
+fi
+if ! grep -q 'linked git worktree' "$tmp/wt-link.out"; then
+  printf 'worktree refusal did not explain itself: %s\n' "$(cat "$tmp/wt-link.out")" >&2
+  exit 1
+fi
+if [[ -e "$wt_home/.gitconfig" || -L "$wt_home/.gitconfig" ]]; then
+  printf 'refused worktree deployment still created managed links\n' >&2
+  exit 1
+fi
+# The explicit opt-in restores the deployment path.
+DOTFILES_DEPLOY_FROM_WORKTREE=1 HOME="$wt_home" XDG_CONFIG_HOME="$wt_home/.config" \
+  "$wt_checkout/script/link" >/dev/null
+if [[ ! -L "$wt_home/.gitconfig" ]]; then
+  printf 'opted-in worktree deployment did not link managed entries\n' >&2
+  exit 1
+fi
+
+# Counterexample (dotfiles#375): a second worker checks out a divergent
+# ticket branch inside the same repository's linked worktree. The worktree
+# must still refuse to deploy, and the primary checkout's deployment must
+# keep resolving to the primary source — the worker's edits never leak
+# into the deployment.
+git -C "$wt_checkout" checkout -qb worker-ticket
+printf '[user]\n\tname = worker\n' > "$wt_checkout/home/git/gitconfig"
+git -C "$wt_checkout" commit -qam 'ticket work' >/dev/null
+if env -u DOTFILES_DEPLOY_FROM_WORKTREE HOME="$wt_home" XDG_CONFIG_HOME="$wt_home/.config" \
+  "$wt_checkout/script/link" >"$tmp/wt-link2.out" 2>&1; then
+  printf 'diverged worktree deployed without opt-in\n' >&2
+  exit 1
+fi
+wt_home2="$tmp/wt-home2"
+mkdir -p "$wt_home2"
+HOME="$wt_home2" XDG_CONFIG_HOME="$wt_home2/.config" "$wt_repo/script/link" >/dev/null
+wt_link_target="$(readlink "$wt_home2/.gitconfig" 2>/dev/null || true)"
+case "$wt_link_target" in
+  *wt-checkout*)
+    printf 'primary deployment resolved into the worker worktree: %s\n' "$wt_link_target" >&2
+    exit 1
+    ;;
+  *wt-repo*) ;;
+  *)
+    printf 'primary deployment did not link the primary source: %s\n' "$wt_link_target" >&2
+    exit 1
+    ;;
+esac
+if ! grep -q 'name = t' "$wt_home2/.gitconfig"; then
+  printf 'deployed gitconfig does not carry the primary checkout content\n' >&2
   exit 1
 fi
 

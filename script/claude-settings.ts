@@ -11,6 +11,7 @@
 //
 // Usage: bun script/claude-settings.ts compose | check
 
+import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import {
   constants,
@@ -25,7 +26,7 @@ import {
   unlinkSync,
   writeFileSync,
 } from "node:fs";
-import { dirname, join, resolve } from "node:path";
+import { dirname, join, normalize, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 type Json = null | boolean | number | string | Json[] | { [key: string]: Json };
@@ -407,6 +408,29 @@ export function pathsFor(home: string, repoRoot: string): Paths {
   };
 }
 
+// Deployment-entry guard (dotfiles#375): composing writes the real
+// ~/.claude/settings.json from this checkout's sources, so a linked git
+// worktree must not do it — git-dir differing from git-common-dir marks a
+// linked worktree. DOTFILES_DEPLOY_FROM_WORKTREE=1 is the explicit opt-in;
+// git being unavailable or failing keeps the historical behavior.
+function inLinkedWorktree(repoRoot: string): boolean {
+  if (process.env.DOTFILES_DEPLOY_FROM_WORKTREE === "1") return false;
+  try {
+    const probe = (flag: string) =>
+      execFileSync("git", ["-C", repoRoot, "rev-parse", "--path-format=absolute", flag], {
+        encoding: "utf8",
+        stdio: ["ignore", "pipe", "ignore"],
+      }).trim();
+    const canon = (p: string) => {
+      const n = normalize(p);
+      return process.platform === "win32" ? n.toLowerCase() : n;
+    };
+    return canon(probe("--git-dir")) !== canon(probe("--git-common-dir"));
+  } catch {
+    return false;
+  }
+}
+
 function main() {
   const command = process.argv[2];
   if (command !== "compose" && command !== "check") {
@@ -416,6 +440,18 @@ function main() {
   const home = process.env.HOME;
   if (!home) throw new Error("HOME must be set");
   const repoRoot = resolve(fileURLToPath(import.meta.url), "..", "..");
+
+  if (inLinkedWorktree(repoRoot)) {
+    if (command === "compose") {
+      console.error(`refusing to compose settings from a linked git worktree (${repoRoot}); run from the primary deployment clone or set DOTFILES_DEPLOY_FROM_WORKTREE=1`);
+      process.exit(1);
+    }
+    // The live settings were composed from the deployment checkout, not
+    // this worktree, so drift comparison here would be meaningless.
+    console.log("skip    linked git worktree detected; settings check compares against the deployment checkout");
+    return;
+  }
+
   const paths = pathsFor(home, repoRoot);
 
   if (command === "check") {

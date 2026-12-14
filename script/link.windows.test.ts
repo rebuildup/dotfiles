@@ -22,7 +22,20 @@ const describeWin = process.platform !== "win32" ? describe.skip : describe;
 const test = (name: string, fn: () => void | Promise<void>) => bunTest(name, fn, { timeout: 30_000 });
 
 function run(cmd: string[], cwd?: string, env?: Record<string, string>) {
-  const r = Bun.spawnSync(cmd, { cwd, stdout: "pipe", stderr: "pipe", env: env ? { ...process.env, ...env } : undefined });
+  // Windows env vars are case-insensitive but process.env can carry both
+  // "PATH" and "Path" spellings; a naive spread would let the unfiltered
+  // spelling survive alongside an override (e.g. a restricted test PATH).
+  let spawnEnv = process.env;
+  if (env) {
+    spawnEnv = { ...process.env };
+    for (const [k, v] of Object.entries(env)) {
+      for (const existing of Object.keys(spawnEnv)) {
+        if (existing.toLowerCase() === k.toLowerCase()) delete spawnEnv[existing];
+      }
+      spawnEnv[k] = v;
+    }
+  }
+  const r = Bun.spawnSync(cmd, { cwd, stdout: "pipe", stderr: "pipe", env: spawnEnv });
   return { code: r.exitCode, out: r.stdout.toString(), err: r.stderr.toString() };
 }
 
@@ -442,6 +455,36 @@ describeWin("link.ps1 (Windows adoption adapter)", () => {
         undefined, envWithPath("C:\\Program Files\\Git\\cmd;C:\\Windows\\System32"));
       expect(r.code).toBe(1);
       expect(r.out).toContain("snippets: no python interpreter");
+    });
+  });
+
+  test("a linked git worktree refuses -Apply unless explicitly opted in", () => {
+    withTemp((root) => {
+      const repo = makeDirRepo(root);
+      // git worktree add needs a commit; keep operator hooks out of the
+      // fixture commit (same reason as script/test-workflow).
+      const emptyHooks = join(root, "empty-hooks");
+      mkdirSync(emptyHooks);
+      git(repo, "config", "core.hooksPath", emptyHooks);
+      git(repo, "-c", "user.email=t@example.invalid", "-c", "user.name=Test", "commit", "-qm", "init");
+      const wt = join(root, "wt");
+      git(repo, "worktree", "add", "--detach", wt);
+      const home = join(root, "home");
+      mkdirSync(home);
+
+      const refused = link(wt, home, "-Apply");
+      expect(refused.code).toBe(1);
+      expect(refused.err + refused.out).toContain("linked git worktree");
+      expect(existsSync(join(home, "vimfiles"))).toBe(false);
+
+      // Plan mode is read-only: it warns but does not refuse.
+      const planned = link(wt, home);
+      expect(planned.code).toBe(0);
+      expect(planned.out).toContain("linked git worktree");
+
+      const optedIn = link(wt, home, "-Apply", { DOTFILES_DEPLOY_FROM_WORKTREE: "1" });
+      expect(optedIn.code).toBe(0);
+      expect(isLink(join(home, "vimfiles"))).toBe(true);
     });
   });
 

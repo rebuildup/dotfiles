@@ -96,6 +96,37 @@ foreach ($line in $indexLines) {
     $indexModes[$path] = ($meta -split ' ')[0]
 }
 
+# Deployment-entry guard (dotfiles#375): ~/.dotfiles is the production
+# checkout that running configuration reads directly; linked git worktrees
+# are for ticket development and must not rewrite the live deployment.
+# git-dir differing from git-common-dir marks a linked worktree;
+# DOTFILES_DEPLOY_FROM_WORKTREE=1 is the explicit opt-in. Plan mode stays
+# read-only and only prints a notice.
+function Test-LinkedWorktree {
+    try {
+        $gd = @(& git -C $RepoRoot rev-parse --git-dir 2>$null)
+        $cd = @(& git -C $RepoRoot rev-parse --git-common-dir 2>$null)
+        if ($LASTEXITCODE -ne 0 -or -not $gd -or -not $cd) { return $false }
+        $resolve = {
+            param($p)
+            if (-not [System.IO.Path]::IsPathRooted($p)) { $p = Join-Path $RepoRoot $p }
+            [System.IO.Path]::GetFullPath($p)
+        }
+        $gdPath = & $resolve $gd[0]
+        $cdPath = & $resolve $cd[0]
+        return (-not $gdPath.Equals($cdPath, [System.StringComparison]::OrdinalIgnoreCase))
+    }
+    catch { return $false }
+}
+
+if ((Test-LinkedWorktree) -and ($env:DOTFILES_DEPLOY_FROM_WORKTREE -ne '1')) {
+    if ($Apply) {
+        [Console]::Error.WriteLine("refusing to deploy from a linked git worktree ($RepoRoot); run from the primary deployment clone or set DOTFILES_DEPLOY_FROM_WORKTREE=1")
+        exit 1
+    }
+    Write-Host 'notice     linked git worktree detected; -Apply will refuse without DOTFILES_DEPLOY_FROM_WORKTREE=1'
+}
+
 # A relative path is safe only when every component is an ordinary name:
 # no absolute path, no empty/`.`/`..` component that could escape the root.
 function Test-SafeRelativePath {

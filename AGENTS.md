@@ -5,6 +5,7 @@ This repository manages personal CLI configuration. Preserve these project-local
 - `dotfiles` owns user-level CLI configuration and Infisical bootstrap/runtime wrappers; `pc-setup` owns software installation, OS setup, and machine provisioning.
 - `home/` groups managed payloads by responsibility; `home/manifest` maps each `$HOME` destination to its source, and `script/link` links file sources individually and directory sources as one directory symlink rather than copying.
 - `script/link` must remain idempotent and non-destructive. Never silently replace an unmanaged file, directory, or foreign symlink.
+- `~/.dotfiles` is the production deployment checkout. Ticket development uses linked git worktrees; deployment entries (`script/link`, `script/bootstrap`, `script/link.ps1`, `script/snippet-sync.py link`, `script/claude-settings.ts compose`) refuse to run from a linked worktree without `DOTFILES_DEPLOY_FROM_WORKTREE=1` (ADR-0032).
 - Git identity belongs in `~/.gitconfig.local`. Do not instruct users to run `git config --global user.*` against the symlink-managed global config.
 - GitHub HTTPS Git authentication uses `gh auth setup-git`; do not introduce account-password authentication.
 - The canonical Infisical control plane is the self-hosted instance at `https://secrets.rebuildup.dev`; wrappers must not silently fall back to Infisical Cloud.
