@@ -309,14 +309,20 @@ managed_dir_parse() {
 managed_dir_restore() {
   local snap="$1" i
   managed_dir_parse "$snap" || return 1
-  for i in "${!MANAGED_D_PATHS[@]}"; do
-    mkdir -p "${MANAGED_D_PATHS[$i]}" 2>/dev/null || true
-  done
-  for i in "${!MANAGED_L_PATHS[@]}"; do
-    if [[ ! -e "${MANAGED_L_PATHS[$i]}" && ! -L "${MANAGED_L_PATHS[$i]}" ]]; then
-      ln -s "${MANAGED_L_TARGETS[$i]}" "${MANAGED_L_PATHS[$i]}" 2>/dev/null || true
-    fi
-  done
+  # ${#arr[@]} guards keep bash 3.2 (macOS) from tripping set -u on the
+  # empty-array expansions below.
+  if ((${#MANAGED_D_PATHS[@]} > 0)); then
+    for i in "${!MANAGED_D_PATHS[@]}"; do
+      mkdir -p "${MANAGED_D_PATHS[$i]}" 2>/dev/null || true
+    done
+  fi
+  if ((${#MANAGED_L_PATHS[@]} > 0)); then
+    for i in "${!MANAGED_L_PATHS[@]}"; do
+      if [[ ! -e "${MANAGED_L_PATHS[$i]}" && ! -L "${MANAGED_L_PATHS[$i]}" ]]; then
+        ln -s "${MANAGED_L_TARGETS[$i]}" "${MANAGED_L_PATHS[$i]}" 2>/dev/null || true
+      fi
+    done
+  fi
   return 0
 }
 
@@ -328,17 +334,19 @@ managed_dir_restore() {
 managed_dir_apply_snapshot() {
   local dir="$1" snap="$2" i p remaining
   managed_dir_parse "$snap" || return 1
-  for i in "${!MANAGED_L_PATHS[@]}"; do
-    p="${MANAGED_L_PATHS[$i]}"
-    if [[ ! -L "$p" || "$(readlink "$p")" != "${MANAGED_L_TARGETS[$i]}" ]]; then
-      return 1
-    fi
-    rm -f -- "$p" || return 1
-  done
+  if ((${#MANAGED_L_PATHS[@]} > 0)); then
+    for i in "${!MANAGED_L_PATHS[@]}"; do
+      p="${MANAGED_L_PATHS[$i]}"
+      if [[ ! -L "$p" || "$(readlink "$p")" != "${MANAGED_L_TARGETS[$i]}" ]]; then
+        return 1
+      fi
+      rm -f -- "$p" || return 1
+    done
+  fi
   # Directories are removed by repeated rmdir passes: a directory still
   # holding an unrecorded entry simply never becomes empty, the loop makes
   # no progress, and the whole adoption is rolled back.
-  remaining=("${MANAGED_D_PATHS[@]}")
+  remaining=("${MANAGED_D_PATHS[@]+"${MANAGED_D_PATHS[@]}"}")
   while ((${#remaining[@]} > 0)); do
     local -a next=()
     for p in "${remaining[@]}"; do
@@ -349,7 +357,9 @@ managed_dir_apply_snapshot() {
       fi
     done
     ((${#next[@]} == ${#remaining[@]})) && return 1
-    remaining=("${next[@]}")
+    # bash 3.2 (macOS) treats "${next[@]}" on an empty array as unbound
+    # under set -u; the + guard expands to nothing instead.
+    remaining=("${next[@]+"${next[@]}"}")
   done
   [[ ! -e "$dir" && ! -L "$dir" ]]
 }
