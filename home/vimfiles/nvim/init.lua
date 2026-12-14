@@ -563,10 +563,12 @@ vim.lsp.enable({ "rust_analyzer", "lua_ls", "ts_ls", "pyright", "clangd", "cssls
 
 -- rust-analyzer: 型ヒント有効、リアルタイム診断有効、起動は軽量化
 vim.lsp.config("rust_analyzer", {
+	cmd_env = { RUSTUP_TOOLCHAIN = "stable" },
 	settings = {
 		["rust-analyzer"] = {
-			cargo = { allFeatures = true },
-			checkOnSave = { command = "clippy" },
+			cargo = { allFeatures = true, targetDir = true },
+			checkOnSave = true,
+			check = { command = "clippy" },
 			diagnostics = { enable = true, experimental = { enable = true } },
 			inlayHints = {
 				bindingModeHints = { enable = true },
