@@ -204,7 +204,7 @@ function Test-LegacyAgentConfigSource {
     $normalize = { param($p) [System.IO.Path]::GetFullPath($p).TrimEnd('\').ToLowerInvariant() }
     $a = & $normalize $Actual
     $e = & $normalize $Expected
-    $legacyRoot = & $normalize (Join-Path $RepoRoot 'agents') + '\'
+    $legacyRoot = (& $normalize (Join-Path $RepoRoot 'agents')) + '\'
     $currentRoot = & $normalize (Join-Path $RepoRoot 'agent-config')
     if (-not $a.StartsWith($legacyRoot, [System.StringComparison]::Ordinal)) { return $false }
     return ($currentRoot + '\' + $a.Substring($legacyRoot.Length)) -eq $e

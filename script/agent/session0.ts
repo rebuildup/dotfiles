@@ -165,8 +165,12 @@ export function loadBoundaryState(
   let raw: string;
   try {
     raw = readFileSync(policyPath, "utf8");
-  } catch {
-    return "legacy";
+  } catch (err) {
+    // ENOENT = never deployed -> legacy. Any other read failure on an
+    // existing policy file (EACCES, EIO, ...) is a deployed-boundary
+    // fault: fail closed as halted rather than reopening local exec.
+    if ((err as NodeJS.ErrnoException)?.code === "ENOENT") return "legacy";
+    return "halted";
   }
   try {
     const p = JSON.parse(raw) as { state?: unknown };

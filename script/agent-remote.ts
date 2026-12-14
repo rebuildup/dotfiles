@@ -35,6 +35,7 @@ import { basename } from "node:path";
 import { fileURLToPath } from "node:url";
 import { spawnSync } from "node:child_process";
 import { dispatchAgent } from "./agent.ts";
+import { loadConfig } from "./agent/config.ts";
 import {
   EXIT_BOUNDARY_REFUSED,
   SESSION0_ARMED_PATH,
@@ -146,6 +147,28 @@ async function ensureInfisicalToken(): Promise<void> {
   process.env.INFISICAL_TOKEN = body.accessToken;
 }
 
+/**
+ * Whether the relocated route can reach the with-secrets (Infisical)
+ * stage. Native launches use harness subscription auth and never fetch
+ * provider secrets, so they must not depend on an Infisical login —
+ * an unavailable MI endpoint would otherwise kill a route that does
+ * not need it. Mirrors the dispatcher's native detection: `native`
+ * subcommand, or `<harness>` with no provider argument.
+ */
+function routeNeedsInfisical(argv: string[]): boolean {
+  const first = argv[0];
+  if (first === "native") return false;
+  try {
+    const config = loadConfig();
+    if (first in config.harnesses && argv.length < 2) return false;
+  } catch {
+    // Config unreadable: assume the route may need secrets (fail toward
+    // availability of the managed path; dispatch will surface the
+    // config error itself).
+  }
+  return true;
+}
+
 async function main(): Promise<number> {
   const b64 = process.argv[2];
   if (!b64) fail("usage: agent-remote <base64-payload>");
@@ -189,7 +212,7 @@ async function main(): Promise<number> {
   }
 
   if (armed.secretsEnvFile) loadSecretsEnv(armed.secretsEnvFile);
-  await ensureInfisicalToken();
+  if (routeNeedsInfisical(argv)) await ensureInfisicalToken();
   // The Universal Auth pair is the durable bootstrap secret: once the
   // short-lived INFISICAL_TOKEN exists (or was already provisioned) it
   // has served its purpose. Remove both from process.env so no

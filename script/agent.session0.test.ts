@@ -85,6 +85,18 @@ describe("loadBoundaryState", () => {
     }
   });
 
+  test("unreadable policy path (non-ENOENT) -> halted (fail closed)", () => {
+    // A directory where the file should be makes readFileSync throw
+    // EISDIR/EPERM/EACCES depending on platform — any non-ENOENT read
+    // error on a present policy path must not reopen the legacy route.
+    const dir = mkdtempSync(join(tmpdir(), "boundary-"));
+    try {
+      expect(loadBoundaryState(dir)).toBe("halted");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   test("malformed JSON -> halted (fail closed, never legacy)", () => {
     const { policy, dir } = tmpdirWith({ "boundary.json": "{not json" });
     try {

@@ -36,7 +36,7 @@ import {
 } from "node:fs";
 import { basename, dirname, extname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { ContractError, agentStateDir, isPlainObject } from "./contract.ts";
+import { ContractError, agentStateDir, isPlainObject, LAUNCHER_CREDENTIAL_ENV } from "./contract.ts";
 import { AgentError, EXIT_RUNTIME, EXIT_USAGE } from "./errors.ts";
 import { which } from "./util.ts";
 
@@ -328,6 +328,10 @@ export function reviewEnv(source: NodeJS.ProcessEnv = process.env): Record<strin
     "GOOGLE_APPLICATION_CREDENTIALS",
     "AGY_API_KEY",
     "ANTIGRAVITY_API_KEY",
+    // Launcher-held Infisical material authenticates secret fetches for
+    // the managed route — the review child (local executor or herdr
+    // pane) must never inherit it.
+    ...LAUNCHER_CREDENTIAL_ENV,
   ]);
   for (const [k, v] of Object.entries(source)) {
     if (v !== undefined && !blocked.has(k)) env[k] = v;

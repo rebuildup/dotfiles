@@ -11,7 +11,7 @@ import { randomUUID } from "node:crypto";;
 import { readFileSync } from "node:fs";;
 import { getPrimaryQuotaScope, loadCatalog } from "./catalog.ts";;
 import { buildFallbackCatalog, listFallbackProfiles, loadCatalogAttestations, mergeAttestations, parseFallbackProfile, resolveFallbackProfile, renderFallbackResolution, seedAttestationsFromCatalog } from "./fallback.ts";;
-import { ContractError, DEFAULT_MAX_EVIDENCE_AGE_MS, parseTomlTable, redactJson, splitRouteKey } from "./contract.ts";;
+import { ContractError, DEFAULT_MAX_EVIDENCE_AGE_MS, LAUNCHER_CREDENTIAL_ENV, parseTomlTable, redactJson, splitRouteKey } from "./contract.ts";;
 import { routeDefaultModel, type Config, type Harness, type Provider, type Route } from "./config.ts";;
 import { AgentError, EXIT_RUNTIME, EXIT_USAGE } from "./errors.ts";;
 import { finalize, launchArgv, needsInjection, runInherited, startViaWithSecrets } from "./exec.ts";;
@@ -112,12 +112,7 @@ export function cmdRunShortcut(config: Config, name: string, argv: string[], lau
  * On the session-0 remote entry these arrive via the admin-provisioned
  * secrets env file; native mode has no Plan/finalize to strip them, so
  * the filter lives here. */
-const NATIVE_DROP_ENV = new Set([
-  "INFISICAL_TOKEN",
-  "INFISICAL_ACCESS_TOKEN",
-  "INFISICAL_UNIVERSAL_AUTH_CLIENT_ID",
-  "INFISICAL_UNIVERSAL_AUTH_CLIENT_SECRET",
-]);
+const NATIVE_DROP_ENV = LAUNCHER_CREDENTIAL_ENV;
 
 export function cmdRunNative(config: Config, harnessKey: string, passthru: string[]): Promise<number> {
   // Native mode: no provider, no route, no Plan — the environment is passed
