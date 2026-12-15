@@ -1,351 +1,156 @@
--- SnippetEdit / snippet registration helpers (dotfiles#360).
+-- SnippetEdit / snippet registration adapter (dotfiles#360).
 --
--- LuaSnip's from_vscode loader only consumes files listed in
--- home/snippets/package.json contributes.snippets, so a snippet file
--- created without a manifest entry loads on the GUI editors but never in
--- Neovim. These helpers keep the two in lockstep on the normal edit path.
+-- script/snippet-sync.py is the SINGLE updater of
+-- home/snippets/package.json and the vscode/ snippet files: it owns the
+-- manifest lock (OS-level, kernel-released), the verified atomic write,
+-- and the edit transaction boundary (register + create, rolled back
+-- together on failure). This module only resolves the interpreter and
+-- the script, invokes the normal command, and surfaces its result — it
+-- contains no manifest write, lock, or rollback logic of its own.
 --
--- Manifest update contract (shared with script/snippet-sync.py, ADR-0033):
---   1. Every writer holds <package.json>.lock, created exclusively and
---      broken only when stale (>30s), so two registrations can never
---      overwrite each other's update.
---   2. The new manifest is written to a sibling temp file, verified
---      byte-for-byte, committed by atomic rename, and the committed
---      bytes are read back before success is reported.
---   3. The previous bytes are preserved at a sibling .bak until the
---      commit verifies; a failed restore reports that exact path.
---   4. :SnippetEdit registers AND creates the snippet file inside the
---      same lock, so a file-creation failure rolls the registration
---      back instead of leaving a dangling entry.
---
--- Loaded via dofile() from init.lua; returns a table. All paths default
--- to the deployed snippets root but accept an override for tests.
+-- Loaded via dofile() from init.lua; returns a table.
 
 local M = {}
 
-local DEFAULT_ROOT = vim.fn.expand("~/.dotfiles/home/snippets")
-
-local LANG_PATTERN = "^[%w_+%-]+$"
-local LOCK_STALE_S = 30
-local LOCK_WAIT_S = 3
-
 local uv = vim.uv or vim.loop
 
-local function entry_path(lang)
-	return "./vscode/" .. lang .. ".json"
+local function notify(msg, lvl)
+	vim.notify("SnippetEdit: " .. msg, lvl or vim.log.levels.ERROR)
 end
 
-local function uniq()
-	local pid = uv and uv.os_getpid and uv.os_getpid() or 0
-	return tostring(pid) .. "-" .. tostring(os.time()) .. "-" .. tostring(math.random(100000000))
+-- Resolve a working Python interpreter: SNIPPET_SYNC_PYTHON override,
+-- then python3/python on PATH, then the Windows py launcher. Returns
+-- {cmd, arg1?} or nil, reason — probed with --version so a broken
+-- interpreter (e.g. the Windows Store alias) is refused up front.
+local function find_python()
+	local candidates = {}
+	if vim.env.SNIPPET_SYNC_PYTHON and vim.env.SNIPPET_SYNC_PYTHON ~= "" then
+		candidates[#candidates + 1] = { vim.env.SNIPPET_SYNC_PYTHON }
+	end
+	for _, name in ipairs({ "python3", "python", "py" }) do
+		local p = vim.fn.exepath(name)
+		if p ~= "" then
+			candidates[#candidates + 1] = name == "py" and { p, "-3" } or { p }
+		end
+	end
+	if #candidates == 0 then
+		return nil, "no Python interpreter found (python3/python/py)"
+	end
+	if not vim.system then
+		return nil, "vim.system unavailable (Neovim >= 0.10 required)"
+	end
+	for _, cand in ipairs(candidates) do
+		local ok, res = pcall(function()
+			return vim.system(cand, { text = true }):wait()
+		end)
+		if ok and res and res.code == 0 then
+			return cand
+		end
+	end
+	return nil, "no working Python interpreter (probed python3/python/py)"
 end
 
--- Byte-exact read; nil when the file is absent or unreadable.
-local function read_raw(path)
-	local ok, data = pcall(function()
-		local f = assert(io.open(path, "rb"))
-		local d = f:read("*a")
-		f:close()
-		return d
+-- Locate script/snippet-sync.py: SNIPPET_SYNC_SCRIPT override, then the
+-- checkout that owns this module (resolved through symlinks), then the
+-- production deployment checkout.
+local function find_script()
+	if vim.env.SNIPPET_SYNC_SCRIPT and vim.env.SNIPPET_SYNC_SCRIPT ~= "" then
+		if vim.fn.filereadable(vim.env.SNIPPET_SYNC_SCRIPT) == 1 then
+			return vim.env.SNIPPET_SYNC_SCRIPT
+		end
+		return nil, "SNIPPET_SYNC_SCRIPT is not readable: " .. vim.env.SNIPPET_SYNC_SCRIPT
+	end
+	local info = debug.getinfo(1, "S")
+	local src = info and info.source or ""
+	if src:sub(1, 1) == "@" then
+		src = src:sub(2)
+	end
+	if uv and uv.fs_realpath then
+		src = uv.fs_realpath(src) or src
+	end
+	local root = src:match("^(.*)[/\\]home[/\\]vimfiles[/\\]nvim[/\\]lua[/\\]dotfiles[/\\]snippet_edit%.lua$")
+	if root then
+		local candidate = root .. "/script/snippet-sync.py"
+		if vim.fn.filereadable(candidate) == 1 then
+			return candidate
+		end
+	end
+	local deployed = vim.fn.expand("~/.dotfiles/script/snippet-sync.py")
+	if vim.fn.filereadable(deployed) == 1 then
+		return deployed
+	end
+	return nil, "script/snippet-sync.py not found (checked module checkout and ~/.dotfiles)"
+end
+
+-- Run `snippet-sync.py <subcmd> [lang]`. Returns true, trimmed stdout on
+-- exit 0; false, reason (stderr preferred, stdout fallback) otherwise.
+local function run_sync(subcmd, lang)
+	local py, perr = find_python()
+	if not py then
+		return false, perr
+	end
+	local script, serr = find_script()
+	if not script then
+		return false, serr
+	end
+	local argv = { unpack(py) }
+	argv[#argv + 1] = script
+	argv[#argv + 1] = subcmd
+	if lang then
+		argv[#argv + 1] = lang
+	end
+	local ok, res = pcall(function()
+		return vim.system(argv, { text = true }):wait()
 	end)
 	if not ok then
-		return nil
+		return false, "cannot run snippet-sync.py: " .. tostring(res)
 	end
-	return data
+	if res.code ~= 0 then
+		local detail = (res.stderr or ""):gsub("%s+$", "")
+		if detail == "" then
+			detail = (res.stdout or ""):gsub("%s+$", "")
+		end
+		return false, detail ~= "" and detail or ("snippet-sync.py exited " .. tostring(res.code))
+	end
+	return true, (res.stdout or ""):gsub("%s+$", "")
 end
 
--- Write exactly `content` bytes. Returns true, or nil, reason. A short
--- write, a throw, or a failed close is a failure — never success.
-local function write_raw(path, content)
-	local pok, f_or_err = pcall(io.open, path, "wb")
-	if not pok or not f_or_err then
-		return nil, "cannot open " .. path .. ": " .. tostring(f_or_err)
+-- The :SnippetEdit contract: snippet-sync.py edit performs the whole
+-- transaction (manifest registration + snippet file creation under the
+-- OS-level manifest lock, rolled back together on any failure). This
+-- adapter refuses with the script's reason BEFORE anything changes when
+-- Python or the script cannot be resolved.
+function M.edit(lang)
+	lang = vim.trim(lang or "")
+	if lang == "" or not lang:match("^[%w_+%-]+$") then
+		notify("invalid language '" .. lang .. "'")
+		return false
 	end
-	local f = f_or_err
-	local wok, w1, w2 = pcall(function()
-		return f:write(content)
-	end)
-	local cok, c1, c2 = pcall(function()
-		return f:close()
-	end)
-	if not wok or w1 == nil or w1 == false then
-		return nil, "write failed: " .. tostring(wok and (w2 or w1) or w1)
+	local ok, out = run_sync("edit", lang)
+	if not ok then
+		notify(out)
+		return false
 	end
-	if not cok or c1 == nil or c1 == false then
-		return nil, "close failed: " .. tostring(cok and (c2 or c1) or c1)
+	local path = out:match("^edited%s+(.+)$")
+	if not path then
+		notify("unexpected snippet-sync.py output: " .. out)
+		return false
 	end
+	vim.cmd("edit " .. vim.fn.fnameescape(path))
 	return true
 end
 
-local function remove_file(path)
-	pcall(os.remove, path)
-end
-
--- Exclusive create of <pkg>.lock. Returns the lock path, or nil, reason.
--- A lock older than LOCK_STALE_S is treated as abandoned (its writer
--- died); a live lock is waited on briefly, then reported — never stolen.
-local function acquire_lock(pkg_path)
-	if not uv or not uv.fs_open then
-		return nil, "libuv unavailable; cannot serialize manifest updates"
-	end
-	local lock = pkg_path .. ".lock"
-	local deadline = uv.hrtime() / 1e9 + LOCK_WAIT_S
-	while true do
-		local fd, ferr = uv.fs_open(lock, "wx", 420)
-		if fd then
-			uv.fs_close(fd)
-			return lock
-		end
-		if ferr and not tostring(ferr):match("EEXIST") then
-			return nil, "cannot create manifest lock " .. lock .. ": " .. tostring(ferr)
-		end
-		local stat = uv.fs_stat(lock)
-		local mtime = stat and stat.mtime and (stat.mtime.sec or stat.mtime)
-		if mtime and os.time() - mtime > LOCK_STALE_S then
-			remove_file(lock)
-		end
-		if uv.hrtime() / 1e9 >= deadline then
-			return nil, "manifest is locked by another writer (" .. lock .. ")"
-		end
-		vim.wait(20)
-	end
-end
-
-local function release_lock(lock)
-	remove_file(lock)
-end
-
--- Replace `path` with `content` (exact bytes) atomically: sibling temp
--- write + byte verify, preservation copy of the current bytes at .bak,
--- atomic rename commit, committed-byte re-read, then backup removal.
--- Any failure either leaves the original untouched or restores it;
--- when even the restore fails the preserved location is returned so the
--- caller can report it. Returns true, or nil, reason[, preserved_path].
-local function replace_file_verified(content, path)
-	local stamp = uniq()
-	local tmp = path .. ".tmp-" .. stamp
-	local bak = path .. ".bak-" .. stamp
-	local orig = read_raw(path)
-
-	local function bail(reason, preserved)
-		remove_file(tmp)
-		if not preserved then
-			remove_file(bak)
-		end
-		return nil, reason, preserved
-	end
-
-	local ok, err = write_raw(tmp, content)
+-- :SnippetReload path: snippet-sync.py register syncs every drifted
+-- snippet file into the manifest (same lock + verified write). Returns
+-- 1 when the manifest changed, 0 when already in sync; notifies the
+-- failure reason and returns 0 on error so the reload still proceeds.
+function M.ensure_all_registered()
+	local ok, out = run_sync("register")
 	if not ok then
-		return bail("temp write failed: " .. tostring(err))
-	end
-	if read_raw(tmp) ~= content then
-		return bail("temp write verification failed")
-	end
-
-	local have_bak = false
-	if orig ~= nil then
-		local bok, berr = write_raw(bak, orig)
-		if not bok then
-			return bail("backup write failed: " .. tostring(berr))
-		end
-		if read_raw(bak) ~= orig then
-			return bail("backup verification failed")
-		end
-		have_bak = true
-	end
-
-	if not uv.fs_rename(tmp, path) then
-		return bail("commit rename failed")
-	end
-
-	if read_raw(path) == content then
-		remove_file(bak)
-		return true
-	end
-
-	-- Committed bytes do not match: restore the original.
-	local restored = false
-	if orig == nil then
-		restored = os.remove(path) == true
-	else
-		local rtmp = path .. ".restore-" .. stamp
-		if write_raw(rtmp, orig) and uv.fs_rename(rtmp, path) and read_raw(path) == orig then
-			restored = true
-		end
-		remove_file(rtmp)
-	end
-	if restored then
-		remove_file(bak)
-		return bail("committed content verification failed; original restored")
-	end
-	return bail(
-		"committed content verification failed and restore failed",
-		have_bak and bak or nil
-	)
-end
-
-local function is_registered(snippets, lang)
-	local want = entry_path(lang)
-	for _, entry in ipairs(snippets) do
-		if type(entry) == "table" and entry.path == want then
-			return true
-		end
-	end
-	return false
-end
-
-local function read_manifest(pkg_path)
-	local raw = read_raw(pkg_path)
-	if raw == nil then
-		return nil, "missing or unreadable " .. pkg_path
-	end
-	local ok, data = pcall(vim.fn.json_decode, raw)
-	if not ok or type(data) ~= "table" then
-		return nil, "invalid JSON in " .. pkg_path
-	end
-	return raw, data
-end
-
--- Register ./vscode/<lang>.json inside an already-held manifest lock.
--- Returns true, status, orig_raw or false, reason.
-local function register_locked(lang, pkg_path)
-	local raw, pkg = read_manifest(pkg_path)
-	if not raw then
-		return false, pkg
-	end
-	if type(pkg.contributes) ~= "table" then
-		return false, "package.json has no contributes table"
-	end
-	local snippets = pkg.contributes.snippets
-	local islist = vim.islist or vim.tbl_islist
-	if snippets == nil then
-		snippets = {}
-		pkg.contributes.snippets = snippets
-	elseif type(snippets) ~= "table" or not islist(snippets) then
-		return false, "contributes.snippets is not a list"
-	end
-	if is_registered(snippets, lang) then
-		return true, "present", raw
-	end
-	table.insert(snippets, { language = lang, path = entry_path(lang) })
-	local ok, encoded = pcall(vim.fn.json_encode, pkg)
-	if not ok then
-		return false, "cannot encode package.json"
-	end
-	local written, werr, preserved = replace_file_verified(encoded .. "\n", pkg_path)
-	if not written then
-		local msg = "cannot write package.json: " .. tostring(werr)
-		if preserved then
-			msg = msg .. " (original preserved at " .. preserved .. ")"
-		end
-		return false, msg
-	end
-	return true, "added", raw
-end
-
--- Ensure package.json contributes.snippets contains an entry for
--- ./vscode/<lang>.json under the manifest lock. Returns true, status,
--- or false, reason — the caller must not create the snippet file when
--- registration fails, and the existing package.json is preserved
--- byte-for-byte on every failure path.
-function M.ensure_registered(lang, root)
-	root = root or DEFAULT_ROOT
-	local pkg_path = root .. "/package.json"
-	local lock, lerr = acquire_lock(pkg_path)
-	if not lock then
-		return false, lerr
-	end
-	local pok, a, b, c = pcall(register_locked, lang, pkg_path)
-	release_lock(lock)
-	if not pok then
-		return false, "internal error: " .. tostring(a)
-	end
-	return a, b, c
-end
-
--- Register every unregistered <name>.json under <root>/vscode so a file
--- that appeared by any path (manual edit, git pull, another tool) is
--- loaded by the next reload instead of drifting silently.
-function M.ensure_all_registered(root)
-	root = root or DEFAULT_ROOT
-	local vscode = root .. "/vscode"
-	if vim.fn.isdirectory(vscode) ~= 1 then
+		vim.notify("SnippetReload: " .. out, vim.log.levels.WARN)
 		return 0
 	end
-	local added = 0
-	for _, name in ipairs(vim.fn.glob(vscode .. "/*.json", false, true)) do
-		local lang = vim.fn.fnamemodify(name, ":t:r")
-		if lang:match(LANG_PATTERN) then
-			local ok, status = M.ensure_registered(lang, root)
-			if ok and status == "added" then
-				added = added + 1
-			elseif not ok then
-				vim.notify(
-					"SnippetReload: cannot register '" .. lang .. "': " .. tostring(status),
-					vim.log.levels.WARN
-				)
-			end
-		end
-	end
-	return added
-end
-
--- The :SnippetEdit contract: validate the language, then under ONE
--- manifest lock register the entry AND create the snippet file. If the
--- file cannot be written, a registration this call added is rolled back
--- so no dangling manifest entry or partial file is left behind.
--- Returns true when the file was opened for editing.
-function M.edit(lang, root)
-	root = root or DEFAULT_ROOT
-	lang = vim.trim(lang or "")
-	if lang == "" or not lang:match(LANG_PATTERN) then
-		vim.notify("SnippetEdit: invalid language '" .. lang .. "'", vim.log.levels.ERROR)
-		return false
-	end
-	local pkg_path = root .. "/package.json"
-	local lock, lerr = acquire_lock(pkg_path)
-	if not lock then
-		vim.notify("SnippetEdit: " .. lerr, vim.log.levels.ERROR)
-		return false
-	end
-	local file = root .. "/vscode/" .. lang .. ".json"
-	local pok, res, detail = pcall(function()
-		local ok, status, orig = register_locked(lang, pkg_path)
-		if not ok then
-			return false, status
-		end
-		vim.fn.mkdir(root .. "/vscode", "p")
-		if vim.fn.filereadable(file) == 0 then
-			local wok, werr = write_raw(file, "{}\n")
-			if not wok then
-				if status == "added" then
-					local rok, rerr, preserved = replace_file_verified(orig, pkg_path)
-					if not rok then
-						local msg = "cannot create " .. file .. ": " .. tostring(werr)
-						msg = msg .. "; manifest rollback failed: " .. tostring(rerr)
-						if preserved then
-							msg = msg .. " (original preserved at " .. preserved .. ")"
-						end
-						return false, msg
-					end
-				end
-				return false, "cannot create " .. file .. ": " .. tostring(werr)
-			end
-		end
-		return true
-	end)
-	release_lock(lock)
-	if not pok then
-		vim.notify("SnippetEdit: internal error: " .. tostring(res), vim.log.levels.ERROR)
-		return false
-	end
-	if res ~= true then
-		vim.notify("SnippetEdit: " .. tostring(detail), vim.log.levels.ERROR)
-		return false
-	end
-	vim.cmd("edit " .. vim.fn.fnameescape(file))
-	return true
+	return out:match("^updated") and 1 or 0
 end
 
 return M

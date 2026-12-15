@@ -375,8 +375,11 @@ describePy("snippet-sync.py directory deployment", () => {
       expect(r.code).toBe(1);
       expect(r.err).toContain("manifest");
       expect(readFileSync(pkgPath)).toEqual(before);
-      // No temp/backup/lock artifacts are left behind.
-      expect(readdirSync(snippets).filter((f) => f.startsWith("package.json.") && f !== "package.json")).toEqual([]);
+      // No temp/backup/restore artifacts are left behind; the OS-level
+      // lock file persists by design and is the only allowed sibling.
+      expect(readdirSync(snippets).filter(
+        (f) => f.startsWith("package.json.") && f !== "package.json" && f !== "package.json.lock"
+      )).toEqual([]);
       expect(existsSync(join(vscode, "zig.json"))).toBe(true);
     });
   });
@@ -491,4 +494,237 @@ open(str(b[0] / 'user.json'), 'w').write('{}')
       expect(v.code).toBe(0);
     });
   });
+
+  // -- `edit`: the single :SnippetEdit transaction (dotfiles#360 round 7)
+  function edit(source: string, lang: string, extraEnv: Record<string, string> = {}) {
+    const r = Bun.spawnSync([PYTHON!, SCRIPT, "edit", lang], {
+      env: {
+        ...process.env,
+        SNIPPET_SYNC_SOURCE: source,
+        DOTFILES_DEPLOY_FROM_WORKTREE: "1",
+        ...extraEnv,
+      },
+      stdout: "pipe",
+      stderr: "pipe",
+    });
+    return { code: r.exitCode, out: r.stdout.toString(), err: r.stderr.toString() };
+  }
+
+  test("edit registers and creates a new language atomically, idempotently", () => {
+    withTemp((root) => {
+      const { snippets, vscode } = makeSource(root);
+      const pkgPath = join(snippets, "package.json");
+      const before = readFileSync(pkgPath);
+
+      const r = edit(vscode, "zig");
+      expect(r.code).toBe(0);
+      expect(r.out).toContain("edited");
+      expect(readFileSync(join(vscode, "zig.json"), "utf8")).toBe("{}\n");
+      const pkg = JSON.parse(readFileSync(pkgPath, "utf8"));
+      expect(pkg.contributes.snippets).toContainEqual({ language: "zig", path: "./vscode/zig.json" });
+      expect(readFileSync(pkgPath)).not.toEqual(before);
+
+      // Second run: file exists (never overwritten) and entry present.
+      const again = edit(vscode, "zig");
+      expect(again.code).toBe(0);
+      const n = JSON.parse(readFileSync(pkgPath, "utf8"))
+        .contributes.snippets.filter((e: { path: string }) => e.path === "./vscode/zig.json");
+      expect(n).toHaveLength(1);
+    });
+  });
+
+  test("edit preserves an existing unregistered snippet file's bytes", () => {
+    withTemp((root) => {
+      const { snippets, vscode } = makeSource(root);
+      const body = '{"manual":{"prefix":"m","body":["keep"],"description":"d"}}\n';
+      writeFileSync(join(vscode, "manual.json"), body);
+      const r = edit(vscode, "manual");
+      expect(r.code).toBe(0);
+      expect(readFileSync(join(vscode, "manual.json"), "utf8")).toBe(body);
+      const pkg = JSON.parse(readFileSync(join(snippets, "package.json"), "utf8"));
+      expect(pkg.contributes.snippets).toContainEqual({ language: "manual", path: "./vscode/manual.json" });
+    });
+  });
+
+  test("edit refuses an invalid language before touching anything", () => {
+    withTemp((root) => {
+      const { snippets, vscode } = makeSource(root);
+      const pkgPath = join(snippets, "package.json");
+      const before = readFileSync(pkgPath);
+      for (const lang of ["bad lang!", "../escape", ""]) {
+        const r = edit(vscode, lang);
+        expect(r.code).toBe(1);
+      }
+      expect(readFileSync(pkgPath)).toEqual(before);
+      expect(readdirSync(vscode).sort()).toEqual(["cpp.json", "rust.json"]);
+    });
+  });
+
+  test("edit on a malformed manifest fails nonzero, bytes preserved, no file", () => {
+    withTemp((root) => {
+      const { snippets, vscode } = makeSource(root);
+      const pkgPath = join(snippets, "package.json");
+      const broken = Buffer.from('{"contributes":{"snippets":\n');
+      writeFileSync(pkgPath, broken);
+      const r = edit(vscode, "zig");
+      expect(r.code).toBe(1);
+      expect(r.err).toContain("manifest");
+      expect(readFileSync(pkgPath)).toEqual(broken);
+      expect(existsSync(join(vscode, "zig.json"))).toBe(false);
+    });
+  });
+
+  test("edit snippet write failure rolls back registration byte-identical", () => {
+    withTemp((root) => {
+      const { snippets, vscode } = makeSource(root);
+      const pkgPath = join(snippets, "package.json");
+      const before = readFileSync(pkgPath);
+      const r = edit(vscode, "zig", { SNIPPET_SYNC_TEST_SNIPPET_WRITE_FAIL: "1" });
+      expect(r.code).toBe(1);
+      expect(r.err).toContain("cannot complete edit");
+      expect(readFileSync(pkgPath)).toEqual(before);
+      expect(existsSync(join(vscode, "zig.json"))).toBe(false);
+      const pkg = JSON.parse(readFileSync(pkgPath, "utf8"));
+      expect(pkg.contributes.snippets.some((e: { path: string }) => e.path.includes("zig"))).toBe(false);
+    });
+  });
+
+  test("edit partial snippet write leaves no artifact and rolls back", () => {
+    withTemp((root) => {
+      const { snippets, vscode } = makeSource(root);
+      const pkgPath = join(snippets, "package.json");
+      const before = readFileSync(pkgPath);
+      const r = edit(vscode, "zig", { SNIPPET_SYNC_TEST_SNIPPET_PARTIAL: "1" });
+      expect(r.code).toBe(1);
+      expect(readFileSync(pkgPath)).toEqual(before);
+      expect(existsSync(join(vscode, "zig.json"))).toBe(false);
+    });
+  });
+
+  test("edit manifest commit failure preserves bytes, nonzero, no leftovers", () => {
+    withTemp((root) => {
+      const { snippets, vscode } = makeSource(root);
+      const pkgPath = join(snippets, "package.json");
+      const before = readFileSync(pkgPath);
+      const r = edit(vscode, "zig", { SNIPPET_SYNC_TEST_MANIFEST_COMMIT_FAIL: "1" });
+      expect(r.code).toBe(1);
+      expect(readFileSync(pkgPath)).toEqual(before);
+      expect(existsSync(join(vscode, "zig.json"))).toBe(false);
+      expect(readdirSync(snippets).filter(
+        (f) => f.startsWith("package.json.") && f !== "package.json" && f !== "package.json.lock"
+      )).toEqual([]);
+    });
+  });
+
+  // -- OS-level manifest lock (ADR-0033 round 7): flock/msvcrt, released
+  // by the kernel on process death. A live writer is NEVER broken —
+  // not even past the old 30s stale threshold — and a crashed writer
+  // never wedges the lock.
+  function editAsync(source: string, lang: string, extraEnv: Record<string, string> = {}) {
+    return Bun.spawn([PYTHON!, SCRIPT, "edit", lang], {
+      env: {
+        ...process.env,
+        SNIPPET_SYNC_SOURCE: source,
+        DOTFILES_DEPLOY_FROM_WORKTREE: "1",
+        ...extraEnv,
+      },
+      stdout: "pipe",
+      stderr: "pipe",
+    });
+  }
+  async function result(proc: ReturnType<typeof editAsync>) {
+    const [out, err, code] = await Promise.all([
+      new Response(proc.stdout).text(),
+      new Response(proc.stderr).text(),
+      proc.exited,
+    ]);
+    return { code, out, err };
+  }
+
+  test("concurrent edits serialize on the OS lock — no lost update", async () => {
+    await withTempAsync(async (root) => {
+      const { vscode } = makeSource(root);
+      // Writer A holds the lock for 2s mid-transaction; writer B must
+      // wait for it and then read the post-commit manifest.
+      const a = editAsync(vscode, "zig", { SNIPPET_SYNC_TEST_LOCK_HOLD: "2" });
+      await Bun.sleep(300);
+      const b = result(editAsync(vscode, "go"));
+      const ra = await result(a);
+      const rb = await b;
+      expect(ra.code).toBe(0);
+      expect(rb.code).toBe(0);
+      const pkg = JSON.parse(readFileSync(join(root, "repo", "home", "snippets", "package.json"), "utf8"));
+      const paths = pkg.contributes.snippets.map((e: { path: string }) => e.path);
+      expect(paths).toContain("./vscode/zig.json");
+      expect(paths).toContain("./vscode/go.json");
+      expect(existsSync(join(vscode, "zig.json"))).toBe(true);
+      expect(existsSync(join(vscode, "go.json"))).toBe(true);
+    });
+  });
+
+  test("a live lock is never broken — even past the old 30s stale threshold", async () => {
+    await withTempAsync(async (root) => {
+      const { vscode } = makeSource(root);
+      // The audit's counterexample: a writer paused >30s inside the lock.
+      // The old time-based lock would have been stolen; the OS lock must
+      // refuse the contender instead, then the holder completes normally.
+      const holder = editAsync(vscode, "zig", { SNIPPET_SYNC_TEST_LOCK_HOLD: "32" });
+      await Bun.sleep(500);
+      const contender = await result(editAsync(vscode, "go"));
+      expect(contender.code).toBe(1);
+      expect(contender.err).toContain("locked");
+      expect(existsSync(join(vscode, "go.json"))).toBe(false);
+
+      const held = await result(holder);
+      expect(held.code).toBe(0);
+      expect(existsSync(join(vscode, "zig.json"))).toBe(true);
+
+      // After the holder commits, the contender's language goes through.
+      const retry = edit(vscode, "go");
+      expect(retry.code).toBe(0);
+      const pkg = JSON.parse(readFileSync(join(root, "repo", "home", "snippets", "package.json"), "utf8"));
+      const paths = pkg.contributes.snippets.map((e: { path: string }) => e.path);
+      expect(paths).toContain("./vscode/zig.json");
+      expect(paths).toContain("./vscode/go.json");
+    });
+  }, 90_000);
+
+  test("a crashed writer's lock is released by the OS — no stale wait", async () => {
+    await withTempAsync(async (root) => {
+      const { vscode } = makeSource(root);
+      // Hold the lock, then kill the process mid-transaction: the kernel
+      // releases the lock, so the next writer proceeds immediately rather
+      // than waiting out any stale threshold.
+      const holder = editAsync(vscode, "zig", { SNIPPET_SYNC_TEST_LOCK_HOLD: "120" });
+      await Bun.sleep(800);
+      holder.kill();
+      await holder.exited;
+      const started = Date.now();
+      const r = edit(vscode, "go");
+      expect(r.code).toBe(0);
+      expect(Date.now() - started).toBeLessThan(15_000);
+      const pkg = JSON.parse(readFileSync(join(root, "repo", "home", "snippets", "package.json"), "utf8"));
+      // The killed holder never committed: go's registration is the
+      // only new entry and zig.json was never created.
+      const paths = pkg.contributes.snippets.map((e: { path: string }) => e.path);
+      expect(paths).toContain("./vscode/go.json");
+      expect(paths).not.toContain("./vscode/zig.json");
+      expect(existsSync(join(vscode, "zig.json"))).toBe(false);
+    });
+  }, 60_000);
 });
+
+async function withTempAsync(fn: (root: string) => Promise<void>) {
+  const root = realpathSync.native(mkdtempSync(join(tmpdir(), "snippet-sync-")));
+  try {
+    await fn(root);
+  } finally {
+    // A still-running child may hold files open on Windows; never let
+    // cleanup mask the test's real result.
+    try {
+      rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+    } catch {
+      // leftover temp dir is acceptable in failure paths
+    }
+  }
+}

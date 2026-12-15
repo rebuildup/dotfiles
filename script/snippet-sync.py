@@ -25,6 +25,19 @@ Commands:
     register sync home/snippets/package.json contributes.snippets with the
              snippet files (recovery for drift created outside :SnippetEdit,
              which now registers on the edit path itself — dotfiles#360)
+    edit     the :SnippetEdit transaction: under the manifest lock,
+             register <lang> AND create vscode/<lang.json without
+             overwriting, rolling the registration back if creation
+             fails. This script is the ONLY updater of the manifest and
+             snippet files; Neovim's snippet_edit.lua is a thin adapter.
+
+Concurrency (ADR-0033): every manifest writer serializes on an OS-level
+lock at <package.json>.lock (flock/msvcrt). The kernel releases it when
+the holder dies, so a live writer is never broken no matter how long it
+runs and a crashed writer never wedges the lock. Manifest replacement is
+temp-write + byte-verify + preservation copy + atomic rename + committed
+re-read; failures restore the original bytes or report the preserved
+.bak location.
 
 Test hooks (not part of the contract):
     SNIPPET_SYNC_SOURCE    override the deployed source directory
@@ -41,6 +54,10 @@ Test hooks (not part of the contract):
     SNIPPET_SYNC_TEST_RESTORE_FAIL  make the post-failure move-back fail
     SNIPPET_SYNC_TEST_MANIFEST_COMMIT_FAIL  make the manifest commit
                                   rename fail (verified-write contract test)
+    SNIPPET_SYNC_TEST_SNIPPET_WRITE_FAIL  fail the edit snippet write
+    SNIPPET_SYNC_TEST_SNIPPET_PARTIAL     write partial bytes then fail
+    SNIPPET_SYNC_TEST_LOCK_HOLD   seconds to sleep inside the manifest
+                                  lock during `edit` (concurrency tests)
 """
 
 import contextlib
@@ -552,56 +569,93 @@ class _ManifestError(Exception):
     """The LuaSnip manifest could not be read or updated safely."""
 
 
-_MANIFEST_LOCK_STALE_S = 30
 _MANIFEST_LOCK_WAIT_S = 3
+
+
+def _os_lock(fd, timeout_s):
+    """Acquire an OS-level exclusive lock on `fd`. The kernel releases
+    it automatically when the holding process dies, so a live writer's
+    lock can never be mistaken for stale and a dead writer's lock never
+    blocks forever. Returns False on timeout."""
+    deadline = time.monotonic() + timeout_s
+    if os.name == "nt":
+        import msvcrt
+
+        os.lseek(fd, 0, os.SEEK_SET)
+        while True:
+            try:
+                msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
+                return True
+            except OSError:
+                if time.monotonic() >= deadline:
+                    return False
+                time.sleep(0.02)
+    else:
+        import fcntl
+
+        while True:
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                return True
+            except OSError:
+                if time.monotonic() >= deadline:
+                    return False
+                time.sleep(0.02)
+
+
+def _os_unlock(fd):
+    try:
+        if os.name == "nt":
+            import msvcrt
+
+            os.lseek(fd, 0, os.SEEK_SET)
+            msvcrt.locking(fd, msvcrt.LK_UNLCK, 1)
+        else:
+            import fcntl
+
+            fcntl.flock(fd, fcntl.LOCK_UN)
+    except OSError:
+        pass
 
 
 @contextlib.contextmanager
 def _manifest_lock(pkg):
-    """Exclusive <pkg>.lock shared with snippet_edit.lua (ADR-0033):
-    created with O_EXCL, broken only when stale, waited on briefly —
-    never stolen from a live writer."""
+    """OS-level exclusive lock on <pkg>.lock — the single serialization
+    point for every manifest writer (this script is the only updater;
+    Neovim reaches it through `snippet-sync.py edit`). Ownership is
+    kernel-enforced: a crashed writer's lock is released by the OS, a
+    live writer's lock is never broken regardless of how long it runs,
+    and the lock file itself is never deleted."""
     lock = pkg.with_name(pkg.name + ".lock")
-    deadline = time.monotonic() + _MANIFEST_LOCK_WAIT_S
-    while True:
-        try:
-            fd = os.open(lock, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
-        except FileExistsError:
-            try:
-                if time.time() - lock.stat().st_mtime > _MANIFEST_LOCK_STALE_S:
-                    lock.unlink(missing_ok=True)
-                    continue
-            except OSError:
-                pass
-            if time.monotonic() >= deadline:
-                raise _ManifestError(f"manifest is locked by another writer ({lock})")
-            time.sleep(0.02)
-        except OSError as exc:
-            raise _ManifestError(f"cannot create manifest lock {lock}: {exc}")
-        else:
-            os.close(fd)
-            break
     try:
+        fd = os.open(lock, os.O_CREAT | os.O_RDWR, 0o644)
+    except OSError as exc:
+        raise _ManifestError(f"cannot open manifest lock {lock}: {exc}")
+    try:
+        if not _os_lock(fd, _MANIFEST_LOCK_WAIT_S):
+            raise _ManifestError(f"manifest is locked by another writer ({lock})")
         yield
     finally:
-        try:
-            lock.unlink()
-        except OSError:
-            pass
+        _os_unlock(fd)
+        os.close(fd)
 
 
-def _write_manifest_verified(pkg, content, orig):
+def _write_manifest_verified(pkg, content, orig, keep_backup=False):
     """Replace pkg's bytes with `content` atomically (ADR-0033 contract
     shared with snippet_edit.lua): sibling temp write + byte verify,
     preservation copy of the current bytes at .bak, os.replace commit,
-    committed-byte re-read, then backup removal. Any failure leaves the
-    original untouched or restores it; when even the restore fails the
-    preserved location is reported. Returns (ok, message, preserved)."""
+    committed-byte re-read, then backup removal — unless keep_backup is
+    set, in which case the .bak path is returned on success so the caller
+    can keep the original preserved until its whole transaction commits.
+    Any failure leaves the original untouched or restores it; when even
+    the restore fails the preserved location is reported. Returns
+    (ok, message, artifact) where artifact is the .bak path when it must
+    be kept or reported."""
     stamp = f"{os.getpid()}-{time.time_ns()}-{random.randint(0, 10**8)}"
     tmp = pkg.with_name(f"{pkg.name}.tmp-{stamp}")
     bak = pkg.with_name(f"{pkg.name}.bak-{stamp}")
     # The .bak copy is deleted on every path except the one that reports
-    # it as the preserved original.
+    # or keeps it.
     keep_bak = False
     try:
         try:
@@ -636,6 +690,9 @@ def _write_manifest_verified(pkg, content, orig):
         except OSError:
             committed = None
         if committed == content:
+            if keep_backup:
+                keep_bak = True
+                return True, "", str(bak)
             return True, "", None
 
         restored = False
@@ -736,9 +793,177 @@ def _register_manifest():
     return True, "; ".join(parts)
 
 
+_SNIPPET_LANG = re.compile(r"^[A-Za-z0-9_+\-]+$")
+
+
+def _read_manifest_locked(pkg):
+    """Read + validate the manifest. Caller must hold _manifest_lock."""
+    try:
+        raw = pkg.read_bytes()
+    except OSError as exc:
+        raise _ManifestError(f"cannot read snippet manifest {pkg}: {exc}")
+    try:
+        data = json.loads(raw)
+    except ValueError as exc:
+        raise _ManifestError(f"cannot parse snippet manifest {pkg}: {exc}")
+    entries = (
+        data.get("contributes", {}).get("snippets")
+        if isinstance(data, dict)
+        else None
+    )
+    if not isinstance(entries, list):
+        raise _ManifestError(f"contributes.snippets is not a list in {pkg}")
+    return raw, data, entries
+
+
+def _manifest_with_entry(data, entries, lang):
+    """Return (new_data, added) with ./vscode/<lang>.json registered."""
+    want = f"./vscode/{lang}.json"
+    for entry in entries:
+        try:
+            if entry.get("path") == want:
+                return data, False
+        except AttributeError:
+            continue
+    new_entries = list(entries) + [{"language": lang, "path": want}]
+    data["contributes"]["snippets"] = new_entries
+    return data, True
+
+
+def _snippet_edit(lang):
+    """The single :SnippetEdit transaction (ADR-0033): under the manifest
+    lock, register <lang> in contributes.snippets AND create
+    vscode/<lang>.json — never overwriting an existing file (a foreign
+    file that appears mid-transaction wins; we open it instead).
+    Returns the snippet file path. Raises _ManifestError on any failure;
+    the pre-edit manifest bytes and any pre-existing file are preserved."""
+    if not _SNIPPET_LANG.match(lang):
+        raise _ManifestError(f"invalid language '{lang}'")
+    pkg = SOURCE_DIR.parent / "package.json"
+    snippet = SOURCE_DIR / f"{lang}.json"
+    with _manifest_lock(pkg):
+        hold = os.environ.get("SNIPPET_SYNC_TEST_LOCK_HOLD")
+        if hold:
+            time.sleep(float(hold))
+        raw, data, entries = _read_manifest_locked(pkg)
+        data, added = _manifest_with_entry(data, entries, lang)
+        bak = None
+        if added:
+            content = (json.dumps(data, indent=2) + "\n").encode("utf-8")
+            # keep_backup: the original bytes stay preserved until the
+            # WHOLE edit transaction (registration + file creation)
+            # commits, not just the manifest write.
+            ok, message, artifact = _write_manifest_verified(
+                pkg, content, raw, keep_backup=True
+            )
+            if not ok:
+                raise _ManifestError(
+                    f"cannot write snippet manifest {pkg}: {message}"
+                    + (f" (original preserved at {artifact})" if artifact else "")
+                )
+            bak = artifact
+        # Create the snippet file without ever overwriting: O_EXCL makes
+        # a racing foreign file win the path instead of being clobbered.
+        try:
+            # O_BINARY: on Windows os.open defaults to text mode and would
+            # translate the payload's \n into \r\n, failing verification.
+            fd = os.open(
+                snippet,
+                os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0),
+                0o644,
+            )
+        except FileExistsError:
+            pass  # already exists — ours or foreign; never touch it
+        except OSError as exc:
+            raise _ManifestError(_edit_failure(snippet, exc, added, pkg, raw, bak))
+        else:
+            try:
+                if os.environ.get("SNIPPET_SYNC_TEST_SNIPPET_PARTIAL"):
+                    os.write(fd, b'{"partial"')
+                    raise OSError("injected partial write")
+                if os.environ.get("SNIPPET_SYNC_TEST_SNIPPET_WRITE_FAIL"):
+                    raise OSError("injected snippet write failure")
+                if os.write(fd, b"{}\n") != 3:
+                    raise OSError("short write")
+            except OSError as exc:
+                os.close(fd)
+                _remove_own_snippet_artifact(snippet)
+                raise _ManifestError(_edit_failure(snippet, exc, added, pkg, raw, bak))
+            try:
+                os.close(fd)
+            except OSError as exc:
+                _remove_own_snippet_artifact(snippet)
+                raise _ManifestError(_edit_failure(snippet, exc, added, pkg, raw, bak))
+            try:
+                committed = snippet.read_bytes()
+            except OSError:
+                committed = None
+            if committed != b"{}\n":
+                _remove_own_snippet_artifact(snippet)
+                raise _ManifestError(
+                    _edit_failure(snippet, OSError("verification failed"), added, pkg, raw, bak)
+                )
+        # Transaction committed: registration + file are consistent.
+        if bak:
+            try:
+                Path(bak).unlink()
+            except OSError:
+                pass
+    return snippet
+
+
+def _remove_own_snippet_artifact(snippet):
+    """Delete the snippet file only when it still holds bytes this
+    transaction could have written (empty or the injected partial
+    marker). Anything else may be a foreign writer's data — leave it."""
+    try:
+        data = snippet.read_bytes()
+    except OSError:
+        return
+    if data in (b"", b'{"partial"', b"{}\n"):
+        try:
+            snippet.unlink()
+        except OSError:
+            pass
+
+
+def _edit_failure(snippet, exc, added, pkg, raw, bak):
+    """Compose the edit failure message, rolling the registration back
+    first when this transaction added it. A rollback failure is appended
+    to — never substituted for — the original reason, and the preserved
+    .bak path is always named."""
+    msg = f"cannot complete edit of {snippet}: {exc}"
+    if added:
+        rb = _rollback_manifest(pkg, raw, bak)
+        if rb:
+            msg += f"; manifest rollback failed: {rb}"
+    return msg
+
+
+def _rollback_manifest(pkg, raw, bak):
+    """Restore the pre-edit manifest bytes after a failed edit
+    transaction. Returns None on verified success (the .bak preservation
+    copy is then removed); on failure returns a reason string and `bak`
+    is left in place so the original bytes stay recoverable at a path
+    the caller reports."""
+    try:
+        current = pkg.read_bytes()
+    except OSError:
+        current = None
+    ok, message, artifact = _write_manifest_verified(pkg, raw, current)
+    if not ok:
+        return f"{message}; original preserved at {bak or artifact or pkg}"
+    if bak:
+        try:
+            Path(bak).unlink()
+        except OSError:
+            pass
+    return None
+
+
 def main():
-    if len(sys.argv) < 2 or sys.argv[1] not in ("link", "verify", "register"):
-        print("Usage: snippet-sync.py {link|verify|register}", file=sys.stderr)
+    if len(sys.argv) < 2 or sys.argv[1] not in ("link", "verify", "register", "edit"):
+        print("Usage: snippet-sync.py {link|verify|register|edit <lang>}", file=sys.stderr)
         sys.exit(2)
     cmd = sys.argv[1]
 
@@ -755,6 +980,24 @@ def main():
             print(f"error     manifest  {exc}", file=sys.stderr)
             return 1
         print(f"{'updated' if changed else 'ok      '} manifest  {message}")
+        return 0
+
+    if cmd == "edit":
+        # Repo-local like register: it rewrites this checkout's
+        # home/snippets manifest and creates the snippet file here —
+        # the deployed checkout is where :SnippetEdit runs it.
+        if len(sys.argv) < 3:
+            print("Usage: snippet-sync.py edit <language>", file=sys.stderr)
+            return 2
+        if not SOURCE_DIR.is_dir():
+            print(f"snippet payload absent: {SOURCE_DIR}", file=sys.stderr)
+            return 1
+        try:
+            path = _snippet_edit(sys.argv[2])
+        except _ManifestError as exc:
+            print(f"error     snippet   {exc}", file=sys.stderr)
+            return 1
+        print(f"edited    {path}")
         return 0
 
     worktree = _in_linked_worktree()

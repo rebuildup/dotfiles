@@ -22,3 +22,7 @@ node_modules/
 .mace/
 __pycache__/
 *.pyc
+
+# snippet-sync.py manifest transaction artifacts: the OS-level lock file
+# persists by design; temp/backup/restore siblings are transient.
+home/snippets/package.json.*
