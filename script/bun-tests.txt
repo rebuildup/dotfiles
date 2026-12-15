@@ -4,3 +4,5 @@ script/claude-settings.test.ts
 script/devices.test.ts
 script/hoody-node.test.ts
 script/res.test.ts
+script/snippet-sync.test.ts
+script/snippet-edit.test.ts

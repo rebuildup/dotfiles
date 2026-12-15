@@ -32,6 +32,20 @@ export XDG_CONFIG_HOME
 GUARD_SYNC_UNMANAGED=1
 export GUARD_SYNC_UNMANAGED
 
+# This suite exercises deployment mechanics against fixture HOMEs, never the
+# real one, so it opts out of the linked-worktree deployment guard
+# (dotfiles#375) — the guard itself is covered by a dedicated fixture below.
+DOTFILES_DEPLOY_FROM_WORKTREE=1
+export DOTFILES_DEPLOY_FROM_WORKTREE
+
+# script/check also verifies editor snippet deployment. Point it at empty
+# fixture roots so a run from any checkout never judges the live
+# %APPDATA% links, which resolve into the deployment checkout
+# (dotfiles#375).
+SNIPPET_SYNC_HOME="$tmp/snippet-home"
+SNIPPET_SYNC_APPDATA="$tmp/snippet-appdata/Roaming"
+export SNIPPET_SYNC_HOME SNIPPET_SYNC_APPDATA
+
 HOME="$clean_home" "$repo_root/script/link"
 HOME="$clean_home" bun "$repo_root/script/claude-settings.ts" compose
 HOME="$clean_home" "$repo_root/script/check"
@@ -240,12 +254,43 @@ ln -s "$tmp/attack-real" "$attack_repo/jump"
 attack_home="$tmp/attack-home"
 mkdir -p "$attack_home"
 ln -s "$attack_repo/jump/../home/.gitconfig" "$attack_home/.gitconfig"
+attack_link_before="$(readlink "$attack_home/.gitconfig")"
 if HOME="$attack_home" "$attack_repo/script/link" >/dev/null 2>&1; then
   printf 'link retargeted a foreign symlink hidden behind a symlinked .. component\n' >&2
   exit 1
 fi
-if [[ "$(readlink "$attack_home/.gitconfig")" != "$attack_repo/jump/../home/.gitconfig" ]]; then
+# Compare the recorded target verbatim: MSYS may normalize `..` when the
+# fixture link is created, so the literal spelling is platform-dependent.
+if [[ "$(readlink "$attack_home/.gitconfig")" != "$attack_link_before" ]]; then
   printf 'link modified the foreign symlink\n' >&2
+  exit 1
+fi
+
+# Pre-rename leftover (dotfiles#361): a deployed link resolving into
+# <repo>/agents/<unit> is provably ours — the same unit now lives at
+# <repo>/agent-config/<unit> — and must be relocated as stale, not conflict.
+# A link into agents/ that does NOT match the expected unit stays foreign.
+legacy_repo="$tmp/legacy-repo"
+mkdir -p "$legacy_repo/home" "$legacy_repo/agent-config/dsh" "$tmp/legacy-real"
+cp -R "$repo_root/script" "$legacy_repo/script"
+# Physical path: macOS mktemp lives under /var (a symlink to /private/var)
+# and link records the resolved source, so comparisons must use pwd -P.
+legacy_repo="$(cd "$legacy_repo" && pwd -P)"
+printf '.dsh\t.dsh\n' > "$legacy_repo/home/manifest"
+ln -s '../agent-config/dsh' "$legacy_repo/home/.dsh"
+legacy_home="$tmp/legacy-home"
+mkdir -p "$legacy_home"
+ln -s "$legacy_repo/agents/dsh" "$legacy_home/.dsh"
+HOME="$legacy_home" "$legacy_repo/script/link" >/dev/null
+if [[ "$(readlink "$legacy_home/.dsh")" != "$legacy_repo/home/.dsh" ]]; then
+  printf 'link did not relocate the pre-rename agents/ .dsh link\n' >&2
+  exit 1
+fi
+foreign_legacy_home="$tmp/foreign-legacy-home"
+mkdir -p "$foreign_legacy_home"
+ln -s "$legacy_repo/agents/other" "$foreign_legacy_home/.dsh"
+if HOME="$foreign_legacy_home" "$legacy_repo/script/link" >/dev/null 2>&1; then
+  printf 'link accepted a pre-rename agents/ link for a different unit\n' >&2
   exit 1
 fi
 
@@ -274,6 +319,318 @@ for bad_case in missing-source dup-dest malformed unsafe-path; do
     exit 1
   fi
 done
+
+# Directory units: settings-only directories deploy as ONE directory
+# symlink, never as per-child links. vimfiles, the Neovim config root, the
+# agy payload and the .dsh submodule unit are all directory sources.
+for pair in \
+  'vimfiles|vimfiles' \
+  '.config/nvim|config/nvim' \
+  '.config/agy|config/agy' \
+  '.dsh|.dsh'; do
+  dest="${pair%%|*}"
+  src="${pair#*|}"
+  if [[ "$(readlink "$clean_home/$dest")" != "$repo_root/home/$src" ]]; then
+    printf 'directory unit %s was not linked to home/%s\n' "$dest" "$src" >&2
+    exit 1
+  fi
+done
+# The Neovim directory unit carries the plugin-manager lockfile with it, so
+# both OSes share one canonical config directory. Assert on the resolved
+# source: some platforms cannot traverse a directory symlink in tests.
+nvim_src="$(readlink "$clean_home/.config/nvim")"
+if [[ ! -f "$nvim_src/lazy-lock.json" || ! -f "$nvim_src/init.lua" ]]; then
+  printf 'Neovim directory unit is missing managed files\n' >&2
+  exit 1
+fi
+
+# Upgrade path: a HOME deployed by the pre-directory manifest holds real
+# directories containing only the old per-file links. link must prove every
+# entry is a known managed leftover and adopt the parent directory; a second
+# run must be a no-op and check must pass.
+dir_upgrade_home="$tmp/dir-upgrade-home"
+mkdir -p "$dir_upgrade_home/vimfiles/keymap" "$dir_upgrade_home/vimfiles/nvim" \
+  "$dir_upgrade_home/vimfiles/shared" "$dir_upgrade_home/.config/nvim" \
+  "$dir_upgrade_home/.config/agy" "$dir_upgrade_home/.config/git" "$dir_upgrade_home/.local/bin"
+ln -s "$repo_root/home/vim/onishi.vim" "$dir_upgrade_home/vimfiles/keymap/onishi.vim"
+ln -s "$repo_root/home/vim/nvim-init.lua" "$dir_upgrade_home/vimfiles/nvim/init.lua"
+ln -s "$repo_root/home/vim/base.vim" "$dir_upgrade_home/vimfiles/shared/base.vim"
+ln -s "$repo_root/home/config/nvim/init.lua" "$dir_upgrade_home/.config/nvim/init.lua"
+ln -s "$repo_root/home/config/agy-review.json" "$dir_upgrade_home/.config/agy/review.settings.json"
+ln -s "$repo_root/home/git/gitconfig" "$dir_upgrade_home/.gitconfig"
+ln -s "$repo_root/home/vim/posix-vimrc" "$dir_upgrade_home/.vimrc"
+
+XDG_CONFIG_HOME="$dir_upgrade_home/.config" HOME="$dir_upgrade_home" "$repo_root/script/link" >/dev/null
+for pair in \
+  'vimfiles|vimfiles' \
+  '.config/nvim|config/nvim' \
+  '.config/agy|config/agy'; do
+  dest="${pair%%|*}"
+  src="${pair#*|}"
+  if [[ "$(readlink "$dir_upgrade_home/$dest")" != "$repo_root/home/$src" ]]; then
+    printf 'directory unit %s was not adopted from old per-file links\n' "$dest" >&2
+    exit 1
+  fi
+done
+# The old per-file links must be gone: each child path now resolves through
+# the directory link to a managed regular file, never to a leftover link.
+for child in vimfiles/keymap/onishi.vim vimfiles/nvim/init.lua vimfiles/shared/base.vim; do
+  if [[ -L "$dir_upgrade_home/$child" ]]; then
+    printf 'old per-file link survived adoption at %s\n' "$child" >&2
+    exit 1
+  fi
+done
+
+second_dir_run="$(XDG_CONFIG_HOME="$dir_upgrade_home/.config" HOME="$dir_upgrade_home" "$repo_root/script/link" 2>&1)"
+if grep -q 'adopted\|linked\|relocated' <<<"$second_dir_run"; then
+  printf 'second directory-unit link run was not a no-op: %s\n' "$second_dir_run" >&2
+  exit 1
+fi
+XDG_CONFIG_HOME="$dir_upgrade_home/.config" HOME="$dir_upgrade_home" bun "$repo_root/script/claude-settings.ts" compose >/dev/null
+XDG_CONFIG_HOME="$dir_upgrade_home/.config" HOME="$dir_upgrade_home" "$repo_root/script/check" >/dev/null
+
+# Pre-ADR-0025 mirror links (home/<dest> payloads) inside the old
+# directories are equally provable managed leftovers and must adopt too.
+mirror_home="$tmp/mirror-dir-home"
+mkdir -p "$mirror_home/vimfiles/keymap" "$mirror_home/vimfiles/nvim"
+ln -s "$repo_root/home/vimfiles/keymap/onishi.vim" "$mirror_home/vimfiles/keymap/onishi.vim"
+ln -s "$repo_root/home/vimfiles/nvim/init.lua" "$mirror_home/vimfiles/nvim/init.lua"
+XDG_CONFIG_HOME="$mirror_home/.config" HOME="$mirror_home" "$repo_root/script/link" >/dev/null
+if [[ "$(readlink "$mirror_home/vimfiles")" != "$repo_root/home/vimfiles" ]]; then
+  printf 'mirror-layout links inside vimfiles were not adopted\n' >&2
+  exit 1
+fi
+
+# A directory unit must never adopt unmanaged content: one foreign file or
+# one foreign symlink makes the whole target a conflict and changes nothing.
+foreign_dir_home="$tmp/foreign-dir-home"
+mkdir -p "$foreign_dir_home/vimfiles/keymap"
+ln -s "$repo_root/home/vim/onishi.vim" "$foreign_dir_home/vimfiles/keymap/onishi.vim"
+printf 'keep me\n' > "$foreign_dir_home/vimfiles/notes.txt"
+if HOME="$foreign_dir_home" XDG_CONFIG_HOME="$foreign_dir_home/.config" "$repo_root/script/link" >/dev/null 2>&1; then
+  printf 'link adopted a directory containing an unmanaged file\n' >&2
+  exit 1
+fi
+if [[ "$(cat "$foreign_dir_home/vimfiles/notes.txt")" != 'keep me' ]]; then
+  printf 'link modified unmanaged content inside a directory unit\n' >&2
+  exit 1
+fi
+if [[ -L "$foreign_dir_home/vimfiles" || -e "$foreign_dir_home/.gitconfig" ]]; then
+  printf 'link partially applied other managed targets before aborting\n' >&2
+  exit 1
+fi
+
+foreign_link_home="$tmp/foreign-link-home"
+mkdir -p "$foreign_link_home/.config/nvim"
+ln -s "$repo_root/home/config/nvim/init.lua" "$foreign_link_home/.config/nvim/init.lua"
+ln -s "$tmp/elsewhere" "$foreign_link_home/.config/nvim/foreign.lua"
+if HOME="$foreign_link_home" XDG_CONFIG_HOME="$foreign_link_home/.config" "$repo_root/script/link" >/dev/null 2>&1; then
+  printf 'link adopted a directory containing a foreign symlink\n' >&2
+  exit 1
+fi
+if [[ "$(readlink "$foreign_link_home/.config/nvim/foreign.lua")" != "$tmp/elsewhere" ]]; then
+  printf 'link modified a foreign symlink inside a directory unit\n' >&2
+  exit 1
+fi
+
+# Acceptance-audit R1 (dotfiles#359): when the replacement link cannot be
+# created, directory adoption must leave the old deployment fully intact —
+# never delete first and fail second. A PATH shim makes every ln fail.
+fail_home="$tmp/fail-adopt-home"
+mkdir -p "$fail_home/vimfiles/keymap"
+ln -s "$repo_root/home/vim/onishi.vim" "$fail_home/vimfiles/keymap/onishi.vim"
+mkdir -p "$tmp/failbin"
+printf '#!/bin/sh\nexit 1\n' > "$tmp/failbin/ln"
+chmod +x "$tmp/failbin/ln"
+if PATH="$tmp/failbin:$PATH" HOME="$fail_home" XDG_CONFIG_HOME="$fail_home/.config" "$repo_root/script/link" >/dev/null 2>&1; then
+  printf 'link reported success while ln was failing\n' >&2
+  exit 1
+fi
+if [[ -L "$fail_home/vimfiles" || ! -d "$fail_home/vimfiles" || ! -L "$fail_home/vimfiles/keymap/onishi.vim" ]]; then
+  printf 'failed adoption did not preserve the previous directory deployment\n' >&2
+  exit 1
+fi
+
+# Acceptance-audit R2: an entry injected after the adoption snapshot must
+# never be deleted. The hook adds a foreign symlink between the temp-link
+# creation and the deletion phase; adoption must abort, keep the foreign
+# link, and restore every recorded leftover link.
+r2_home="$tmp/r2-home"
+mkdir -p "$r2_home/vimfiles/keymap"
+ln -s "$repo_root/home/vim/onishi.vim" "$r2_home/vimfiles/keymap/onishi.vim"
+if DOTFILES_TEST_ADOPT_HOOK="ln -s '$tmp/elsewhere' \"\$DOTFILES_TEST_ADOPT_DIR/evil\"" \
+  HOME="$r2_home" XDG_CONFIG_HOME="$r2_home/.config" "$repo_root/script/link" >/dev/null 2>&1; then
+  printf 'link adopted a directory that gained a foreign entry mid-apply\n' >&2
+  exit 1
+fi
+if [[ -L "$r2_home/vimfiles" || ! -d "$r2_home/vimfiles/keymap" || ! -L "$r2_home/vimfiles/keymap/onishi.vim" ]]; then
+  printf 'aborted adoption did not restore the recorded leftover links\n' >&2
+  exit 1
+fi
+if [[ ! -L "$r2_home/vimfiles/evil" || "$(readlink "$r2_home/vimfiles/evil")" != "$tmp/elsewhere" ]]; then
+  printf 'aborted adoption deleted or altered the injected foreign link\n' >&2
+  exit 1
+fi
+
+# Re-audit (dotfiles#359): a real directory created at the destination
+# between preservation and placement must never produce a false success —
+# the old mv semantics nested the temp link inside it, exited 0, reported
+# adopted, and lost the old deployment. Placement must fail nonzero, leave
+# the foreign directory untouched, and preserve the old tree at a reported
+# sibling path.
+race_home="$tmp/race-home"
+mkdir -p "$race_home/vimfiles/keymap"
+ln -s "$repo_root/home/vim/onishi.vim" "$race_home/vimfiles/keymap/onishi.vim"
+race_out="$tmp/race-link.out"
+if DOTFILES_TEST_ADOPT_PLACE_HOOK="mkdir -p \"\$DOTFILES_TEST_ADOPT_DIR\"" \
+  HOME="$race_home" XDG_CONFIG_HOME="$race_home/.config" "$repo_root/script/link" >"$race_out" 2>&1; then
+  printf 'link reported success while the destination was raced by a directory\n' >&2
+  exit 1
+fi
+if [[ -L "$race_home/vimfiles" || ! -d "$race_home/vimfiles" ]]; then
+  printf 'raced adoption did not leave the foreign directory untouched\n' >&2
+  exit 1
+fi
+if [[ -n "$(find "$race_home/vimfiles" -name '*.dotfiles-adopt-*' -print -quit)" ]]; then
+  printf 'raced adoption nested the replacement link inside the foreign directory\n' >&2
+  exit 1
+fi
+preserved="$(find "$race_home" -maxdepth 1 -name '.vimfiles.dotfiles-adopt-old-*' -type d -print -quit)"
+if [[ -z "$preserved" || ! -L "$preserved/keymap/onishi.vim" ]]; then
+  printf 'raced adoption did not preserve the previous deployment tree\n' >&2
+  exit 1
+fi
+if ! grep -q 'preserved at' "$race_out"; then
+  printf 'raced adoption did not report the preserved deployment path\n' >&2
+  exit 1
+fi
+
+# Re-audit (dotfiles#359): the same race exists on the absent/new-deployment
+# path — a directory created between the absence check and ln -s swallows
+# the link as <dir>/<source-basename> yet the old code still printed
+# "linked" and exited 0. Placement must verify the destination itself is
+# the expected link, remove only that exact artifact, leave the foreign
+# directory untouched, and fail nonzero.
+absent_repo="$tmp/absent-repo"
+mkdir -p "$absent_repo/home/git"
+cp -R "$repo_root/script" "$absent_repo/script"
+printf '.gitconfig\tgit/gitconfig\n' > "$absent_repo/home/manifest"
+printf '[user]\n\tname = t\n' > "$absent_repo/home/git/gitconfig"
+absent_home="$tmp/absent-home"
+mkdir -p "$absent_home"
+absent_out="$tmp/absent-link.out"
+if DOTFILES_TEST_LINK_PLACE_HOOK="mkdir -p \"\$DOTFILES_TEST_LINK_TARGET\"" \
+  HOME="$absent_home" XDG_CONFIG_HOME="$absent_home/.config" \
+  "$absent_repo/script/link" >"$absent_out" 2>&1; then
+  printf 'link reported success while an absent destination was raced by a directory\n' >&2
+  exit 1
+fi
+if [[ -L "$absent_home/.gitconfig" || ! -d "$absent_home/.gitconfig" ]]; then
+  printf 'raced absent deployment did not leave the foreign directory untouched\n' >&2
+  exit 1
+fi
+if [[ -n "$(find "$absent_home" -type l -print -quit)" ]]; then
+  printf 'raced absent deployment left a nested link artifact\n' >&2
+  exit 1
+fi
+if ! grep -q 'could not be linked' "$absent_out"; then
+  printf 'raced absent deployment did not report the failure: %s\n' "$(cat "$absent_out")" >&2
+  exit 1
+fi
+
+# Manifest validation rejects nested managed destinations: a directory unit
+# owns its subtree, so `a` and `a/b` may not both be declared.
+nested_repo="$tmp/nested-repo"
+mkdir -p "$nested_repo/home/config/nvim"
+cp -R "$repo_root/script" "$nested_repo/script"
+printf '.config/nvim\tconfig/nvim\n.config/nvim/init.lua\tconfig/nvim/init.lua\n' > "$nested_repo/home/manifest"
+printf 'x\n' > "$nested_repo/home/config/nvim/init.lua"
+nested_home="$tmp/nested-home"
+mkdir -p "$nested_home"
+if HOME="$nested_home" XDG_CONFIG_HOME="$nested_home/.config" "$nested_repo/script/link" >/dev/null 2>&1; then
+  printf 'link accepted a manifest with nested destinations\n' >&2
+  exit 1
+fi
+if HOME="$nested_home" XDG_CONFIG_HOME="$nested_home/.config" "$nested_repo/script/check" >/dev/null 2>&1; then
+  printf 'check accepted a manifest with nested destinations\n' >&2
+  exit 1
+fi
+
+# Deployment-entry guard (dotfiles#375): a linked git worktree must refuse
+# to deploy into HOME unless explicitly opted in. The fixture repo needs a
+# commit before `git worktree add` can check it out.
+wt_repo="$tmp/wt-repo"
+mkdir -p "$wt_repo/home/git"
+cp -R "$repo_root/script" "$wt_repo/script"
+printf '.gitconfig\tgit/gitconfig\n' > "$wt_repo/home/manifest"
+printf '[user]\n\tname = t\n' > "$wt_repo/home/git/gitconfig"
+# Match the real repo's .gitattributes: without eol=lf a Windows autocrlf
+# checkout rewrites the manifest CRLF and every source path gains a \r.
+printf '* text=auto eol=lf\n' > "$wt_repo/.gitattributes"
+git -C "$wt_repo" init -q
+mkdir -p "$tmp/empty-hooks"
+git -C "$wt_repo" config core.hooksPath "$tmp/empty-hooks"
+git -C "$wt_repo" config user.name 'Test'
+git -C "$wt_repo" config user.email 't@example.invalid'
+git -C "$wt_repo" add -A
+git -C "$wt_repo" commit -qm init
+wt_checkout="$tmp/wt-checkout"
+git -C "$wt_repo" worktree add --detach "$wt_checkout" >/dev/null 2>&1
+wt_home="$tmp/wt-home"
+mkdir -p "$wt_home"
+if env -u DOTFILES_DEPLOY_FROM_WORKTREE HOME="$wt_home" XDG_CONFIG_HOME="$wt_home/.config" \
+  "$wt_checkout/script/link" >"$tmp/wt-link.out" 2>&1; then
+  printf 'link deployed from a linked git worktree without opt-in\n' >&2
+  exit 1
+fi
+if ! grep -q 'linked git worktree' "$tmp/wt-link.out"; then
+  printf 'worktree refusal did not explain itself: %s\n' "$(cat "$tmp/wt-link.out")" >&2
+  exit 1
+fi
+if [[ -e "$wt_home/.gitconfig" || -L "$wt_home/.gitconfig" ]]; then
+  printf 'refused worktree deployment still created managed links\n' >&2
+  exit 1
+fi
+# The explicit opt-in restores the deployment path.
+DOTFILES_DEPLOY_FROM_WORKTREE=1 HOME="$wt_home" XDG_CONFIG_HOME="$wt_home/.config" \
+  "$wt_checkout/script/link" >/dev/null
+if [[ ! -L "$wt_home/.gitconfig" ]]; then
+  printf 'opted-in worktree deployment did not link managed entries\n' >&2
+  exit 1
+fi
+
+# Counterexample (dotfiles#375): a second worker checks out a divergent
+# ticket branch inside the same repository's linked worktree. The worktree
+# must still refuse to deploy, and the primary checkout's deployment must
+# keep resolving to the primary source — the worker's edits never leak
+# into the deployment.
+git -C "$wt_checkout" checkout -qb worker-ticket
+printf '[user]\n\tname = worker\n' > "$wt_checkout/home/git/gitconfig"
+git -C "$wt_checkout" commit -qam 'ticket work' >/dev/null
+if env -u DOTFILES_DEPLOY_FROM_WORKTREE HOME="$wt_home" XDG_CONFIG_HOME="$wt_home/.config" \
+  "$wt_checkout/script/link" >"$tmp/wt-link2.out" 2>&1; then
+  printf 'diverged worktree deployed without opt-in\n' >&2
+  exit 1
+fi
+wt_home2="$tmp/wt-home2"
+mkdir -p "$wt_home2"
+HOME="$wt_home2" XDG_CONFIG_HOME="$wt_home2/.config" "$wt_repo/script/link" >/dev/null
+wt_link_target="$(readlink "$wt_home2/.gitconfig" 2>/dev/null || true)"
+case "$wt_link_target" in
+  *wt-checkout*)
+    printf 'primary deployment resolved into the worker worktree: %s\n' "$wt_link_target" >&2
+    exit 1
+    ;;
+  *wt-repo*) ;;
+  *)
+    printf 'primary deployment did not link the primary source: %s\n' "$wt_link_target" >&2
+    exit 1
+    ;;
+esac
+if ! grep -q 'name = t' "$wt_home2/.gitconfig"; then
+  printf 'deployed gitconfig does not carry the primary checkout content\n' >&2
+  exit 1
+fi
 
 # The relocated devices launcher must resolve the repository root from its
 # new home/bin depth and reach script/devices.ts.

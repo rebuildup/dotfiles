@@ -1,215 +1,621 @@
 #!/usr/bin/env python3
 """
-Bidirectional snippet sync between VS Code and Neovim (dotfiles).
+Deploy the shared snippet tree to VS Code and Cursor as directory symlinks.
 
-Source of truth: ~/.dotfiles/home/snippets/
-- VS Code: symlinks from ~/Library/Application Support/Code/User/snippets/*.json to dotfiles
-- Neovim: loads directly from ~/.dotfiles/home/snippets/ via LuaSnip
+Source of truth: <repo>/home/snippets/vscode/ — VS Code-format snippet JSON.
+There is no manifest: Neovim enumerates this directory read-only and derives
+each file's language from its stem (home/vimfiles/nvim/lua/dotfiles/
+snippets.lua), and :SnippetEdit opens the canonical file in a normal edit
+buffer. Nothing here registers, rewrites, or locks any source file
+(dotfiles#360 final contract).
 
-This script:
-1. Creates symlinks for VS Code (run once on setup)
-2. Can be used to verify sync status
+Each detected editor install gets ONE directory symlink:
+
+    <editor config root>/User/snippets -> <repo>/home/snippets/vscode
+
+An install is detected by its existing config root; roots for apps that are
+not installed are never created. Every target is preflighted before anything
+changes: a target that already is the correct link is a no-op, a real
+ directory containing only known per-file links from the previous deployment
+ is adopted, and anything else (unmanaged snippets, foreign symlinks,
+different content) is a conflict that is left untouched.
+
+Commands:
+    link     deploy (preflight all targets, then apply)
+    verify   report whether every detected target is the correct link
+
+Leftovers of the retired manifest transaction are reported with their paths
+and never deleted or restored automatically: package.json siblings
+(.lock/.txn/.tmp-*/.bak-*), vscode/*.json.new-* staging files, and adopt
+move-aside leftovers beside editor targets.
+
+Test hooks (not part of the contract):
+    SNIPPET_SYNC_SOURCE    override the deployed source directory
+    SNIPPET_SYNC_HOME      override $HOME for target resolution
+    SNIPPET_SYNC_PLATFORM  override platform detection (darwin|windows|linux|wsl)
+    SNIPPET_SYNC_APPDATA   override the Windows APPDATA root
+    SNIPPET_SYNC_TEST_FAIL_LINK   make the replacement-link creation fail
+    SNIPPET_SYNC_TEST_ADOPT_HOOK  python code evaluated between the temp
+                                  link and the old-tree move-aside
+                                  (target = `target`)
+    SNIPPET_SYNC_TEST_PLACE_HOOK  python code evaluated after the
+                                  move-aside, before the final link
+                                  (target = `target`)
+    SNIPPET_SYNC_TEST_RESTORE_FAIL  make the post-failure move-back fail
 """
 
-import json
 import os
-import sys
 import platform
+import re
+import stat
+import subprocess
+import sys
 from pathlib import Path
 
-DOTFILES_SNIPPETS = Path.home() / ".dotfiles" / "home" / "snippets"
+REPO_ROOT = Path(__file__).resolve().parents[1]
+REPO_HOME = REPO_ROOT / "home"
+SOURCE_DIR = Path(os.environ.get("SNIPPET_SYNC_SOURCE", REPO_HOME / "snippets" / "vscode"))
+HOME_DIR = Path(os.environ.get("SNIPPET_SYNC_HOME", Path.home()))
 
 
-def get_vscode_snippets_dir():
-    """Get VS Code snippets directory for current platform."""
+def _in_linked_worktree():
+    """True/False when the checkout kind is verified, None when the Git
+    probe cannot decide (git missing or erroring). A failed probe must
+    never count as permission to deploy: callers treat None as unknown
+    and refuse mutating commands unless explicitly opted in."""
+    if os.environ.get("DOTFILES_DEPLOY_FROM_WORKTREE") == "1":
+        return False
+    try:
+        gd = subprocess.run(
+            ["git", "-C", str(REPO_ROOT), "rev-parse", "--git-dir"],
+            capture_output=True, text=True, timeout=15,
+        )
+        cd = subprocess.run(
+            ["git", "-C", str(REPO_ROOT), "rev-parse", "--git-common-dir"],
+            capture_output=True, text=True, timeout=15,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if gd.returncode != 0 or cd.returncode != 0:
+        return None
+    def resolve(p):
+        p = p.strip()
+        path = Path(p)
+        if not path.is_absolute():
+            path = REPO_ROOT / path
+        return path.resolve()
+    try:
+        return resolve(gd.stdout) != resolve(cd.stdout)
+    except OSError:
+        return None
+
+# The previous deployment linked <editor>/User/snippets/<name>.json to
+# <repo>/home/snippets/<name>.json. The repo was historically checked out at
+# ~/.dotfiles, so leftovers may resolve under either root; both are proven
+# managed payloads, never user data.
+LEGACY_DIRS = {SOURCE_DIR.parent, HOME_DIR / ".dotfiles" / "home" / "snippets"}
+
+
+def _platform():
+    override = os.environ.get("SNIPPET_SYNC_PLATFORM")
+    if override:
+        return override
     system = platform.system().lower()
+    if system == "windows":
+        return "windows"
     if system == "darwin":
-        return Path.home() / "Library" / "Application Support" / "Code" / "User" / "snippets"
-    elif system == "windows":
-        return Path(os.environ.get("APPDATA", "")) / "Code" / "User" / "snippets"
-    else:  # Linux/WSL
-        # Check for Cursor first, then VS Code
-        cursor_dir = Path.home() / ".config" / "Cursor" / "User" / "snippets"
-        if cursor_dir.exists():
-            return cursor_dir
-        return Path.home() / ".config" / "Code" / "User" / "snippets"
+        return "darwin"
+    if os.environ.get("WSL_DISTRO_NAME") or "microsoft" in platform.release().lower():
+        return "wsl"
+    return "linux"
 
 
-VSCODE_SNIPPETS = get_vscode_snippets_dir()
+def _windows_appdata():
+    override = os.environ.get("SNIPPET_SYNC_APPDATA")
+    if override:
+        return Path(override)
+    appdata = os.environ.get("APPDATA")
+    if appdata:
+        return Path(appdata)
+    # WSL: ask Windows for %APPDATA% and translate the path through /mnt.
+    try:
+        out = subprocess.run(
+            ["cmd.exe", "/c", "echo", "%APPDATA%"],
+            capture_output=True, text=True, timeout=15,
+        )
+        match = re.match(r"^([A-Za-z]):[\\/](.*)$", out.stdout.strip().splitlines()[0].strip())
+        if match:
+            rest = match.group(2).replace("\\", "/")
+            return Path(f"/mnt/{match.group(1).lower()}/{rest}")
+    except (OSError, subprocess.SubprocessError, IndexError):
+        pass
+    return None
 
 
-def ensure_dirs():
-    DOTFILES_SNIPPETS.mkdir(parents=True, exist_ok=True)
-    VSCODE_SNIPPETS.mkdir(parents=True, exist_ok=True)
+def editor_targets():
+    """Yield (app label, User/snippets dir) for each detected install.
+
+    An app counts as installed when its config root already exists; the
+    User/snippets path itself is never used as the signal because creating
+    it for an absent app would manufacture configuration roots.
+    """
+    plat = _platform()
+    appdata = _windows_appdata() if plat == "windows" else None
+    candidates = []
+    if plat == "darwin":
+        base = HOME_DIR / "Library" / "Application Support"
+        candidates = [("Code", base / "Code"), ("Cursor", base / "Cursor")]
+    elif plat == "windows":
+        if appdata:
+            candidates = [("Code", appdata / "Code"), ("Cursor", appdata / "Cursor")]
+    else:  # linux / wsl — WSL manages only its own ~/.config roots; the
+        # Windows-side %APPDATA% installs belong to the Windows-native
+        # deployment (script/link.ps1), whose symlinks WSL cannot create
+        # readably (dotfiles#360 audit S4).
+        base = HOME_DIR / ".config"
+        candidates = [("Code", base / "Code"), ("Cursor", base / "Cursor")]
+    for app, root in candidates:
+        if root.is_dir():
+            yield app, root / "User" / "snippets"
 
 
-def create_vscode_symlinks():
-    """Create symlinks from VS Code snippets dir to dotfiles snippets."""
-    ensure_dirs()
-    created = 0
-    skipped = 0
-    errors = 0
-    is_windows = platform.system().lower() == "windows"
+def _entry_kind(path):
+    """Classify a directory entry: 'link', 'dir' or 'file'.
 
-    for src in DOTFILES_SNIPPETS.glob("*.json"):
-        if src.name == "package.json":
-            continue
-        dst = VSCODE_SNIPPETS / src.name
-        dst_str = str(dst)
-        src_str = str(src)
+    Windows junctions/mount points are reparse points that os.path.islink
+    does not report; they are treated as links so they must prove themselves
+    as known leftovers instead of being scanned through.
+    """
+    st = os.lstat(path)
+    if stat.S_ISLNK(st.st_mode):
+        return "link"
+    if stat.S_ISDIR(st.st_mode):
+        if getattr(st, "st_file_attributes", 0) & 0x400:
+            return "link"
+        return "dir"
+    return "file"
 
-        # Check if destination exists
-        dst_exists = os.path.lexists(dst_str) if is_windows else dst.exists()
 
-        if dst_exists:
-            # Check if it's a symlink pointing to the correct target
-            is_correct_symlink = False
-            if is_windows:
+def _resolve_link(path):
+    try:
+        target = os.readlink(path)
+    except OSError:
+        return None
+    # Windows stores absolute targets with a \\?\ prefix; strip it (and the
+    # \\?\UNC\ form) so comparisons against plain paths still match.
+    if target.startswith("\\\\?\\UNC\\"):
+        target = "\\\\" + target[8:]
+    elif target.startswith("\\\\?\\"):
+        target = target[4:]
+    if not os.path.isabs(target):
+        target = os.path.join(os.path.dirname(path), target)
+    return os.path.normcase(os.path.realpath(target))
+
+
+def _known_leftover(path, name):
+    """True when the link at path is a leftover of the per-file deployment:
+    its target is exactly <legacy snippets root>/<name>, where the name is
+    the link's own file name. Links for snippets since deleted from the repo
+    still qualify — they resolve inside the managed payload either way."""
+    if os.path.sep in name or "/" in name or name in ("", ".", ".."):
+        return False
+    resolved = _resolve_link(path)
+    if resolved is None:
+        return False
+    for legacy in LEGACY_DIRS:
+        expected = os.path.normcase(os.path.realpath(legacy / name))
+        if resolved == expected:
+            return True
+    return False
+
+
+def _dir_snapshot(target):
+    """Record the exact tree _dir_adoptable proves safe (dotfiles#360 audit
+    S1/S2, same contract as managed_dir_snapshot): returns (links, dirs)
+    where links is a sorted list of (path relative to target, raw target
+    text) for every known leftover symlink and dirs every real directory
+    relative to target including "." for target itself — or None on any
+    unmanaged entry. Relative paths let the same record verify the tree
+    after it is moved aside."""
+    links = []
+    dirs = []
+
+    def walk(d, rel):
+        try:
+            entries = list(os.scandir(d))
+        except OSError:
+            return False
+        for entry in entries:
+            kind = _entry_kind(entry.path)
+            child = entry.name if rel == "." else f"{rel}/{entry.name}"
+            if kind == "dir":
+                dirs.append(child)
+                if not walk(entry.path, child):
+                    return False
+            elif kind == "link":
+                if not _known_leftover(entry.path, entry.name):
+                    return False
                 try:
-                    target = os.readlink(dst_str)
-                    if os.path.normpath(target).replace('\\\\?\\', '') == os.path.normpath(src_str).replace('\\\\?\\', ''):
-                        is_correct_symlink = True
+                    raw = os.readlink(entry.path)
                 except OSError:
-                    pass
+                    return False
+                links.append((child, raw))
             else:
-                if dst.is_symlink() and dst.resolve() == src.resolve():
-                    is_correct_symlink = True
+                return False
+        return True
 
-            if is_correct_symlink:
-                skipped += 1
-                continue
-            else:
-                # Remove existing file/symlink and create new symlink
-                try:
-                    if os.path.lexists(dst_str):
-                        os.remove(dst_str)
-                    dst.symlink_to(src)
-                    print(f"Replaced: {dst} -> {src}")
-                    created += 1
-                except OSError as e:
-                    print(f"Error replacing {dst}: {e}")
-                    errors += 1
-                continue
+    if not walk(target, "."):
+        return None
+    dirs.append(".")
+    links.sort()
+    dirs.sort()
+    return links, dirs
+
+
+def _dir_adoptable(target):
+    """Every entry below target is a real directory or a known leftover
+    link. An unreadable or foreign entry makes the whole target a conflict."""
+    return _dir_snapshot(target) is not None
+
+
+def _same_link(target, source):
+    resolved = _resolve_link(target)
+    return resolved is not None and resolved == os.path.normcase(os.path.realpath(source))
+
+
+def _plan(src, dst):
+    """Classify one target without touching it."""
+    if os.path.islink(dst):
+        if _same_link(dst, src):
+            return "ok", "already linked"
+        return "conflict", f"symlink points elsewhere (expected {src})"
+    if not os.path.lexists(dst):
+        return "link", "absent"
+    kind = _entry_kind(dst)
+    if kind == "link":
+        return "conflict", "reparse point where the snippet directory belongs"
+    if kind == "dir":
+        if _dir_adoptable(dst):
+            return "adopt", "directory holds only known managed links"
+        return "conflict", "directory contains unmanaged snippets or links"
+    return "conflict", "a non-directory file occupies the snippets path"
+
+
+def _tree_matches(root, snapshot):
+    """True when the tree at root is exactly the recorded snapshot: every
+    recorded directory exists as a real directory, every recorded link is
+    still a link with the same raw target, and no extra entries exist.
+    Used to prove a moved-aside backup is still the old deployment before
+    it is deleted (dotfiles#360 re-audit)."""
+    links, dirs = snapshot
+    found_dirs = set()
+    found_links = {}
+
+    def walk(d, rel):
         try:
-            dst.symlink_to(src)
-            print(f"Linked: {dst} -> {src}")
-            created += 1
-        except OSError as e:
-            print(f"Error linking {dst}: {e}")
-            errors += 1
+            entries = list(os.scandir(d))
+        except OSError:
+            return False
+        for entry in entries:
+            kind = _entry_kind(entry.path)
+            child = entry.name if rel == "." else f"{rel}/{entry.name}"
+            if kind == "dir":
+                found_dirs.add(child)
+                if not walk(entry.path, child):
+                    return False
+            elif kind == "link":
+                try:
+                    found_links[child] = os.readlink(entry.path)
+                except OSError:
+                    return False
+            else:
+                return False
+        return True
 
-    print(f"Created: {created}, Skipped: {skipped}, Errors: {errors}")
-    return errors == 0
+    if not walk(root, "."):
+        return False
+    found_dirs.add(".")
+    return found_dirs == set(dirs) and found_links == dict(links)
 
 
-def verify_sync():
-    """Verify that VS Code snippets match dotfiles."""
-    ensure_dirs()
-    ok = True
-    is_windows = platform.system().lower() == "windows"
+def _move_aside(dst, snapshot):
+    """Rename the recorded old deployment to a unique sibling backup path
+    BEFORE the replacement link is placed (dotfiles#360 re-audit). The old
+    tree is never deleted up front and never recreated entry-by-entry, so
+    a failure at any later step can restore it with a single atomic
+    rename. Returns (backup, error): backup is the preserved path whenever
+    the tree was moved (even when the move itself failed verification),
+    error is None on success."""
+    backup = None
+    for attempt in range(100):
+        candidate = dst.parent / f".{dst.name}.dotfiles-adopt-old-{os.getpid()}-{attempt}"
+        if not os.path.lexists(candidate):
+            backup = candidate
+            break
+    if backup is None:
+        return None, "no unique backup path available"
+    try:
+        os.rename(dst, backup)
+    except OSError as exc:
+        return None, f"could not preserve old deployment: {exc}"
+    if not _tree_matches(backup, snapshot):
+        # The moved tree does not match what was recorded; put it back and
+        # refuse rather than preserve a tree we cannot account for.
+        try:
+            os.rename(backup, dst)
+            return None, "moved tree did not match the recorded snapshot; restored"
+        except OSError:
+            return backup, ("moved tree did not match the recorded snapshot "
+                            "and could not be restored")
+    return backup, None
 
-    for src in DOTFILES_SNIPPETS.glob("*.json"):
-        if src.name == "package.json":
-            continue
-        dst = VSCODE_SNIPPETS / src.name
-        dst_str = str(dst)
-        src_str = str(src)
 
-        if is_windows:
-            # On Windows, use os.readlink() to detect symlinks (os.path.islink() is unreliable)
+def _restore_moved(backup, dst):
+    """Move the preserved old deployment back to dst. Returns True on
+    success; on failure the caller must report the preserved path so the
+    old deployment stays recoverable (dotfiles#360 re-audit)."""
+    if os.environ.get("SNIPPET_SYNC_TEST_RESTORE_FAIL"):
+        return False
+    # Never rename over an occupied dst: on POSIX a rename onto an existing
+    # empty directory would silently replace it, losing the foreign entry.
+    if os.path.lexists(dst):
+        return False
+    try:
+        os.rename(backup, dst)
+        return True
+    except OSError:
+        return False
+
+
+def _retire_backup(backup, snapshot):
+    """Delete exactly the snapshot-recorded entries from the moved-aside
+    backup — never a recursive delete (dotfiles#360 re-audit): an
+    unrecorded file written into the backup after the match check must
+    survive. Each link is removed only while it still is the recorded
+    link with the same raw target, directories only via os.rmdir which
+    refuses anything not empty, deepest first, the backup root last.
+    Returns True only when the backup is fully gone."""
+    links, dirs = snapshot
+    # Verify every recorded link before deleting any, so a mismatch never
+    # leaves a half-retired backup.
+    for rel, raw in links:
+        path = backup / rel
+        try:
+            if not (os.path.islink(path) and os.readlink(path) == raw):
+                return False
+        except OSError:
+            return False
+    for rel, raw in links:
+        path = backup / rel
+        try:
+            if not (os.path.islink(path) and os.readlink(path) == raw):
+                return False
+            os.remove(path)
+        except OSError:
+            return False
+    for rel in sorted((d for d in dirs if d != "."),
+                      key=lambda s: s.count("/"), reverse=True):
+        try:
+            os.rmdir(backup / rel)
+        except OSError:
+            return False
+    try:
+        os.rmdir(backup)
+    except OSError:
+        return False
+    return True
+
+
+def _read_through(dst):
+    """Real I/O through the deployed link: an unreadable link is not a
+    successful deployment (same contract as link.ps1's probe)."""
+    try:
+        os.listdir(dst)
+        return True
+    except OSError:
+        return False
+
+
+def _fail_adoption(dst, tmp, backup, reason):
+    """Shared failure path for adoption: remove the temp link, move the
+    preserved old deployment back when possible, and report the preserved
+    location when it is not — the old deployment must stay recoverable
+    (dotfiles#360 re-audit)."""
+    _remove_quiet(tmp)
+    if backup is not None and os.path.lexists(backup):
+        if _restore_moved(backup, dst):
+            return False, f"{reason}; old deployment restored"
+        return False, (
+            f"{reason}; old deployment preserved at {backup} "
+            "(move it back manually to recover)"
+        )
+    return False, reason
+
+
+def _apply(src, dst, action):
+    dst = Path(dst)
+    if action == "adopt":
+        snapshot = _dir_snapshot(dst)
+        if snapshot is None:
+            return False, "target is not adoptable; left untouched"
+        # The replacement link is created BEFORE anything is moved, so a
+        # permission failure leaves the old deployment fully intact
+        # (dotfiles#360 audit S1).
+        tmp = dst.parent / f".{dst.name}.dotfiles-adopt-{os.getpid()}-{id(dst):x}"
+        hook = os.environ.get("SNIPPET_SYNC_TEST_FAIL_LINK")
+        if hook:
+            return False, f"symlink failed: {hook}"
+        try:
+            os.symlink(src, tmp, target_is_directory=True)
+        except OSError as exc:
+            return False, f"symlink failed: {exc}"
+        inject = os.environ.get("SNIPPET_SYNC_TEST_ADOPT_HOOK")
+        if inject:
             try:
-                target = os.readlink(dst_str)
-                is_symlink = True
-            except FileNotFoundError:
-                print(f"Missing: {dst}")
-                ok = False
-                continue
-            except OSError:
-                is_symlink = False
-
-            if is_symlink:
-                try:
-                    # On Windows, realpath may fail for symlinks with absolute paths
-                    # Just verify the symlink target matches expected pattern
-                    target = os.readlink(dst_str)
-                    expected_target = str(src.resolve())
-                    # Normalize paths for comparison (handle forward/backward slashes, \\?\ prefix)
-                    target_norm = os.path.normpath(target).replace('\\\\?\\', '')
-                    expected_norm = os.path.normpath(expected_target).replace('\\\\?\\', '')
-                    if target_norm != expected_norm:
-                        print(f"Wrong target: {dst} -> {target} (expected {expected_target})")
-                        ok = False
-                except OSError as e:
-                    print(f"Error reading symlink: {dst} ({e})")
-                    ok = False
-            else:
-                # Compare content for regular files
-                with open(src_str, encoding='utf-8') as f1, open(dst_str, encoding='utf-8') as f2:
-                    if f1.read() != f2.read():
-                        print(f"Content differs: {dst}")
-                        ok = False
-        else:
-            # Unix-like: use pathlib
-            if not dst.exists():
-                print(f"Missing: {dst}")
-                ok = False
-            elif dst.is_symlink():
-                if dst.resolve() != src.resolve():
-                    print(f"Wrong target: {dst} -> {dst.resolve()} (expected {src})")
-                    ok = False
-            else:
-                with open(src, encoding='utf-8') as f1, open(dst, encoding='utf-8') as f2:
-                    if f1.read() != f2.read():
-                        print(f"Content differs: {dst}")
-                        ok = False
-
-    if ok:
-        print("All snippets in sync")
-    return ok
-
-
-def sync_vscode_to_dotfiles():
-    """Copy snippets from VS Code to dotfiles (for initial migration)."""
-    ensure_dirs()
-    copied = 0
-    for src in VSCODE_SNIPPETS.glob("*.json"):
-        dst = DOTFILES_SNIPPETS / src.name
+                exec(inject, {"os": os, "Path": Path, "target": dst})
+            except Exception:
+                pass
+        # Re-snapshot: the recorded tree must be unchanged since planning,
+        # otherwise a foreign entry could be moved aside or deleted.
+        if _dir_snapshot(dst) != snapshot:
+            return _fail_adoption(dst, tmp, None,
+                                  "target changed during adoption")
+        # Preserve the old deployment by atomic rename BEFORE placing the
+        # link — no delete-then-recreate window, no entry-by-entry restore
+        # that can partially fail (dotfiles#360 re-audit).
+        backup, move_error = _move_aside(dst, snapshot)
+        if move_error is not None:
+            return _fail_adoption(dst, tmp, backup, move_error)
+        place = os.environ.get("SNIPPET_SYNC_TEST_PLACE_HOOK")
+        if place:
+            try:
+                exec(place, {"os": os, "Path": Path, "target": dst})
+            except Exception:
+                pass
         try:
-            with open(src, encoding='utf-8') as f:
-                content = f.read()
-            # Validate JSON
-            json.loads(content)
-            with open(dst, 'w', encoding='utf-8') as f:
-                f.write(content)
-            print(f"Copied: {src} -> {dst}")
-            copied += 1
-        except json.JSONDecodeError as e:
-            print(f"Invalid JSON in {src}: {e}")
-        except OSError as e:
-            print(f"Error copying {src}: {e}")
-    print(f"Copied {copied} snippet files")
-    return copied > 0
+            # os.symlink fails when dst exists, so a foreign entry that
+            # appeared after the move-aside can never be nested into or
+            # overwritten.
+            os.symlink(src, dst, target_is_directory=True)
+        except OSError as exc:
+            return _fail_adoption(dst, tmp, backup,
+                                  f"placement failed: {exc}")
+        _remove_quiet(tmp)
+        if not _read_through(dst):
+            _remove_quiet(dst)
+            return _fail_adoption(dst, tmp, backup,
+                                  "link created but cannot be read through")
+        # Success: retire the preserved tree entry-by-entry, never by
+        # recursive delete — anything unrecorded that appeared in the
+        # backup survives and the backup stays at its reported path
+        # (dotfiles#360 re-audit).
+        if _retire_backup(backup, snapshot):
+            pass
+        else:
+            print(f"notice: preserved old deployment at {backup} "
+                  "(unrecorded or changed content; not deleted)",
+                  file=sys.stderr)
+        return True, "linked"
+
+    try:
+        os.makedirs(os.path.dirname(dst), exist_ok=True)
+        if os.environ.get("SNIPPET_SYNC_TEST_FAIL_LINK"):
+            raise OSError(os.environ["SNIPPET_SYNC_TEST_FAIL_LINK"])
+        os.symlink(src, dst, target_is_directory=True)
+    except OSError as exc:
+        return False, f"symlink failed: {exc}"
+    if not _read_through(dst):
+        _remove_quiet(dst)
+        return False, "link created but cannot be read through"
+    return True, "linked"
+
+
+def _remove_quiet(path):
+    try:
+        os.remove(path)
+    except OSError:
+        pass
+
+
+def _legacy_artifacts():
+    """Paths left behind by the retired manifest transaction, reported but
+    never touched: package.json siblings the old writer could leave
+    (.lock, .txn journal, .tmp-*/.bak-* siblings), vscode/*.json.new-*
+    staging files, and adopt move-aside leftovers beside each editor
+    target."""
+    found = []
+    pkg_dir = SOURCE_DIR.parent
+    found.extend(sorted(pkg_dir.glob("package.json.*")))
+    found.extend(sorted(SOURCE_DIR.glob("*.json.new-*")))
+    for _, dst in editor_targets():
+        try:
+            found.extend(sorted(Path(dst).parent.glob(".*.dotfiles-adopt*")))
+        except OSError:
+            pass
+    return found
 
 
 def main():
-    if len(sys.argv) < 2:
-        print("Usage: snippet-sync.py {link|verify|import}")
-        sys.exit(1)
-
+    if len(sys.argv) < 2 or sys.argv[1] not in ("link", "verify"):
+        print("Usage: snippet-sync.py {link|verify}", file=sys.stderr)
+        sys.exit(2)
     cmd = sys.argv[1]
-    if cmd == "link":
-        ok = create_vscode_symlinks()
-        sys.exit(0 if ok else 1)
-    elif cmd == "verify":
-        ok = verify_sync()
-        sys.exit(0 if ok else 1)
-    elif cmd == "import":
-        ok = sync_vscode_to_dotfiles()
-        sys.exit(0 if ok else 1)
-    else:
-        print(f"Unknown command: {cmd}")
-        sys.exit(1)
+
+    worktree = _in_linked_worktree()
+    if worktree is None and cmd == "link":
+        # The checkout kind could not be verified (git unavailable or
+        # probe failed). Deployment is mutating, so fail closed: only an
+        # explicit opt-in may proceed from an unverified checkout.
+        print(
+            f"refusing to deploy snippets: cannot verify checkout kind ({REPO_ROOT}); "
+            "run from the primary deployment clone or set DOTFILES_DEPLOY_FROM_WORKTREE=1",
+            file=sys.stderr,
+        )
+        return 1
+    if worktree is None:
+        print("notice: cannot verify checkout kind; verify compares this checkout's payload")
+    elif worktree:
+        if cmd == "link":
+            print(
+                f"refusing to deploy snippets from a linked git worktree ({REPO_ROOT}); "
+                "run from the primary deployment clone or set DOTFILES_DEPLOY_FROM_WORKTREE=1",
+                file=sys.stderr,
+            )
+            return 1
+        print("notice: linked git worktree detected; link mode will refuse without DOTFILES_DEPLOY_FROM_WORKTREE=1")
+
+    if not SOURCE_DIR.is_dir():
+        # A repository without the snippet payload skips the step entirely
+        # (same gate as script/link.ps1); it is not a deployment failure.
+        print("snippet payload absent; nothing to do")
+        return 0
+
+    for artifact in _legacy_artifacts():
+        print(f"artifact  preserved    {artifact}")
+
+    if worktree and cmd == "verify":
+        # Live snippet links resolve into the primary deployment checkout,
+        # not this worktree, so deployment-state comparison would report
+        # false drift (dotfiles#375). Only the artifact report above is
+        # meaningful here.
+        return 0
+
+    src = str(SOURCE_DIR)
+    targets = list(editor_targets())
+    if not targets:
+        # No editor install means there is nothing to deploy or verify —
+        # not a failure (same contract as before the manifest was retired).
+        print("no VS Code/Cursor install detected; nothing to do")
+        return 0
+
+    plans = []
+    failed = False
+    for app, dst in targets:
+        dst = str(dst)
+        action, detail = _plan(src, dst)
+        plans.append((app, dst, action, detail))
+        if action == "conflict":
+            failed = True
+
+    for app, dst, action, detail in plans:
+        print(f"{action:9} {app:15} {dst}  ({detail})")
+
+    if cmd == "verify":
+        return 1 if failed or any(a != "ok" for _, _, a, _ in plans) else 0
+    if failed:
+        print("conflicts found; nothing was changed", file=sys.stderr)
+        return 1
+
+    status = 0
+    for app, dst, action, _ in plans:
+        if action == "ok":
+            continue
+        ok, detail = _apply(src, dst, action)
+        print(f"{'linked' if ok else 'error':9} {app:15} {dst}  ({detail})")
+        if not ok:
+            status = 1
+    return status
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())

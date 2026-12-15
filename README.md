@@ -52,7 +52,8 @@ pwsh -NoProfile -File script/link.ps1 -Apply   # target が存在しない entry
 - symlink 権限が無い場合 (Developer Mode / 管理者が必要) は copy にフォールバックせず `error` を報告する。
 - symlink entry は git index (mode 120000) から読む。`core.symlinks=false` では plain file として checkout されるため。
 - symlink entry の target は directory (agent submodule unit の `.dsh` など) と file (sibling alias の `home/bin/antigravity` -> `agy` など) の両方を扱う。相対 target は `home/` ではなく symlink 自身の directory から解決する。
-- 未初期化 submodule の unit (`.dsh`) と POSIX 専用 entry (`.local/bin/agent`, `.claude/statusline-command.sh`) は理由付きで skip する。Windows の agent は `script/agent.ps1` と `agent shortcuts create` を使う。
+- manifest で source が directory の entry (`vimfiles`, `.config/nvim`, `AppData/Local/nvim`, `.config/agy`) は directory 単位の symlink 1 本として配備する。旧 per-file 配備の leftover link だけを含む実 directory は `home/manifest.retired` を証拠に adopt し、unmanaged content を含む directory は conflict として触らない (ADR-0028)。
+- 未初期化 submodule の unit (`.dsh`) と POSIX 専用 entry (`.local/bin/agent`, `.claude/statusline-command.sh`, `.config/nvim`, `.vimrc`) は理由付きで skip する。Windows の agent は `script/agent.ps1` と `agent shortcuts create` を使う。
 - checkout は LF 前提。`.gitattributes` が text file を LF で checkout する (Windows の `*.cmd` だけ CRLF)。CRLF のままだと POSIX 側の `script/link` / `script/check` が `home/manifest` の全 entry を "source missing" として扱い、link も check も何もできない。
 
 ### Direct dotfiles recovery
@@ -99,7 +100,7 @@ git submodule status --recursive
 ## Principles
 
 - Keep only configuration that I actually use or need to reproduce.
-- `home/` groups managed sources by responsibility; `home/manifest` maps each `$HOME` destination to its source, and managed files are linked individually into the real home directory. An entry may be a regular file or a symlink into an agent submodule.
+- `home/` groups managed sources by responsibility; `home/manifest` maps each `$HOME` destination to its source. A file source is linked individually; a directory source is deployed as one directory symlink (ADR-0028). An entry may be a regular file or a symlink into an agent submodule.
 - Linking is idempotent and non-destructive. `script/link` never overwrites unmanaged targets; `script/bootstrap` only adopts known legacy Git targets after preserving backups and migrating user-owned state.
 - Secret values are not Git state. The self-hosted Infisical instance at `https://secrets.rebuildup.dev` is the canonical secret source of truth.
 - Prefer process-scoped `infisical run` injection over global exports or persistent plaintext `.env` files.
@@ -116,7 +117,7 @@ git submodule status --recursive
 ├── config/
 │   ├── infisical.sh      # non-secret self-host site/API/project metadata
 │   └── agent-init.bash   # interactive-shell delegation to a provider entrypoint
-├── agents/               # pinned private agent-config submodules
+├── agent-config/               # pinned private agent-config submodules
 │   ├── claude/
 │   ├── codex/
 │   └── opencode/
@@ -161,18 +162,18 @@ Personal placement defaults are maintained in [workspace-policy.md](home/config/
 
 ## Agent configuration
 
-Global Claude Code, Codex, and OpenCode repositories are pinned as sibling submodules under `agents/`. A fresh clone does not need `--recurse-submodules`: `script/bootstrap` authenticates GitHub, stores the GitHub credential helper in machine-local `~/.gitconfig.local`, links the stable global Git config, then initializes the exact commits recorded by the parent repository.
+Global Claude Code, Codex, and OpenCode repositories are pinned as sibling submodules under `agent-config/`. A fresh clone does not need `--recurse-submodules`: `script/bootstrap` authenticates GitHub, stores the GitHub credential helper in machine-local `~/.gitconfig.local`, links the stable global Git config, then initializes the exact commits recorded by the parent repository.
 
-The Claude submodule is **active**: `home/.claude/settings.json` is a tracked symlink into `agents/claude/settings.json`, and `script/link` publishes it at `~/.claude/settings.json`. `home/` therefore contains both regular managed files and symlinks into the agent submodules, and `script/link` / `script/check` traverse both.
+The Claude submodule is **active**: `home/.claude/settings.json` is a tracked symlink into `agent-config/claude/settings.json`, and `script/link` publishes it at `~/.claude/settings.json`. `home/` therefore contains both regular managed files and symlinks into the agent submodules, and `script/link` / `script/check` traverse both.
 
-`~/.claude/settings.json` is generated, not a symlink: `script/claude-settings.ts` composes the shared `agents/claude/settings.json` with the machine-local overlay at `~/.config/dotfiles/claude/settings.local.json` (Herdr's hook lives there). Live-only values are imported into the overlay and the previous file is backed up before regeneration. See ADR-0010.
+`~/.claude/settings.json` is generated, not a symlink: `script/claude-settings.ts` composes the shared `agent-config/claude/settings.json` with the machine-local overlay at `~/.config/dotfiles/claude/settings.local.json` (Herdr's hook lives there). Live-only values are imported into the overlay and the previous file is backed up before regeneration. See ADR-0010.
 
 The Codex and OpenCode submodules are fetched but **not yet linked into active agent config paths**. Each remaining child repository must first be made cross-platform. Activation before that cleanup would make the same dotfiles commit behave differently across operating systems.
 
 The composition is:
 
 ```text
-agents/
+agent-config/
 ├── common/      # future shared global instructions / Agent Skills
 ├── claude/      # Claude-specific settings
 ├── codex/       # Codex-specific settings
@@ -233,6 +234,21 @@ Historical ciphertext remains in Git history. Migrated credentials should be rot
 
 ## Add a dotfile
 
+`~/.dotfiles` is the production deployment checkout: running apps, managed
+symlinks, and guard rules read it directly, so ticket development must not
+switch its branch. Develop in a linked git worktree instead:
+
+```bash
+git -C ~/.dotfiles worktree add ~/Desktop/dotfiles-<issue> -b <issue> release-0-2-0
+cd ~/Desktop/dotfiles-<issue>
+```
+
+Deployment entries (`script/link`, `script/bootstrap`, `script/link.ps1`,
+`script/snippet-sync.py link`, `script/claude-settings.ts compose`) refuse
+to run from a linked worktree unless `DOTFILES_DEPLOY_FROM_WORKTREE=1` is
+set explicitly (ADR-0032). Verification against fixture HOMEs
+(`script/test`, `script/test-workflow`) is unaffected.
+
 Place the source at the same relative path under `home/` that it should have below `$HOME`, then run:
 
 ```bash
@@ -259,8 +275,8 @@ entry point; the configuration itself lives once under `home/vimfiles/`:
 
 - `~/vimfiles/shared/base.vim` — the single source of truth for both editors (encoding, `~/.cache/vim` backup/swap/undo, display, folding, search, indent, statusline, `list`, window/tab/normal/insert/visual mappings, transparent background).
 - `~/vimfiles/keymap/onishi.vim` — 大西配列 key placement; sourced last from `base.vim` so it overrides the defaults above.
-- `~/vimfiles/nvim/init.lua` — the canonical Neovim config. `home/config/nvim/init.lua` serves both `~/.config/nvim/init.lua` (POSIX) and `%LOCALAPPDATA%\nvim\init.lua` (Windows) via `home/manifest` of that file.
-- Entry points: `home/manifest` maps `~/.vimrc` → `home/vim/posix-vimrc` on macOS/WSL and `%LOCALAPPDATA%\Programs\Vim\_vimrc` / `%LOCALAPPDATA%\nvim\init.lua` at their real Windows locations (`home/vim/windows-vimrc`, `home/config/nvim/`). `managed_is_platform_owned` in `script/lib/managed-targets.sh` skips `AppData/*` destinations on POSIX and `script/link.ps1` keeps its own POSIX-only skip list; skipped sources are never deleted.
+- `~/vimfiles/nvim/init.lua` — the canonical Neovim config. `home/config/nvim/init.lua` is a thin entry that sources it; the whole `home/config/nvim/` directory deploys as one unit to `~/.config/nvim` (POSIX) and `%LOCALAPPDATA%\nvim` (Windows) via `home/manifest`, carrying `lazy-lock.json` with it. `lazy-lock.json` is the single canonical plugin lock: lazy.nvim may rewrite it through the directory link at runtime, and updates are adopted by committing the changed file — never maintain per-OS copies (ADR-0028).
+- Entry points: `home/manifest` maps `~/.vimrc` → `home/vim/posix-vimrc` on macOS/WSL and `%LOCALAPPDATA%\Programs\Vim\_vimrc` at its real Windows location (`home/vim/windows-vimrc`); `~/vimfiles` itself is a directory unit on both OSes. `managed_is_platform_owned` in `script/lib/managed-targets.sh` skips `AppData/*` destinations on POSIX and `script/link.ps1` keeps its own POSIX-only skip list; skipped sources are never deleted.
 
 `set background=transparent` is rejected with E474 by both Vim and Neovim, so transparency is applied as `guibg=NONE` on `Normal` / `NormalNC` / `SignColumn` / `EndOfBuffer`, re-applied on `ColorScheme`.
 
@@ -280,6 +296,12 @@ entry point; the configuration itself lives once under `home/vimfiles/`:
 - [`ADR-0024`](docs/adr/ADR-0024.md) — boundary between dotfiles and the independent global development-rules enforcement tool
 - [`ADR-0025`](docs/adr/ADR-0025.md) — responsibility-grouped `home/` sources with manifest-driven `$HOME` mapping
 - [`ADR-0026`](docs/adr/ADR-0026.md) — guard adoption contract: config dir, rule roots, and hook activation
+- [`ADR-0027`](docs/adr/ADR-0027.md) — preservation boundary for user-level state during unattended recovery
+- [`ADR-0028`](docs/adr/ADR-0028.md) — directory-unit deployment for settings-only directories with `home/manifest.retired` adoption proof
+- [`ADR-0029`](docs/adr/ADR-0029.md) — VS Code/Cursor snippet deployment as one directory symlink per editor
+- [`ADR-0030`](docs/adr/ADR-0030.md) — agent-config submodule root rename (`agents/` → `agent-config/`)
+- [`ADR-0031`](docs/adr/ADR-0031.md) — failure-safe directory adoption and native read-through verification
+- [`ADR-0032`](docs/adr/ADR-0032.md) — deployment checkout ownership: `~/.dotfiles` is production-only, worktrees never deploy
 - [`dotfiles survey`](docs/research/dotfiles-survey.md)
 
 ### デバイスへの SSH / Herdr 接続

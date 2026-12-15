@@ -65,7 +65,7 @@ $PosixOnly = @{
     '.local/bin/place'              = 'POSIX bash launcher; on Windows run `bun ~/.dotfiles/script/placement.ts`'
     '.claude/statusline-command.sh' = 'bash status line renderer; not wired for Windows-native Claude Code'
     '.vimrc'                        = 'POSIX Vim entry point; Windows uses %LOCALAPPDATA%\Programs\Vim\_vimrc'
-    '.config/nvim/init.lua'         = 'POSIX Neovim entry point; Windows uses %LOCALAPPDATA%\nvim\init.lua'
+    '.config/nvim'                  = 'POSIX Neovim config root; Windows uses %LOCALAPPDATA%\nvim'
 }
 
 $SourceRoot = Join-Path $RepoRoot 'home'
@@ -94,6 +94,37 @@ if (-not $gitOk) {
 foreach ($line in $indexLines) {
     $meta, $path = $line -split "`t", 2
     $indexModes[$path] = ($meta -split ' ')[0]
+}
+
+# Deployment-entry guard (dotfiles#375): ~/.dotfiles is the production
+# checkout that running configuration reads directly; linked git worktrees
+# are for ticket development and must not rewrite the live deployment.
+# git-dir differing from git-common-dir marks a linked worktree;
+# DOTFILES_DEPLOY_FROM_WORKTREE=1 is the explicit opt-in. Plan mode stays
+# read-only and only prints a notice.
+function Test-LinkedWorktree {
+    try {
+        $gd = @(& git -C $RepoRoot rev-parse --git-dir 2>$null)
+        $cd = @(& git -C $RepoRoot rev-parse --git-common-dir 2>$null)
+        if ($LASTEXITCODE -ne 0 -or -not $gd -or -not $cd) { return $false }
+        $resolve = {
+            param($p)
+            if (-not [System.IO.Path]::IsPathRooted($p)) { $p = Join-Path $RepoRoot $p }
+            [System.IO.Path]::GetFullPath($p)
+        }
+        $gdPath = & $resolve $gd[0]
+        $cdPath = & $resolve $cd[0]
+        return (-not $gdPath.Equals($cdPath, [System.StringComparison]::OrdinalIgnoreCase))
+    }
+    catch { return $false }
+}
+
+if ((Test-LinkedWorktree) -and ($env:DOTFILES_DEPLOY_FROM_WORKTREE -ne '1')) {
+    if ($Apply) {
+        [Console]::Error.WriteLine("refusing to deploy from a linked git worktree ($RepoRoot); run from the primary deployment clone or set DOTFILES_DEPLOY_FROM_WORKTREE=1")
+        exit 1
+    }
+    Write-Host 'notice     linked git worktree detected; -Apply will refuse without DOTFILES_DEPLOY_FROM_WORKTREE=1'
 }
 
 # A relative path is safe only when every component is an ordinary name:
@@ -168,12 +199,41 @@ if ($entries.Count -eq 0) {
     exit 1
 }
 
+# A directory unit owns its whole destination subtree: no managed destination
+# may nest inside another (same contract as managed_validate in
+# script/lib/managed-targets.sh).
+foreach ($entry in $entries) {
+    foreach ($other in $entries) {
+        if ($entry -eq $other) { continue }
+        if ($entry.Relative.StartsWith("$($other.Relative)/") -or $other.Relative.StartsWith("$($entry.Relative)/")) {
+            [Console]::Error.WriteLine("manifest: destination '$($entry.Relative)' nests with '$($other.Relative)'")
+            exit 1
+        }
+    }
+}
+
+# home/manifest.retired lists destinations managed by earlier manifest
+# revisions. Nothing here is linked; the map only proves that leftover
+# symlinks inside a directory unit are dotfiles-managed before the directory
+# is adopted (same contract as managed_retired_src in
+# script/lib/managed-targets.sh).
+$retiredSources = @{}
+$retiredPath = Join-Path $SourceRoot 'manifest.retired'
+if (Test-Path -LiteralPath $retiredPath) {
+    foreach ($line in (Get-Content -LiteralPath $retiredPath)) {
+        if (-not $line -or $line.StartsWith('#')) { continue }
+        $parts = $line -split "`t"
+        if ($parts.Count -ne 2 -or -not $parts[0] -or -not $parts[1]) { continue }
+        $retiredSources[$parts[0] -replace '\\', '/'] = $parts[1]
+    }
+}
+
 $results = [System.Collections.Generic.List[object]]::new()
 
 function Add-Result {
-    param([string]$State, [string]$Relative, [string]$Detail = '', [string]$Source = '', [bool]$IsDirectory = $false, [string]$LinkTarget = '')
+    param([string]$State, [string]$Relative, [string]$Detail = '', [string]$Source = '', [bool]$IsDirectory = $false, [string]$LinkTarget = '', $Snapshot = $null)
     $results.Add([pscustomobject]@{
-            State = $State; Relative = $Relative; Detail = $Detail; Source = $Source; IsDirectory = $IsDirectory; LinkTarget = $LinkTarget
+            State = $State; Relative = $Relative; Detail = $Detail; Source = $Source; IsDirectory = $IsDirectory; LinkTarget = $LinkTarget; Snapshot = $Snapshot
         })
 }
 
@@ -192,6 +252,197 @@ function Test-OldManagedSource {
     $normalize = { param($p) [System.IO.Path]::GetFullPath($p).TrimEnd('\').ToLowerInvariant() }
     $expected = & $normalize (Join-Path $SourceRoot ($Relative -replace '/', '\'))
     return ((& $normalize $Actual) -eq $expected)
+}
+
+# The agents/ -> agent-config/ rename (dotfiles#361): links created before
+# the rename resolve into <repo>/agents/<unit>; the same unit now lives at
+# <repo>/agent-config/<unit>. Only links inside this repo whose path
+# differs solely by that first segment are provably ours — anything else
+# stays a conflict.
+function Test-LegacyAgentConfigSource {
+    param([string]$Actual, [string]$Expected)
+    $normalize = { param($p) [System.IO.Path]::GetFullPath($p).TrimEnd('\').ToLowerInvariant() }
+    $a = & $normalize $Actual
+    $e = & $normalize $Expected
+    $legacyRoot = (& $normalize (Join-Path $RepoRoot 'agents')) + '\'
+    $currentRoot = & $normalize (Join-Path $RepoRoot 'agent-config')
+    if (-not $a.StartsWith($legacyRoot, [System.StringComparison]::Ordinal)) { return $false }
+    return ($currentRoot + '\' + $a.Substring($legacyRoot.Length)) -eq $e
+}
+
+# True only when the link at $Actual is a provably dotfiles-managed leftover
+# for destination-relative path $Relative (same contract as
+# managed_is_known_leftover in script/lib/managed-targets.sh): the path must
+# be a retired managed destination, and the link must resolve to either the
+# pre-manifest mirror source home/<dest> or the retired managed source.
+function Test-KnownLeftover {
+    param([string]$Actual, [string]$Relative)
+    if (-not $retiredSources.ContainsKey($Relative)) { return $false }
+    $normalize = { param($p) [System.IO.Path]::GetFullPath($p).TrimEnd('\').ToLowerInvariant() }
+    $canonical = & $normalize $Actual
+    $mirror = & $normalize (Join-Path $SourceRoot ($Relative -replace '/', '\'))
+    if ($canonical -eq $mirror) { return $true }
+    $retired = & $normalize (Join-Path $SourceRoot (($retiredSources[$Relative]) -replace '/', '\'))
+    return ($canonical -eq $retired)
+}
+
+# Record the exact tree an adoptable directory holds, same contract as
+# managed_dir_snapshot in script/lib/managed-targets.sh: every entry must be
+# a real directory or a symlink that is a known managed leftover for its
+# destination-relative path under $HomeDir. Returns $null on any unmanaged
+# entry; otherwise a snapshot object with Links (path + raw target text, for
+# exact re-verification and restore) and Dirs (every real directory including
+# $Dir itself, for deepest-first rmdir).
+function Get-DirAdoptionSnapshot {
+    param([string]$Dir, [string]$HomeDir)
+    $homeFull = [System.IO.Path]::GetFullPath($HomeDir).TrimEnd('\')
+    $links = [System.Collections.Generic.List[object]]::new()
+    $dirs = [System.Collections.Generic.List[string]]::new()
+    foreach ($item in (Get-ChildItem -LiteralPath $Dir -Recurse -Force)) {
+        if ($item.PSIsContainer -and -not $item.LinkType) {
+            $dirs.Add($item.FullName)
+            continue
+        }
+        if ($item.LinkType -ne 'SymbolicLink') { return $null }
+        $raw = [string]($item.Target | Select-Object -First 1)
+        if (-not $raw) { return $null }
+        $actual = $raw
+        if (-not [System.IO.Path]::IsPathRooted($actual)) { $actual = Join-Path (Split-Path -Parent $item.FullName) $actual }
+        if (-not $item.FullName.StartsWith($homeFull, [System.StringComparison]::OrdinalIgnoreCase)) { return $null }
+        $rel = $item.FullName.Substring($homeFull.Length).TrimStart('\', '/') -replace '\\', '/'
+        if (-not (Test-KnownLeftover -Actual $actual -Relative $rel)) { return $null }
+        $links.Add([pscustomobject]@{ Path = $item.FullName; Target = $raw })
+    }
+    $dirs.Add($Dir)
+    return [pscustomobject]@{ Links = $links; Dirs = $dirs }
+}
+
+# Stable serialization of a snapshot for change detection between plan and
+# apply (same contract as the snapshot comparison in managed_dir_adopt).
+function ConvertTo-AdoptionKey {
+    param($Snap)
+    $parts = @()
+    foreach ($l in $Snap.Links) { $parts += "L`t$($l.Path)`t$($l.Target)" }
+    foreach ($d in $Snap.Dirs) { $parts += "D`t$d" }
+    return ($parts -join "`n")
+}
+
+# Delete exactly the snapshot-recorded entries (dotfiles#359 audit R2): each
+# link is removed only while it still is the recorded link with the same raw
+# target, and directories only via non-recursive Delete, which refuses
+# anything that is not empty — an entry added or changed after the snapshot
+# can never be deleted. Returns $false on any mismatch so the caller
+# restores the recorded tree.
+function Remove-DirAdoptionSnapshot {
+    param($Snap)
+    foreach ($l in $Snap.Links) {
+        $item = Get-Item -LiteralPath $l.Path -Force -ErrorAction SilentlyContinue
+        if (-not $item -or $item.LinkType -ne 'SymbolicLink') { return $false }
+        if ([string]($item.Target | Select-Object -First 1) -ne $l.Target) { return $false }
+        try {
+            if ($item.PSIsContainer) { [System.IO.Directory]::Delete($l.Path) }
+            else { [System.IO.File]::Delete($l.Path) }
+        }
+        catch { return $false }
+    }
+    # Deepest directories first; Directory.Delete throws on a non-empty
+    # directory, so an unrecorded entry blocks removal and triggers restore.
+    $dirs = @($Snap.Dirs | Sort-Object { ([regex]::Matches($_, '[\\/]')).Count } -Descending)
+    foreach ($d in $dirs) {
+        try { [System.IO.Directory]::Delete($d) }
+        catch { return $false }
+    }
+    return $true
+}
+
+# Verify $Dir still holds exactly the snapshot-recorded tree, where the
+# snapshot paths are recorded under $SnapshotRoot (the live destination).
+# Returns $true only on exact structural equality — kind, relative path,
+# and raw link target — so a preserved tree is deleted only while proven
+# unchanged (dotfiles#359 audit: never depend on recreation succeeding).
+function Test-DirAdoptionSnapshotMatch {
+    param($Snap, [string]$Dir, [string]$SnapshotRoot)
+    $expected = @{}
+    foreach ($l in $Snap.Links) {
+        $rel = $l.Path.Substring($SnapshotRoot.Length).TrimStart('\', '/') -replace '\\', '/'
+        $expected[$rel] = "L`t$($l.Target)"
+    }
+    foreach ($d in $Snap.Dirs) {
+        $rel = $d.Substring($SnapshotRoot.Length).TrimStart('\', '/') -replace '\\', '/'
+        if ($rel) { $expected[$rel] = 'D' }
+    }
+    $seen = @{}
+    foreach ($item in (Get-ChildItem -LiteralPath $Dir -Recurse -Force)) {
+        $rel = $item.FullName.Substring($Dir.Length).TrimStart('\', '/') -replace '\\', '/'
+        if ($item.LinkType -eq 'SymbolicLink') {
+            $seen[$rel] = "L`t$([string]($item.Target | Select-Object -First 1))"
+        }
+        elseif ($item.PSIsContainer -and -not $item.LinkType) {
+            $seen[$rel] = 'D'
+        }
+        else {
+            return $false
+        }
+    }
+    if ($expected.Count -ne $seen.Count) { return $false }
+    foreach ($key in $expected.Keys) {
+        if (-not $seen.ContainsKey($key) -or $seen[$key] -ne $expected[$key]) { return $false }
+    }
+    return $true
+}
+
+# Rebase a snapshot's absolute paths from the live destination root onto a
+# preserved backup root, so the recorded-entry-only deletion contract can
+# remove the preserved tree safely.
+function ConvertTo-BackupAdoptionSnapshot {
+    param($Snap, [string]$FromRoot, [string]$ToRoot)
+    $links = @()
+    foreach ($l in $Snap.Links) {
+        $links += [pscustomobject]@{ Path = $ToRoot + $l.Path.Substring($FromRoot.Length); Target = $l.Target }
+    }
+    $dirs = @()
+    foreach ($d in $Snap.Dirs) {
+        if ($d -eq $FromRoot) { $dirs += $ToRoot }
+        else { $dirs += ($ToRoot + $d.Substring($FromRoot.Length)) }
+    }
+    return [pscustomobject]@{ Links = $links; Dirs = $dirs }
+}
+
+# Product contract (dotfiles#359 audit): a link that cannot be read through
+# by real I/O is not a successful deployment. Probe the link path itself —
+# file links by reading content, directory links by enumerating.
+function Test-LinkReadThrough {
+    param([string]$Path, [bool]$IsDir)
+    try {
+        if ($IsDir) {
+            $null = @(Get-ChildItem -LiteralPath $Path -Force -ErrorAction Stop | Select-Object -First 1)
+        }
+        else {
+            $null = Get-Content -LiteralPath $Path -TotalCount 1 -ErrorAction Stop
+        }
+        return $true
+    }
+    catch { return $false }
+}
+
+# Remove a symlink/reparse point itself, never its target: PS 5.1's
+# Remove-Item on a directory symlink can recurse into the target, so .NET
+# Delete is used with the container check (same rule as adoption cleanup).
+function Remove-LinkItem {
+    param([string]$Path)
+    $item = Get-Item -LiteralPath $Path -Force -ErrorAction SilentlyContinue
+    if (-not $item) { return }
+    if ($item.PSIsContainer) { [System.IO.Directory]::Delete($Path) }
+    else { [System.IO.File]::Delete($Path) }
+}
+
+# First python interpreter that can run snippet-sync.py, or $null.
+function Find-PythonCommand {
+    foreach ($name in @('python', 'python3')) {
+        if (Get-Command $name -ErrorAction SilentlyContinue) { return $name }
+    }
+    if (Get-Command py -ErrorAction SilentlyContinue) { return 'py' }
+    return $null
 }
 
 foreach ($entry in $entries) {
@@ -261,6 +512,11 @@ foreach ($entry in $entries) {
         $source = $workingCopy
     }
 
+    # Directory sources (whole-directory manifest units such as vimfiles or
+    # config/agy) are not git symlink entries, so $isDirectoryLink alone
+    # misses them; the read-through probe needs the real source kind.
+    $isDirectoryLink = $isDirectoryLink -or (Test-Path -LiteralPath $source -PathType Container)
+
     $target = Join-Path $HomeDir ($relative -replace '/', '\')
     $existing = Get-Item -LiteralPath $target -Force -ErrorAction SilentlyContinue
 
@@ -273,16 +529,44 @@ foreach ($entry in $entries) {
         $actual = [string]($existing.Target | Select-Object -First 1)
         if (-not [System.IO.Path]::IsPathRooted($actual)) { $actual = Join-Path (Split-Path -Parent $target) $actual }
         if (Test-SameLinkTarget -Actual $actual -Expected $source) {
-            Add-Result -State 'linked' -Relative $relative
+            Add-Result -State 'linked' -Relative $relative -IsDirectory $isDirectoryLink
         }
         elseif (Test-OldManagedSource -Actual $actual -Relative $relative) {
             # Stale dotfiles-managed link: the source layout moved (e.g. the
             # manifest restructure). It points at this destination's exact
             # pre-manifest mirror source, so it is provably ours.
-            Add-Result -State 'stale' -Relative $relative -Source $source -Detail "points to $actual" -LinkTarget $actual
+            Add-Result -State 'stale' -Relative $relative -Source $source -Detail "points to $actual" -LinkTarget $actual -IsDirectory $isDirectoryLink
+        }
+        elseif (Test-LegacyAgentConfigSource -Actual $actual -Expected $source) {
+            # Stale link from before the agents/ -> agent-config/ rename:
+            # provably ours (same repo, same unit, renamed root only).
+            Add-Result -State 'stale' -Relative $relative -Source $source -Detail "points to $actual (pre-rename agents/ path)" -LinkTarget $actual -IsDirectory $isDirectoryLink
         }
         else {
             Add-Result -State 'conflict' -Relative $relative -Detail "symlink points to $actual (expected $source)"
+        }
+        continue
+    }
+
+    # A real directory where a directory unit belongs may be adopted only
+    # when every entry inside is a known managed leftover; anything else is
+    # a conflict (same contract as script/link). A junction or other reparse
+    # point is never adopted: scanning through it could reach foreign data.
+    if ($existing.PSIsContainer) {
+        if ($existing.LinkType) {
+            Add-Result -State 'conflict' -Relative $relative -Detail 'reparse point where a directory unit belongs; left untouched'
+        }
+        elseif (Test-Path -LiteralPath $source -PathType Container) {
+            $snap = Get-DirAdoptionSnapshot -Dir $target -HomeDir $HomeDir
+            if ($snap) {
+                Add-Result -State 'adopt-dir' -Relative $relative -Source $source -IsDirectory $true -Snapshot $snap
+            }
+            else {
+                Add-Result -State 'conflict' -Relative $relative -Detail 'directory exists and is not adoptable; left untouched'
+            }
+        }
+        else {
+            Add-Result -State 'conflict' -Relative $relative -Detail 'directory exists and is not adoptable; left untouched'
         }
         continue
     }
@@ -303,6 +587,11 @@ foreach ($entry in $entries) {
 }
 
 $failed = 0
+# Entries this run changed, for the post-deploy read-through probe: each
+# record keeps what is needed to roll back exactly this change.
+$changed = [System.Collections.Generic.List[object]]::new()
+# Adopted directory units whose preserved trees await post-probe deletion.
+$pendingBackups = [System.Collections.Generic.List[object]]::new()
 foreach ($result in $results) {
     $line = $result.Relative
     switch ($result.State) {
@@ -316,6 +605,7 @@ foreach ($result in $results) {
                 New-Item -ItemType Directory -Force -Path (Split-Path -Parent $target) | Out-Null
                 New-Item -ItemType SymbolicLink -Path $target -Target $result.Source -ErrorAction Stop | Out-Null
                 Write-Host ("linked     {0} -> {1}" -f $line, $result.Source)
+                $changed.Add([pscustomobject]@{ Relative = $line; Target = $target; IsDirectory = $result.IsDirectory; Rollback = 'remove' })
             }
             catch {
                 Write-Host ("error      {0}: {1} (enable Developer Mode or use an elevated shell)" -f $line, $_.Exception.Message)
@@ -346,8 +636,8 @@ foreach ($result in $results) {
             }
             # Build the replacement at a sibling temp path first: if symlink
             # creation is not permitted the existing link stays untouched,
-            # and a later failure leaves a recoverable link instead of an
-            # absent destination.
+            # and a later failure restores the recorded old link instead of
+            # leaving the destination absent (dotfiles#359 audit R1).
             $tmpLink = "$target.dotfiles-tmp-$([guid]::NewGuid().ToString('N'))"
             try {
                 New-Item -ItemType SymbolicLink -Path $tmpLink -Target $result.Source -ErrorAction Stop | Out-Null
@@ -358,20 +648,219 @@ foreach ($result in $results) {
                 break
             }
             try {
-                Remove-Item -LiteralPath $target -Force -ErrorAction Stop
-                Move-Item -LiteralPath $tmpLink -Destination $target -ErrorAction Stop
+                Remove-LinkItem $target
+                if (Test-Path -LiteralPath $target) { throw "destination reappeared during relocation" }
+                # New-Item fails when anything occupies the destination —
+                # unlike Move-Item it can never nest the link inside a
+                # concurrently created directory (dotfiles#359 audit).
+                New-Item -ItemType SymbolicLink -Path $target -Target $result.Source -ErrorAction Stop | Out-Null
+                Remove-LinkItem $tmpLink
                 Write-Host ("relocated {0} -> {1}" -f $line, $result.Source)
+                $changed.Add([pscustomobject]@{ Relative = $line; Target = $target; IsDirectory = $result.IsDirectory; Rollback = 'restore-link'; OldTarget = $result.LinkTarget })
             }
             catch {
-                $kept = Test-Path -LiteralPath $tmpLink
-                $hint = if ($kept) { "; replacement preserved at $tmpLink" } else { '' }
-                Write-Host ("error      {0}: {1}$hint (enable Developer Mode or use an elevated shell)" -f $line, $_.Exception.Message)
+                # Restore the previous managed link if the destination is
+                # absent; keep the temp replacement only if it is usable.
+                if (-not (Test-Path -LiteralPath $target)) {
+                    try { New-Item -ItemType SymbolicLink -Path $target -Target $result.LinkTarget -ErrorAction Stop | Out-Null } catch { }
+                }
+                Remove-LinkItem $tmpLink
+                Write-Host ("error      {0}: {1}; previous link restored where possible" -f $line, $_.Exception.Message)
+                $failed++
+            }
+        }
+        'adopt-dir' {
+            if (-not $Apply) {
+                Write-Host ("would-link {0} (adopt directory of known managed links)" -f $line)
+                break
+            }
+            $target = Join-Path $HomeDir ($line -replace '/', '\')
+            # Re-snapshot and require it to be identical to the plan-time
+            # record before mutating (same contract as managed_dir_adopt).
+            $snapNow = Get-DirAdoptionSnapshot -Dir $target -HomeDir $HomeDir
+            if (-not $snapNow -or (ConvertTo-AdoptionKey $snapNow) -ne (ConvertTo-AdoptionKey $result.Snapshot)) {
+                Write-Host ("conflict   {0}  (changed since plan; left untouched)" -f $line)
+                $failed++
+                break
+            }
+            # Build the replacement at a sibling temp path first so a
+            # permission failure leaves the existing directory untouched.
+            $tmpLink = "$target.dotfiles-tmp-$([guid]::NewGuid().ToString('N'))"
+            try {
+                New-Item -ItemType SymbolicLink -Path $tmpLink -Target $result.Source -ErrorAction Stop | Out-Null
+            }
+            catch {
+                Write-Host ("error      {0}: {1} (existing directory preserved; enable Developer Mode or use an elevated shell)" -f $line, $_.Exception.Message)
+                $failed++
+                break
+            }
+            # Deterministic injection point for fixtures (same role as
+            # DOTFILES_TEST_ADOPT_HOOK in script/lib/managed-targets.sh).
+            if ($env:DOTFILES_LINK_TEST_ADOPT_HOOK) {
+                $env:DOTFILES_LINK_TEST_ADOPT_DIR = $target
+                try { Invoke-Expression $env:DOTFILES_LINK_TEST_ADOPT_HOOK } catch { }
+            }
+            # The tree must still match the snapshot after the hook before
+            # it is preserved; a changed tree is refused, not adopted.
+            $snapPre = Get-DirAdoptionSnapshot -Dir $target -HomeDir $HomeDir
+            if (-not $snapPre -or (ConvertTo-AdoptionKey $snapPre) -ne (ConvertTo-AdoptionKey $result.Snapshot)) {
+                Remove-LinkItem $tmpLink
+                Write-Host ("conflict   {0}  (changed during adoption; left untouched)" -f $line)
+                $failed++
+                break
+            }
+            # Preserve the proven tree by rename — nothing is deleted up
+            # front, so failure never depends on recreating the tree, and
+            # any foreign addition stays recoverable at the backup path.
+            $backupDir = "$target.dotfiles-adopt-old-$([guid]::NewGuid().ToString('N'))"
+            try {
+                Move-Item -LiteralPath $target -Destination $backupDir -ErrorAction Stop
+            }
+            catch {
+                Remove-LinkItem $tmpLink
+                Write-Host ("error      {0}: {1}; existing directory left in place" -f $line, $_.Exception.Message)
+                $failed++
+                break
+            }
+            # Deterministic injection point for fixtures: runs after the
+            # tree is preserved and before placement so a foreign entry can
+            # race into the destination (same role as
+            # DOTFILES_TEST_ADOPT_PLACE_HOOK in managed-targets.sh).
+            if ($env:DOTFILES_LINK_TEST_ADOPT_PLACE_HOOK) {
+                $env:DOTFILES_LINK_TEST_ADOPT_DIR = $target
+                try { Invoke-Expression $env:DOTFILES_LINK_TEST_ADOPT_PLACE_HOOK } catch { }
+            }
+            try {
+                # New-Item fails when anything occupies the destination —
+                # it can never nest the link inside a racing directory.
+                New-Item -ItemType SymbolicLink -Path $target -Target $result.Source -ErrorAction Stop | Out-Null
+                $placed = Get-Item -LiteralPath $target -Force -ErrorAction Stop
+                $actualPlaced = $null
+                if ($placed -and $placed.LinkType -eq 'SymbolicLink') {
+                    $actualPlaced = [string]($placed.Target | Select-Object -First 1)
+                    if (-not [System.IO.Path]::IsPathRooted($actualPlaced)) { $actualPlaced = Join-Path (Split-Path -Parent $target) $actualPlaced }
+                }
+                if (-not $actualPlaced -or -not (Test-SameLinkTarget -Actual $actualPlaced -Expected $result.Source) -or
+                    -not (Test-LinkReadThrough -Path $target -IsDir $true)) {
+                    throw 'placement verification failed'
+                }
+                Remove-LinkItem $tmpLink
+                # The preserved tree is deleted only after the post-deploy
+                # read-through probe passes and only while it still holds
+                # exactly the recorded set; otherwise it stays at $backupDir.
+                $pendingBackups.Add([pscustomobject]@{ Relative = $line; Target = $target; BackupDir = $backupDir; Snapshot = $result.Snapshot })
+                Write-Host ("adopted    {0} -> {1}" -f $line, $result.Source)
+                $changed.Add([pscustomobject]@{ Relative = $line; Target = $target; IsDirectory = $true; Rollback = 'restore-moved-dir'; BackupDir = $backupDir })
+            }
+            catch {
+                # Remove a partially created link only while it is ours,
+                # then move the preserved tree back; if the destination is
+                # occupied the tree stays at $backupDir — reported, never
+                # deleted.
+                $cur = Get-Item -LiteralPath $target -Force -ErrorAction SilentlyContinue
+                if ($cur -and $cur.LinkType -eq 'SymbolicLink') {
+                    $aNow = [string]($cur.Target | Select-Object -First 1)
+                    if (-not [System.IO.Path]::IsPathRooted($aNow)) { $aNow = Join-Path (Split-Path -Parent $target) $aNow }
+                    if (Test-SameLinkTarget -Actual $aNow -Expected $result.Source) { Remove-LinkItem $target }
+                }
+                if (-not (Test-Path -LiteralPath $target) -and (Test-Path -LiteralPath $backupDir)) {
+                    try { Move-Item -LiteralPath $backupDir -Destination $target -ErrorAction Stop } catch { }
+                }
+                if (Test-Path -LiteralPath $backupDir) {
+                    Write-Host ("error      {0}: {1}; previous deployment preserved at {2}" -f $line, $_.Exception.Message, $backupDir)
+                }
+                else {
+                    Write-Host ("error      {0}: {1}; previous deployment restored" -f $line, $_.Exception.Message)
+                }
+                Remove-LinkItem $tmpLink
                 $failed++
             }
         }
         'identical' { Write-Host ("identical  {0}  ({1})" -f $line, $result.Detail) }
         'skip' { Write-Host ("skip       {0}  ({1})" -f $line, $result.Detail) }
         'conflict' { Write-Host ("conflict   {0}  ({1})" -f $line, $result.Detail); $failed++ }
+    }
+}
+
+if ($Apply) {
+    # Post-deploy read-through probe (dotfiles#359 audit): link metadata
+    # matching is not success — every managed symlink must be readable
+    # through real I/O. Entries already correct before this run are only
+    # reported; entries this run changed are rolled back on probe failure.
+    foreach ($result in $results) {
+        if ($result.State -ne 'linked') { continue }
+        $target = Join-Path $HomeDir ($result.Relative -replace '/', '\')
+        if (-not (Test-LinkReadThrough -Path $target -IsDir $result.IsDirectory)) {
+            Write-Host ("error      {0}: link exists but cannot be read through" -f $result.Relative)
+            $failed++
+        }
+    }
+    foreach ($c in $changed) {
+        if (Test-LinkReadThrough -Path $c.Target -IsDir $c.IsDirectory) { continue }
+        Write-Host ("error      {0}: deployed link cannot be read through; rolling back" -f $c.Relative)
+        switch ($c.Rollback) {
+            'remove' { Remove-LinkItem $c.Target }
+            'restore-link' {
+                Remove-LinkItem $c.Target
+                try { New-Item -ItemType SymbolicLink -Path $c.Target -Target $c.OldTarget -ErrorAction Stop | Out-Null } catch { }
+            }
+            'restore-moved-dir' {
+                Remove-LinkItem $c.Target
+                if ((Test-Path -LiteralPath $c.BackupDir) -and -not (Test-Path -LiteralPath $c.Target)) {
+                    try { Move-Item -LiteralPath $c.BackupDir -Destination $c.Target -ErrorAction Stop } catch { }
+                }
+                if (Test-Path -LiteralPath $c.BackupDir) {
+                    Write-Host ("warning   {0}: previous deployment preserved at {1}; review before removing" -f $c.Relative, $c.BackupDir)
+                }
+            }
+        }
+        $failed++
+    }
+    # Delete preserved adoption trees only now that every deployed link
+    # passed the read-through probe, and only while each tree still holds
+    # exactly the recorded set; anything else stays at its backup path.
+    foreach ($b in $pendingBackups) {
+        if (-not (Test-Path -LiteralPath $b.BackupDir)) { continue }
+        $snapBackup = $null
+        if (Test-DirAdoptionSnapshotMatch -Snap $b.Snapshot -Dir $b.BackupDir -SnapshotRoot $b.Target) {
+            $snapBackup = ConvertTo-BackupAdoptionSnapshot -Snap $b.Snapshot -FromRoot $b.Target -ToRoot $b.BackupDir
+            if (Remove-DirAdoptionSnapshot -Snap $snapBackup) { continue }
+        }
+        Write-Host ("warning   {0}: previous deployment preserved at {1}; review before removing" -f $b.Relative, $b.BackupDir)
+    }
+}
+
+# Snippet deployment (#360) shares this contract: preflighted directory
+# links per detected editor install. The payload gate keeps repositories
+# without home/snippets/vscode untouched; a missing interpreter or a nonzero
+# result is an error in -Apply mode, never a silent skip.
+$snippetSource = Join-Path $SourceRoot 'snippets\vscode'
+if (Test-Path -LiteralPath $snippetSource -PathType Container) {
+    $snippetPy = Join-Path $RepoRoot 'script\snippet-sync.py'
+    $pythonCmd = Find-PythonCommand
+    if (-not $pythonCmd) {
+        Write-Host 'error      snippets: no python interpreter on PATH; snippet deployment cannot run'
+        if ($Apply) { $failed++ }
+    }
+    else {
+        $snippetArgs = @()
+        if ($pythonCmd -eq 'py') { $snippetArgs += '-3' }
+        $snippetArgs += $snippetPy, $(if ($Apply) { 'link' } else { 'verify' })
+        $env:SNIPPET_SYNC_HOME = $HomeDir
+        if ($PSBoundParameters.ContainsKey('HomeDir')) {
+            $env:SNIPPET_SYNC_APPDATA = Join-Path $HomeDir 'AppData\Roaming'
+        }
+        $snippetRc = 0
+        try {
+            $snippetOut = & $pythonCmd @snippetArgs 2>&1
+            $snippetRc = $LASTEXITCODE
+            foreach ($l in @($snippetOut)) { Write-Host $l }
+        }
+        catch {
+            Write-Host ("error      snippets: {0}" -f $_.Exception.Message)
+            $snippetRc = 1
+        }
+        if ($Apply -and $snippetRc -ne 0) { $failed++ }
     }
 }
 

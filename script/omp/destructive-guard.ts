@@ -1,7 +1,7 @@
 // OMP Worker 破壊的コマンドガード（OMP `tool_call` hook）
 //
 // Pi の拡張 `~/.pi/agent/extensions/destructive-guard.ts`（dotfiles の
-// `agents/claude` サブモジュールが配備する Claude hook と同じルール表）から
+// `agent-config/claude` サブモジュールが配備する Claude hook と同じルール表）から
 // 移植したもの。
 // OMP は既定の承認モードが `yolo` で破壊的ガードを持たないため、Worker
 // スロットの role/permission 境界を保つにはこの拡張を

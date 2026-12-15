@@ -13,7 +13,10 @@ status=0
 source "$repo_root/script/lib/managed-targets.sh"
 
 # Fail closed on any malformed, unsafe, duplicated, or missing manifest
-# entry before touching HOME.
+# entry before touching HOME. Deployment entries also refuse to run from a
+# linked git worktree: ~/.dotfiles is the production checkout and ticket
+# work must not rewrite the live deployment (dotfiles#375).
+managed_deployment_guard "$repo_root" || exit 1
 managed_validate "$source_root" || exit 1
 
 sources() {
@@ -43,6 +46,17 @@ while IFS= read -r -d '' entry; do
     continue
   fi
 
+  # A directory unit may adopt an existing directory only when every entry
+  # inside is a known managed leftover; anything else stays a conflict.
+  if [[ -d "$source" && -d "$target" && ! -L "$target" ]]; then
+    if managed_dir_adoptable "$target" "$relative" "$source_root"; then
+      continue
+    fi
+    printf 'conflict %s is a directory with unmanaged content\n' "$target" >&2
+    status=1
+    continue
+  fi
+
   if [[ -e "$target" ]]; then
     printf 'conflict %s already exists and is unmanaged\n' "$target" >&2
     status=1
@@ -65,16 +79,119 @@ while IFS= read -r -d '' entry; do
       continue
     fi
     if managed_is_stale_source "$target" "$source_root" "$relative"; then
-      rm "$target"
-      ln -s "$source" "$target"
-      printf 'relocated %s -> %s\n' "$target" "$source"
+      # Relocate through a sibling temp link plus a preserved old link: the
+      # replacement is proven creatable before anything moves, the old link
+      # is renamed aside (never deleted up front), placement uses ln -s
+      # which fails on any occupant — a racing directory cannot swallow the
+      # link — and failure renames the old link back (dotfiles#359 audit).
+      tmp_target="$(dirname "$target")/.$(basename "$target").dotfiles-relocate-$$"
+      old_target="$(dirname "$target")/.$(basename "$target").dotfiles-relocate-old-$$"
+      relocate_n=0
+      while [[ -e "$old_target" || -L "$old_target" ]]; do
+        relocate_n=$((relocate_n + 1))
+        old_target="$(dirname "$target")/.$(basename "$target").dotfiles-relocate-old-$$-$relocate_n"
+        [[ "$relocate_n" -gt 100 ]] && break
+      done
+      if ln -s "$source" "$tmp_target" 2>/dev/null; then
+        if mv -- "$target" "$old_target" 2>/dev/null; then
+          # ln -s nests inside a directory that occupies the path, so the
+          # destination must be verified absent immediately before
+          # creation; ln itself never overwrites an existing entry.
+          if [[ ! -e "$target" && ! -L "$target" ]] \
+             && ln -s "$source" "$target" 2>/dev/null \
+             && [[ -L "$target" && "$(readlink "$target")" == "$source" && -e "$target" ]]; then
+            rm -f "$tmp_target" "$old_target"
+            printf 'relocated %s -> %s\n' "$target" "$source"
+          else
+            # Drop a partially created link of ours — at the destination or
+            # nested inside a directory that raced into place — then
+            # restore.
+            if [[ -L "$target" && "$(readlink "$target")" == "$source" ]]; then
+              rm -f -- "$target"
+            fi
+            if [[ -d "$target" && ! -L "$target" ]]; then
+              nested_target="$target/$(basename "$source")"
+              if [[ -L "$nested_target" && "$(readlink "$nested_target")" == "$source" ]]; then
+                rm -f -- "$nested_target"
+              fi
+            fi
+            if [[ ! -e "$target" && ! -L "$target" ]] && mv -- "$old_target" "$target" 2>/dev/null; then
+              rm -f "$tmp_target"
+              printf 'error    %s relocation failed; previous link restored\n' "$target" >&2
+            else
+              rm -f "$tmp_target"
+              printf 'error    %s relocation failed; previous link preserved at %s\n' "$target" "$old_target" >&2
+            fi
+            status=1
+          fi
+        else
+          rm -f "$tmp_target"
+          printf 'error    %s relocation failed; previous link left in place\n' "$target" >&2
+          status=1
+        fi
+      else
+        printf 'error    %s cannot create replacement link\n' "$target" >&2
+        status=1
+      fi
       continue
     fi
   fi
 
-  mkdir -p "$(dirname "$target")"
-  ln -s "$source" "$target"
-  printf 'linked  %s -> %s\n' "$target" "$source"
+  # Adopt a directory that preflight proved contains only known managed
+  # leftover links. managed_dir_adopt preserves the proven tree by atomic
+  # rename before placing the replacement link, and never loses it — the
+  # old deployment is either renamed back or left at a reported path
+  # (dotfiles#359 audit R1/R2).
+  if [[ -d "$source" && -d "$target" && ! -L "$target" ]]; then
+    adopt_rc=0
+    managed_dir_adopt "$target" "$source" "$relative" "$source_root" || adopt_rc=$?
+    case "$adopt_rc" in
+      0) printf 'adopted  %s -> %s\n' "$target" "$source" ;;
+      2)
+        printf 'error    %s directory adoption failed; previous deployment preserved\n' "$target" >&2
+        status=1
+        ;;
+      *)
+        printf 'conflict %s changed during directory adoption; left untouched\n' "$target" >&2
+        status=1
+        ;;
+    esac
+    continue
+  fi
+
+  # New deployments take the same contract as adoption: ln -s nests inside
+  # a directory that races into place, so the result is only a success when
+  # the destination itself is the expected link and reads through. A
+  # directory that swallowed the link contributes only the exact
+  # <dir>/<source-basename> artifact, which is removed — nothing else
+  # (dotfiles#359 re-audit).
+  if ! mkdir -p "$(dirname "$target")"; then
+    printf 'error    %s could not be linked\n' "$target" >&2
+    status=1
+    continue
+  fi
+  # Test hook: DOTFILES_TEST_LINK_PLACE_HOOK runs immediately before
+  # placement so fixtures can race a foreign entry into an absent
+  # destination deterministically.
+  if [[ -n "${DOTFILES_TEST_LINK_PLACE_HOOK:-}" ]]; then
+    DOTFILES_TEST_LINK_TARGET="$target" bash -c "$DOTFILES_TEST_LINK_PLACE_HOOK" || true
+  fi
+  if ln -s "$source" "$target" 2>/dev/null \
+     && [[ -L "$target" && "$(readlink "$target")" == "$source" && -e "$target" ]]; then
+    printf 'linked   %s -> %s\n' "$target" "$source"
+    continue
+  fi
+  if [[ -L "$target" && "$(readlink "$target")" == "$source" ]]; then
+    rm -f -- "$target"
+  fi
+  if [[ -d "$target" && ! -L "$target" ]]; then
+    nested_target="$target/$(basename "$source")"
+    if [[ -L "$nested_target" && "$(readlink "$nested_target")" == "$source" ]]; then
+      rm -f -- "$nested_target"
+    fi
+  fi
+  printf 'error    %s could not be linked; destination occupied or unreadable\n' "$target" >&2
+  status=1
 done < <(sources)
 
 exit "$status"

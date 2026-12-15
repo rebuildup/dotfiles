@@ -1,6 +1,6 @@
 #!/usr/bin/env bun
 // Compose the effective Claude Code user settings from:
-//   - the shared baseline   agents/claude/settings.json   (submodule, canonical)
+//   - the shared baseline   agent-config/claude/settings.json   (submodule, canonical)
 //   - a machine-local overlay  ~/.config/dotfiles/claude/settings.local.json
 // into the live file ~/.claude/settings.json (generated, never a symlink).
 //
@@ -11,6 +11,7 @@
 //
 // Usage: bun script/claude-settings.ts compose | check
 
+import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import {
   constants,
@@ -25,7 +26,7 @@ import {
   unlinkSync,
   writeFileSync,
 } from "node:fs";
-import { dirname, join, resolve } from "node:path";
+import { dirname, join, normalize, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 type Json = null | boolean | number | string | Json[] | { [key: string]: Json };
@@ -187,7 +188,7 @@ export function plan(paths: Paths): Plan {
   if (!existsSync(paths.shared)) {
     return {
       status: "skip",
-      reason: `shared baseline missing: ${paths.shared} (run: git submodule update --init agents/claude)`,
+      reason: `shared baseline missing: ${paths.shared} (run: git submodule update --init agent-config/claude)`,
     };
   }
   const shared = readJsonFile(paths.shared, "shared baseline");
@@ -241,12 +242,18 @@ export function plan(paths: Paths): Plan {
     } catch {
       real = undefined;
     }
-    // agents/claude/settings.json → agents/claude → agents → repo (3 hops)
+    // agent-config/claude/settings.json → agent-config/claude → agent-config → repo (3 hops)
     const repoRoot = resolve(paths.shared, "..", "..", "..");
-    const oldLayoutRoot = join(repoRoot, "home", ".claude");
+    // Pre-manifest mirror layout (home/.claude) and the pre-rename
+    // agent-config location (agents/claude, dotfiles#361) are both
+    // provably ours; anything else is foreign.
+    const oldLayoutRoots = [
+      join(repoRoot, "home", ".claude"),
+      join(repoRoot, "agents", "claude"),
+    ].map((p) => p.replaceAll("\\", "/"));
     const isUnder = (path: string): boolean => {
-      if (path === oldLayoutRoot) return true;
-      return path.startsWith(`${oldLayoutRoot}/`);
+      const n = path.replaceAll("\\", "/");
+      return oldLayoutRoots.some((root) => n === root || n.startsWith(`${root}/`));
     };
     const absLinkText = resolve(dirname(paths.target), linkText);
     const isOldLayout =
@@ -394,11 +401,36 @@ export function compose(paths: Paths): string[] {
 export function pathsFor(home: string, repoRoot: string): Paths {
   const stateDir = join(process.env.XDG_CONFIG_HOME || join(home, ".config"), "dotfiles", "claude");
   return {
-    shared: join(repoRoot, "agents", "claude", "settings.json"),
+    shared: join(repoRoot, "agent-config", "claude", "settings.json"),
     overlay: join(stateDir, "settings.local.json"),
     target: join(home, ".claude", "settings.json"),
     stateFile: join(stateDir, "settings.generated.sha256"),
   };
+}
+
+// Deployment-entry guard (dotfiles#375): composing writes the real
+// ~/.claude/settings.json from this checkout's sources, so a linked git
+// worktree must not do it — git-dir differing from git-common-dir marks a
+// linked worktree. DOTFILES_DEPLOY_FROM_WORKTREE=1 is the explicit opt-in.
+// Returns true/false when the checkout kind is verified, null when the
+// Git probe cannot decide — an unverifiable checkout is never permission
+// to mutate, so compose refuses it like a worktree.
+function checkoutKind(repoRoot: string): boolean | null {
+  if (process.env.DOTFILES_DEPLOY_FROM_WORKTREE === "1") return false;
+  try {
+    const probe = (flag: string) =>
+      execFileSync("git", ["-C", repoRoot, "rev-parse", "--path-format=absolute", flag], {
+        encoding: "utf8",
+        stdio: ["ignore", "pipe", "ignore"],
+      }).trim();
+    const canon = (p: string) => {
+      const n = normalize(p);
+      return process.platform === "win32" ? n.toLowerCase() : n;
+    };
+    return canon(probe("--git-dir")) !== canon(probe("--git-common-dir"));
+  } catch {
+    return null;
+  }
 }
 
 function main() {
@@ -410,6 +442,26 @@ function main() {
   const home = process.env.HOME;
   if (!home) throw new Error("HOME must be set");
   const repoRoot = resolve(fileURLToPath(import.meta.url), "..", "..");
+
+  const kind = checkoutKind(repoRoot);
+  if (kind === true) {
+    if (command === "compose") {
+      console.error(`refusing to compose settings from a linked git worktree (${repoRoot}); run from the primary deployment clone or set DOTFILES_DEPLOY_FROM_WORKTREE=1`);
+      process.exit(1);
+    }
+    // The live settings were composed from the deployment checkout, not
+    // this worktree, so drift comparison here would be meaningless.
+    console.log("skip    linked git worktree detected; settings check compares against the deployment checkout");
+    return;
+  }
+  if (kind === null) {
+    if (command === "compose") {
+      console.error(`refusing to compose settings: cannot verify checkout kind (${repoRoot}); run from the primary deployment clone or set DOTFILES_DEPLOY_FROM_WORKTREE=1`);
+      process.exit(1);
+    }
+    console.log("notice  cannot verify checkout kind; check compares this checkout's sources");
+  }
+
   const paths = pathsFor(home, repoRoot);
 
   if (command === "check") {
