@@ -616,6 +616,98 @@ open(str(b[0] / 'user.json'), 'w').write('{}')
     });
   });
 
+  // -- `edit` crash recovery (dotfiles#360 round 8): the canonical path
+  // only ever receives fully-written verified bytes via hardlink publish;
+  // a journal records intent so any interruption converges or refuses.
+  test("edit kill at every persistence boundary recovers on retry", async () => {
+    for (const point of ["journal", "manifest", "staging", "publish", "retire"]) {
+      await withTempAsync(async (root) => {
+        const { snippets, vscode } = makeSource(root);
+        const pkgPath = join(snippets, "package.json");
+        const killed = editAsync(vscode, "zig", { SNIPPET_SYNC_TEST_KILL_AT: point });
+        expect(await killed.exited).toBe(97);
+        // verify needs a detected editor root before it checks the manifest.
+        const home = join(root, "home");
+        mkdirSync(join(home, "Library", "Application Support", "Code"), { recursive: true });
+        // Mid-transaction: verify must NOT report success — the journal
+        // records an unrecovered transaction at every kill point.
+        const mid = sync(home, vscode, "darwin", undefined, "verify");
+        expect(mid.err).toContain("interrupted edit transaction");
+        // Retry converges to the completed state.
+        const retry = edit(vscode, "zig");
+        expect(retry.code).toBe(0);
+        expect(readFileSync(join(vscode, "zig.json"), "utf8")).toBe("{}\n");
+        const pkg = JSON.parse(readFileSync(pkgPath, "utf8"));
+        expect(pkg.contributes.snippets).toContainEqual({ language: "zig", path: "./vscode/zig.json" });
+        // No journal, staging, or backup artifacts remain.
+        expect(readdirSync(snippets).filter(
+          (f) => f !== "package.json" && f !== "package.json.lock" && f !== "vscode"
+        )).toEqual([]);
+        expect(readdirSync(vscode).filter((f) => f.includes(".new-"))).toEqual([]);
+        const v = sync(home, vscode, "darwin", undefined, "verify");
+        expect(v.err).not.toContain("interrupted edit transaction");
+      });
+    }
+  }, 60_000);
+
+  test("edit refuses a non-regular-file target and verify flags it", () => {
+    withTemp((root) => {
+      const { snippets, vscode } = makeSource(root);
+      const pkgPath = join(snippets, "package.json");
+      const before = readFileSync(pkgPath);
+      mkdirSync(join(vscode, "dirlang.json"));
+      const r = edit(vscode, "dirlang");
+      expect(r.code).toBe(1);
+      expect(r.err).toContain("not a regular file");
+      expect(readFileSync(pkgPath)).toEqual(before);
+      expect(existsSync(join(snippets, "package.json.txn"))).toBe(false);
+      const home = join(root, "home");
+      mkdirSync(join(home, "Library", "Application Support", "Code"), { recursive: true });
+      const v = sync(home, vscode, "darwin", undefined, "verify");
+      expect(v.err).toContain("not a regular file");
+    });
+  });
+
+  test("edit never deletes or overwrites a foreign file winning the path", () => {
+    withTemp((root) => {
+      const { snippets, vscode } = makeSource(root);
+      const foreign = '{"foreign":"keep"}\n';
+      // A foreign writer lands the canonical file between staging
+      // verification and the hardlink publish.
+      const hook = `open(${JSON.stringify(join(vscode, "fo.json").replace(/\\/g, "/"))}, "wb").write(${JSON.stringify(foreign)}.encode())`;
+      const r = edit(vscode, "fo", { SNIPPET_SYNC_TEST_PUBLISH_HOOK: hook });
+      expect(r.code).toBe(0);
+      expect(readFileSync(join(vscode, "fo.json"), "utf8")).toBe(foreign);
+      const pkg = JSON.parse(readFileSync(join(snippets, "package.json"), "utf8"));
+      expect(pkg.contributes.snippets).toContainEqual({ language: "fo", path: "./vscode/fo.json" });
+    });
+  });
+
+  test("edit tolerates 1-byte staging writes and verifies full content", () => {
+    withTemp((root) => {
+      const { vscode } = makeSource(root);
+      const r = edit(vscode, "zig", { SNIPPET_SYNC_TEST_SHORT_WRITE: "1" });
+      expect(r.code).toBe(0);
+      expect(readFileSync(join(vscode, "zig.json"), "utf8")).toBe("{}\n");
+    });
+  });
+
+  test("edit refuses non-destructively on a malformed journal", () => {
+    withTemp((root) => {
+      const { snippets, vscode } = makeSource(root);
+      const pkgPath = join(snippets, "package.json");
+      const before = readFileSync(pkgPath);
+      writeFileSync(join(snippets, "package.json.txn"), "not json");
+      const r = edit(vscode, "zig");
+      expect(r.code).toBe(1);
+      expect(r.err).toContain("journal");
+      expect(readFileSync(pkgPath)).toEqual(before);
+      expect(existsSync(join(vscode, "zig.json"))).toBe(false);
+      // The journal is preserved for diagnosis, not silently deleted.
+      expect(readFileSync(join(snippets, "package.json.txn"), "utf8")).toBe("not json");
+    });
+  });
+
   // -- OS-level manifest lock (ADR-0033 round 7): flock/msvcrt, released
   // by the kernel on process death. A live writer is NEVER broken —
   // not even past the old 30s stale threshold — and a crashed writer
