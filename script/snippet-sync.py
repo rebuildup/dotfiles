@@ -68,6 +68,7 @@ Test hooks (not part of the contract):
 """
 
 import contextlib
+import hashlib
 import json
 import os
 import platform
@@ -904,33 +905,66 @@ def _entries_have_path(entries, lang):
     return False
 
 
+def _sha256(data):
+    return hashlib.sha256(data).hexdigest()
+
+
 def _write_journal(jpath, rec):
-    _write_bytes_atomic(jpath, (json.dumps(rec, indent=2) + "\n").encode("utf-8"))
+    """Persist the transaction journal atomically; returns the exact
+    bytes written so a later verified removal can prove the file was
+    not swapped by a foreign writer."""
+    raw = (json.dumps(rec, indent=2) + "\n").encode("utf-8")
+    _write_bytes_atomic(jpath, raw)
+    return raw
+
+
+_STAMP_RE = re.compile(r"^[A-Za-z0-9_.\-]+$")
 
 
 def _read_journal(jpath):
+    """Read and validate the edit journal. The journal is INTENT, not
+    ownership: it carries only a transaction id (lang + stamp) and
+    content hashes — every artifact path is re-derived from the CURRENT
+    checkout by the caller, so a journal copied to another checkout can
+    never direct updates outside it. Returns (rec, raw_bytes)."""
     try:
-        rec = json.loads(jpath.read_bytes())
+        raw = jpath.read_bytes()
+        rec = json.loads(raw)
     except (OSError, ValueError) as exc:
         raise _ManifestError(f"cannot read edit journal {jpath}: {exc} (preserved)")
-    if not isinstance(rec, dict) or not all(
-        k in rec for k in ("lang", "pkg", "snippet", "staging")
-    ):
+    if not isinstance(rec, dict):
         raise _ManifestError(f"edit journal {jpath} is malformed (preserved)")
-    return rec
+    lang = rec.get("lang")
+    if not isinstance(lang, str) or not _SNIPPET_LANG.match(lang):
+        raise _ManifestError(f"edit journal {jpath} is malformed (preserved)")
+    stamp = rec.get("stamp")
+    if stamp is None and isinstance(rec.get("staging"), str):
+        # v1 journals recorded absolute artifact paths; recover only the
+        # stamp suffix — paths themselves are never trusted.
+        m = re.search(r"\.new-([A-Za-z0-9_.\-]+)\s*$", rec["staging"])
+        stamp = m.group(1) if m else None
+    if stamp is not None and not _STAMP_RE.match(stamp):
+        stamp = None
+    for key in ("orig_sha256", "committed_sha256"):
+        v = rec.get(key)
+        if v is not None and not (isinstance(v, str) and re.fullmatch(r"[0-9a-f]{64}", v)):
+            rec[key] = None
+    return rec, raw
 
 
-def _cleanup_txn_artifacts(jpath, rec, extra=(), remove_bak=True):
-    """Remove only artifacts the journal itself records — ownership is
-    proven by the record, never by guessing at file contents."""
-    paths = [jpath, Path(rec["staging"]), *extra]
-    if remove_bak and rec.get("bak"):
-        paths.append(Path(rec["bak"]))
-    for p in paths:
-        try:
-            p.unlink()
-        except OSError:
-            pass
+def _remove_journal_verified(jpath, expected):
+    """Remove the journal only when its bytes still equal what this
+    recovery read — a foreign file swapped into the control path is
+    preserved, not deleted."""
+    try:
+        if jpath.read_bytes() != expected:
+            return
+    except OSError:
+        return
+    try:
+        jpath.unlink()
+    except OSError:
+        pass
 
 
 def _publish_snippet(staging, canonical, content):
@@ -1004,76 +1038,100 @@ def _publish_snippet(staging, canonical, content):
 
 def _recover_transactions(pkg):
     """Converge or refuse any interrupted edit transaction recorded in
-    <pkg>.txn. Runs inside _manifest_lock before normal work. Progress is
-    derived from the journal record plus the ACTUAL manifest/file state —
-    never from content guesses: forward-complete when safe, roll back to
-    the preserved original when the target is unusable, and refuse
-    non-destructively (naming preserved paths) when neither is provable.
-    Raises _ManifestError on any refusal."""
+    <pkg>.txn. Runs inside _manifest_lock before normal work. The journal
+    is INTENT, not ownership: it carries only a transaction id (lang +
+    stamp) and content hashes, and every artifact path is re-derived from
+    the CURRENT checkout — a journal copied to another checkout can never
+    direct updates outside it, and a path merely named in the record is
+    never deleted. Recovery forward-completes when safe; it rolls the
+    registration back ONLY when the manifest still holds exactly the
+    bytes this transaction committed AND the preserved backup still
+    holds exactly the original bytes (later writers are never clobbered
+    by a stale backup); otherwise it abandons the journal while
+    preserving every byte of existing and foreign data. Pre-existing
+    staging/backup files are left in place — their ownership cannot be
+    proven. The journal itself is removed last, only when its bytes are
+    unchanged, so a recovery interrupted midway simply re-runs.
+    Raises _ManifestError on refusal."""
     jpath = _txn_journal(pkg)
     if not os.path.lexists(jpath):
         return
-    rec = _read_journal(jpath)
+    rec, journal_raw = _read_journal(jpath)
     lang = rec["lang"]
-    pkg_rec = Path(rec["pkg"])
-    snippet = Path(rec["snippet"])
-    staging_rec = Path(rec["staging"])
+    stamp = rec.get("stamp")
+    snippet = SOURCE_DIR / f"{lang}.json"
+    bak = pkg.with_name(f"{pkg.name}.bak-{stamp}") if stamp else None
     try:
-        raw, data, entries = _read_manifest_locked(pkg_rec)
+        raw, data, entries = _read_manifest_locked(pkg)
     except _ManifestError as exc:
         raise _ManifestError(
             f"cannot recover interrupted edit for '{lang}': {exc}; "
-            f"preserved at {jpath}" + (f" and {rec['bak']}" if rec.get("bak") else "")
+            f"preserved at {jpath}"
         )
     registered = _entries_have_path(entries, lang)
     target = _snippet_target_state(snippet)
+    current_sha = _sha256(raw)
+    committed_sha = rec.get("committed_sha256")
+    manifest_committed = (
+        isinstance(committed_sha, str) and current_sha == committed_sha
+    )
     if target == "invalid":
-        # Forward completion is impossible; restore the preserved
-        # original manifest when the registration had committed, then
-        # refuse — the foreign target is never touched.
-        rolled = ""
-        if registered and rec.get("bak") and Path(rec["bak"]).is_file():
+        # Forward completion is impossible. Roll back ONLY when both
+        # halves are proven: the manifest is byte-identical to what this
+        # transaction committed (no later writer touched it) and the
+        # backup is byte-identical to the original. Otherwise the
+        # transaction is abandoned — its committed entry, if any,
+        # remains ordinary drift that register/verify resolve — and
+        # every file is preserved.
+        rolled = False
+        orig_sha = rec.get("orig_sha256")
+        if (
+            registered
+            and manifest_committed
+            and bak is not None
+            and isinstance(orig_sha, str)
+            and bak.is_file()
+        ):
             try:
-                orig = Path(rec["bak"]).read_bytes()
+                orig_bytes = bak.read_bytes()
             except OSError:
-                orig = None
-            if orig is not None:
-                try:
-                    current = pkg_rec.read_bytes()
-                except OSError:
-                    current = None
-                ok, message, artifact = _write_manifest_verified(pkg_rec, orig, current)
+                orig_bytes = None
+            if orig_bytes is not None and _sha256(orig_bytes) == orig_sha:
+                ok, message, artifact = _write_manifest_verified(pkg, orig_bytes, raw)
                 if not ok:
                     raise _ManifestError(
                         f"cannot recover interrupted edit for '{lang}': "
                         f"{snippet} is not a regular file and manifest rollback "
-                        f"failed: {message}; preserved at {jpath} and {rec['bak'] or artifact}"
+                        f"failed: {message}; preserved at {jpath} and {bak}"
                     )
-                rolled = "; registration rolled back to the preserved original"
-        _cleanup_txn_artifacts(jpath, rec)
+                rolled = True
+        _remove_journal_verified(jpath, journal_raw)
+        if rolled:
+            raise _ManifestError(
+                f"recovered interrupted edit for '{lang}': {snippet} is not a "
+                "regular file and was left untouched; registration rolled "
+                "back to the preserved original"
+            )
         raise _ManifestError(
-            f"recovered interrupted edit for '{lang}': {snippet} is not a "
-            f"regular file and was left untouched{rolled}"
+            f"cannot recover interrupted edit for '{lang}': {snippet} is not a "
+            "regular file; transaction journal cleared — manifest, backup "
+            "and foreign data all preserved"
         )
     # Forward converge: ensure the registration, then ensure the file.
     if not registered:
         data, _ = _manifest_with_entry(data, entries, lang)
         content = (json.dumps(data, indent=2) + "\n").encode("utf-8")
-        ok, message, artifact = _write_manifest_verified(pkg_rec, content, raw)
+        ok, message, artifact = _write_manifest_verified(pkg, content, raw)
         if not ok:
             raise _ManifestError(
                 f"cannot recover interrupted edit for '{lang}': {message}; "
                 f"preserved at {jpath}" + (f" and {artifact}" if artifact else "")
             )
-    extra = []
     if target == "absent":
-        # The recorded staging path may hold a partial write from the
-        # crashed attempt — publish through a fresh unique staging name
-        # and clean the recorded one (journal-proven ownership).
-        staging = staging_rec
-        if os.path.lexists(staging):
-            staging = snippet.with_name(f"{snippet.name}.new-{_uniq_stamp()}")
-            extra.append(staging_rec)
+        # Always publish through a fresh staging name: a file already
+        # sitting at a journal-era staging path is not provably ours and
+        # is left untouched.
+        staging = SOURCE_DIR / f"{lang}.json.new-{_uniq_stamp()}"
         try:
             _publish_snippet(staging, snippet, _SNIPPET_BODY)
         except _ManifestError as exc:
@@ -1083,7 +1141,7 @@ def _recover_transactions(pkg):
             )
         # 'exists' means a foreign file won the path: it is a regular
         # file, so registered + present is the consistent end state.
-    _cleanup_txn_artifacts(jpath, rec, extra=extra)
+    _remove_journal_verified(jpath, journal_raw)
 
 
 def _snippet_edit(lang):
@@ -1116,35 +1174,47 @@ def _snippet_edit(lang):
         if not added and not need_create:
             return snippet  # registered and present — nothing to do
         journal = None
+        journal_raw = None
         bak = None
         staging = None
+        stamp = None
         if need_create:
-            # File creation is a second persistence boundary after the
-            # manifest commit: record every artifact path up front so an
-            # interrupted transaction is recoverable from the journal.
             stamp = _uniq_stamp()
             staging = snippet.with_name(f"{snippet.name}.new-{stamp}")
+        content = None
+        if added:
+            content = (json.dumps(data, indent=2) + "\n").encode("utf-8")
+        if added and need_create:
+            # Two persistence boundaries (manifest commit, then file
+            # publish): record the transaction id and the content hashes
+            # of both sides up front. The journal stores NO paths —
+            # recovery re-derives every artifact location from the
+            # current checkout and proves ownership by content hash, so
+            # an interrupted transaction can neither escape the checkout
+            # nor mistake a later file for its own.
             journal = _txn_journal(pkg)
             rec = {
+                "v": 2,
                 "lang": lang,
-                "pkg": str(pkg),
-                "snippet": str(snippet),
-                "staging": str(staging),
-                "bak": str(pkg.with_name(f"{pkg.name}.bak-{stamp}")) if added else None,
+                "stamp": stamp,
+                "orig_sha256": _sha256(raw),
+                "committed_sha256": _sha256(content),
             }
             try:
-                _write_journal(journal, rec)
+                journal_raw = _write_journal(journal, rec)
             except OSError as exc:
                 raise _ManifestError(f"cannot write edit journal {journal}: {exc}")
             _kill_point("journal")
         if added:
-            content = (json.dumps(data, indent=2) + "\n").encode("utf-8")
+            # keep_backup: the original bytes stay preserved until the
+            # WHOLE edit transaction commits. The .bak name derives from
+            # the same stamp the journal recorded.
             ok, message, artifact = _write_manifest_verified(
-                pkg, content, raw, keep_backup=need_create, stamp=stamp if need_create else None
+                pkg, content, raw, keep_backup=need_create, stamp=stamp
             )
             if not ok:
                 if journal:
-                    _remove_quiet(journal)
+                    _remove_journal_verified(journal, journal_raw)
                 raise _ManifestError(
                     f"cannot write snippet manifest {pkg}: {message}"
                     + (f" (original preserved at {artifact})" if artifact else "")
@@ -1157,7 +1227,7 @@ def _snippet_edit(lang):
             except _ManifestError as exc:
                 rb = _rollback_manifest(pkg, raw, bak) if added else None
                 if journal:
-                    _remove_quiet(journal)
+                    _remove_journal_verified(journal, journal_raw)
                 msg = f"cannot complete edit of {snippet}: {exc}"
                 if rb:
                     msg += f"; manifest rollback failed: {rb}"
@@ -1166,7 +1236,7 @@ def _snippet_edit(lang):
             if result == "exists" and _snippet_target_state(snippet) == "invalid":
                 rb = _rollback_manifest(pkg, raw, bak) if added else None
                 if journal:
-                    _remove_quiet(journal)
+                    _remove_journal_verified(journal, journal_raw)
                 msg = f"cannot complete edit of {snippet}: path is not a regular file"
                 if rb:
                     msg += f"; manifest rollback failed: {rb}"
@@ -1176,7 +1246,7 @@ def _snippet_edit(lang):
         if bak:
             _remove_quiet(bak)
         if journal:
-            _remove_quiet(journal)
+            _remove_journal_verified(journal, journal_raw)
     return snippet
 
 
