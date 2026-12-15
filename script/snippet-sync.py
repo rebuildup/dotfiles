@@ -23,7 +23,8 @@ Commands:
     verify   report whether every detected target is the correct link and
              the LuaSnip package manifest matches the snippet files
     register sync home/snippets/package.json contributes.snippets with the
-             snippet files (the canonical fix after :SnippetEdit adds a file)
+             snippet files (recovery for drift created outside :SnippetEdit,
+             which now registers on the edit path itself — dotfiles#360)
 
 Test hooks (not part of the contract):
     SNIPPET_SYNC_SOURCE    override the deployed source directory
