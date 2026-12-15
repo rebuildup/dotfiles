@@ -808,6 +808,65 @@ open(str(b[0] / 'user.json'), 'w').write('{}')
     });
   });
 
+  // -- single transaction contract (dotfiles#360 round 10): normal
+  // success, normal failure, and crash recovery share the SAME
+  // proof-gated rollback and artifact-retirement rules — no path is
+  // updated or deleted unless ownership/current state is proven.
+  test("edit failure never rolls back over later manifest changes", () => {
+    withTemp((root) => {
+      const { snippets, vscode } = makeSource(root);
+      const pkgPath = join(snippets, "package.json");
+      // During the publish window a later writer adds a rust
+      // registration + description, and a foreign directory takes the
+      // zig target — the edit must fail WITHOUT restoring stale bytes.
+      const hook = [
+        "import json, os",
+        `p = ${JSON.stringify(pkgPath.replace(/\\/g, "/"))}`,
+        "d = json.load(open(p))",
+        "d['description'] = 'later'",
+        "d['contributes']['snippets'].append({'language': 'rust', 'path': './vscode/rust.json'})",
+        "open(p, 'w').write(json.dumps(d, indent=2) + '\\n')",
+        `os.mkdir(${JSON.stringify(join(vscode, "zig.json").replace(/\\/g, "/"))})`,
+        `open(${JSON.stringify(join(vscode, "rust.json").replace(/\\/g, "/"))}, 'w').write('{}')`,
+      ].join("\n");
+      const r = edit(vscode, "zig", { SNIPPET_SYNC_TEST_PUBLISH_HOOK: hook });
+      expect(r.code).toBe(1);
+      expect(r.err).toContain("not rolled back");
+      const after = JSON.parse(readFileSync(pkgPath, "utf8"));
+      expect(after.description).toBe("later");
+      const langs = after.contributes.snippets.map((e: { language: string }) => e.language);
+      expect(langs).toContain("rust");
+      expect(langs).toContain("zig");
+      expect(statSync(join(vscode, "zig.json")).isDirectory()).toBe(true);
+      expect(existsSync(join(vscode, "rust.json"))).toBe(true);
+      // Journal cleared; the unproven .bak is preserved, not deleted.
+      expect(existsSync(join(snippets, "package.json.txn"))).toBe(false);
+      expect(readdirSync(snippets).some((f) => f.startsWith("package.json.bak-"))).toBe(true);
+    });
+  });
+
+  test("edit success never retires a foreign file at the backup path", () => {
+    withTemp((root) => {
+      const { snippets, vscode } = makeSource(root);
+      // A foreign writer atomically replaces the transaction .bak with
+      // its own data during the publish window — retirement must not
+      // delete a file whose bytes are not provably ours.
+      const hook = [
+        "import glob, os",
+        `for f in glob.glob(${JSON.stringify((join(snippets, "package.json.bak-*")).replace(/\\/g, "/"))}):`,
+        "    tmp = f + '.x'",
+        "    open(tmp, 'w').write('FOREIGN USER DATA')",
+        "    os.replace(tmp, f)",
+      ].join("\n");
+      const r = edit(vscode, "zig", { SNIPPET_SYNC_TEST_PUBLISH_HOOK: hook });
+      expect(r.code).toBe(0);
+      const bak = readdirSync(snippets).find((f) => f.startsWith("package.json.bak-"));
+      expect(bak).toBeDefined();
+      expect(readFileSync(join(snippets, bak!), "utf8")).toBe("FOREIGN USER DATA");
+      expect(readFileSync(join(vscode, "zig.json"), "utf8")).toBe("{}\n");
+    });
+  });
+
   // -- OS-level manifest lock (ADR-0033 round 7): flock/msvcrt, released
   // by the kernel on process death. A live writer is NEVER broken —
   // not even past the old 30s stale threshold — and a crashed writer

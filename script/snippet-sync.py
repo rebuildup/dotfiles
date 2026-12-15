@@ -542,6 +542,45 @@ def _remove_quiet(path):
         pass
 
 
+def _inode_of(path):
+    try:
+        st = os.stat(path)
+        return (st.st_dev, st.st_ino)
+    except OSError:
+        return None
+
+
+def _unlink_if_inode(path, ident):
+    """Delete `path` only while it is still the SAME file object we
+    created (device+inode identity). A foreign atomic replace produces a
+    new inode and is preserved; an in-place foreign write is the same
+    residual race every filesystem has and is out of scope."""
+    if ident is None or _inode_of(path) != ident:
+        return False
+    try:
+        Path(path).unlink()
+        return True
+    except OSError:
+        return False
+
+
+def _unlink_if_bytes(path, expected):
+    """Delete `path` only while it still holds exactly `expected` bytes —
+    the single retirement contract for complete transaction artifacts
+    (journal, .bak, manifest temp). A file whose bytes cannot be proven
+    ours is preserved."""
+    try:
+        if Path(path).read_bytes() != expected:
+            return False
+    except OSError:
+        return False
+    try:
+        Path(path).unlink()
+        return True
+    except OSError:
+        return False
+
+
 def _manifest_entries(pkg):
     data = json.loads(pkg.read_text(encoding="utf-8"))
     entries = data.get("contributes", {}).get("snippets")
@@ -660,16 +699,18 @@ def _manifest_lock(pkg):
 
 
 def _write_manifest_verified(pkg, content, orig, keep_backup=False, stamp=None):
-    """Replace pkg's bytes with `content` atomically (ADR-0033 contract
-    shared with snippet_edit.lua): sibling temp write + byte verify,
-    preservation copy of the current bytes at .bak, os.replace commit,
-    committed-byte re-read, then backup removal — unless keep_backup is
-    set, in which case the .bak path is returned on success so the caller
-    can keep the original preserved until its whole transaction commits.
-    Any failure leaves the original untouched or restores it; when even
-    the restore fails the preserved location is reported. `stamp` lets a
-    caller predict the artifact names (the edit journal records them
-    before the write begins). Returns (ok, message, artifact) where
+    """Replace pkg's bytes with `content` atomically (the single manifest
+    write contract shared by register/link/edit/recovery): sibling temp
+    write + byte verify, preservation copy of the current bytes at .bak,
+    os.replace commit, committed-byte re-read, then proof-gated artifact
+    retirement — unless keep_backup is set, in which case the .bak path
+    is returned on success so the caller can keep the original preserved
+    until its whole transaction commits. Any pre-commit failure leaves
+    pkg untouched; a post-commit verification failure means the canonical
+    path holds bytes this transaction cannot prove, so they are NEVER
+    overwritten — the original stays at .bak and is reported. `stamp`
+    lets a caller predict the artifact names (the edit journal records
+    them before the write begins). Returns (ok, message, artifact) where
     artifact is the .bak path when it must be kept or reported."""
     stamp = stamp or f"{os.getpid()}-{time.time_ns()}-{random.randint(0, 10**8)}"
     tmp = pkg.with_name(f"{pkg.name}.tmp-{stamp}")
@@ -715,35 +756,24 @@ def _write_manifest_verified(pkg, content, orig, keep_backup=False, stamp=None):
                 return True, "", str(bak)
             return True, "", None
 
-        restored = False
-        if orig is None:
-            try:
-                pkg.unlink()
-                restored = True
-            except OSError:
-                pass
-        else:
-            rtmp = pkg.with_name(f"{pkg.name}.restore-{stamp}")
-            try:
-                rtmp.write_bytes(orig)
-                os.replace(rtmp, pkg)
-                restored = pkg.read_bytes() == orig
-            except OSError:
-                restored = False
-            finally:
-                rtmp.unlink(missing_ok=True)
-        if restored:
-            return False, "committed content verification failed; original restored", None
+        # The canonical path now holds bytes this transaction cannot
+        # prove — either a foreign writer won the path or the write is
+        # corrupt. NEVER overwrite them with the old bytes: the original
+        # stays preserved at .bak and both locations are reported.
         keep_bak = have_bak
         return (
             False,
-            "committed content verification failed and restore failed",
+            "committed content verification failed; current bytes left "
+            "untouched",
             str(bak) if have_bak else None,
         )
     finally:
-        tmp.unlink(missing_ok=True)
-        if not keep_bak:
-            bak.unlink(missing_ok=True)
+        # Artifact retirement follows the same contract as every other
+        # transaction artifact: delete only while the bytes are provably
+        # the ones this call wrote.
+        _unlink_if_bytes(tmp, content)
+        if not keep_bak and orig is not None:
+            _unlink_if_bytes(bak, orig)
 
 
 def _register_manifest():
@@ -872,7 +902,7 @@ def _write_bytes_atomic(path, content):
         tmp.write_bytes(content)
         os.replace(tmp, path)
     finally:
-        tmp.unlink(missing_ok=True)
+        _unlink_if_bytes(tmp, content)
 
 
 def _kill_point(name):
@@ -952,20 +982,6 @@ def _read_journal(jpath):
     return rec, raw
 
 
-def _remove_journal_verified(jpath, expected):
-    """Remove the journal only when its bytes still equal what this
-    recovery read — a foreign file swapped into the control path is
-    preserved, not deleted."""
-    try:
-        if jpath.read_bytes() != expected:
-            return
-    except OSError:
-        return
-    try:
-        jpath.unlink()
-    except OSError:
-        pass
-
 
 def _publish_snippet(staging, canonical, content):
     """Publish `content` at `canonical` atomically and without
@@ -982,6 +998,14 @@ def _publish_snippet(staging, canonical, content):
         fd = os.open(staging, flags, 0o644)
     except OSError as exc:
         raise _ManifestError(f"cannot create staging file {staging}: {exc}")
+    # Ownership is the file object itself: a foreign atomic replace lands
+    # a new inode and is preserved by _unlink_if_inode even when its
+    # bytes happen to match.
+    try:
+        st = os.fstat(fd)
+        ident = (st.st_dev, st.st_ino)
+    except OSError:
+        ident = None
     try:
         view = memoryview(content)
         while view:
@@ -1001,20 +1025,20 @@ def _publish_snippet(staging, canonical, content):
             os.close(fd)
         except OSError:
             pass
-        staging.unlink(missing_ok=True)
+        _unlink_if_inode(staging, ident)
         raise _ManifestError(f"cannot write staging file {staging}: {exc}")
     try:
         os.close(fd)
     except OSError as exc:
-        staging.unlink(missing_ok=True)
+        _unlink_if_inode(staging, ident)
         raise _ManifestError(f"cannot finalize staging file {staging}: {exc}")
     try:
         committed = staging.read_bytes()
     except OSError as exc:
-        staging.unlink(missing_ok=True)
+        _unlink_if_inode(staging, ident)
         raise _ManifestError(f"cannot verify staging file {staging}: {exc}")
     if committed != content:
-        staging.unlink(missing_ok=True)
+        _unlink_if_inode(staging, ident)
         raise _ManifestError(f"staging verification failed: {staging}")
     _kill_point("staging")
     # Test hook: runs after the staging file is verified, before publish.
@@ -1027,12 +1051,12 @@ def _publish_snippet(staging, canonical, content):
     try:
         os.link(staging, canonical)
     except FileExistsError:
-        staging.unlink(missing_ok=True)
+        _unlink_if_inode(staging, ident)
         return "exists"
     except OSError as exc:
-        staging.unlink(missing_ok=True)
+        _unlink_if_inode(staging, ident)
         raise _ManifestError(f"cannot publish {canonical}: {exc}")
-    staging.unlink(missing_ok=True)
+    _unlink_if_inode(staging, ident)
     return "published"
 
 
@@ -1070,42 +1094,34 @@ def _recover_transactions(pkg):
         )
     registered = _entries_have_path(entries, lang)
     target = _snippet_target_state(snippet)
-    current_sha = _sha256(raw)
     committed_sha = rec.get("committed_sha256")
-    manifest_committed = (
-        isinstance(committed_sha, str) and current_sha == committed_sha
-    )
     if target == "invalid":
-        # Forward completion is impossible. Roll back ONLY when both
-        # halves are proven: the manifest is byte-identical to what this
-        # transaction committed (no later writer touched it) and the
-        # backup is byte-identical to the original. Otherwise the
-        # transaction is abandoned — its committed entry, if any,
-        # remains ordinary drift that register/verify resolve — and
-        # every file is preserved.
-        rolled = False
+        # Forward completion is impossible. Roll back through the SAME
+        # proof-gated contract the normal path uses: _rollback_manifest
+        # proceeds only when the manifest still equals the committed
+        # bytes AND the backup still equals the original. 'unproven'
+        # abandons the transaction (its entry remains ordinary drift),
+        # 'failed' keeps the journal for a safe retry — every byte of
+        # existing and foreign data is preserved either way.
+        status = detail = None
         orig_sha = rec.get("orig_sha256")
-        if (
-            registered
-            and manifest_committed
-            and bak is not None
-            and isinstance(orig_sha, str)
-            and bak.is_file()
-        ):
+        if registered and bak is not None and isinstance(orig_sha, str) and bak.is_file():
             try:
                 orig_bytes = bak.read_bytes()
             except OSError:
                 orig_bytes = None
             if orig_bytes is not None and _sha256(orig_bytes) == orig_sha:
-                ok, message, artifact = _write_manifest_verified(pkg, orig_bytes, raw)
-                if not ok:
-                    raise _ManifestError(
-                        f"cannot recover interrupted edit for '{lang}': "
-                        f"{snippet} is not a regular file and manifest rollback "
-                        f"failed: {message}; preserved at {jpath} and {bak}"
-                    )
-                rolled = True
-        _remove_journal_verified(jpath, journal_raw)
+                status, detail = _rollback_manifest(
+                    pkg, orig_bytes, str(bak), committed_sha
+                )
+        if status == "failed":
+            raise _ManifestError(
+                f"cannot recover interrupted edit for '{lang}': "
+                f"{snippet} is not a regular file and manifest rollback "
+                f"failed: {detail}; preserved at {jpath} and {bak}"
+            )
+        rolled = status == "rolled"
+        _unlink_if_bytes(jpath, journal_raw)
         if rolled:
             raise _ManifestError(
                 f"recovered interrupted edit for '{lang}': {snippet} is not a "
@@ -1141,7 +1157,7 @@ def _recover_transactions(pkg):
             )
         # 'exists' means a foreign file won the path: it is a regular
         # file, so registered + present is the consistent end state.
-    _remove_journal_verified(jpath, journal_raw)
+    _unlink_if_bytes(jpath, journal_raw)
 
 
 def _snippet_edit(lang):
@@ -1214,7 +1230,7 @@ def _snippet_edit(lang):
             )
             if not ok:
                 if journal:
-                    _remove_journal_verified(journal, journal_raw)
+                    _unlink_if_bytes(journal, journal_raw)
                 raise _ManifestError(
                     f"cannot write snippet manifest {pkg}: {message}"
                     + (f" (original preserved at {artifact})" if artifact else "")
@@ -1225,46 +1241,77 @@ def _snippet_edit(lang):
             try:
                 result = _publish_snippet(staging, snippet, _SNIPPET_BODY)
             except _ManifestError as exc:
-                rb = _rollback_manifest(pkg, raw, bak) if added else None
+                rb_detail = ""
+                if added:
+                    status, detail = _rollback_manifest(
+                        pkg, raw, bak, _sha256(content)
+                    )
+                    if status != "rolled":
+                        rb_detail = f"; manifest not rolled back: {detail}"
                 if journal:
-                    _remove_journal_verified(journal, journal_raw)
-                msg = f"cannot complete edit of {snippet}: {exc}"
-                if rb:
-                    msg += f"; manifest rollback failed: {rb}"
+                    _unlink_if_bytes(journal, journal_raw)
+                msg = f"cannot complete edit of {snippet}: {exc}{rb_detail}"
                 raise _ManifestError(msg)
             _kill_point("publish")
             if result == "exists" and _snippet_target_state(snippet) == "invalid":
-                rb = _rollback_manifest(pkg, raw, bak) if added else None
+                rb_detail = ""
+                if added:
+                    status, detail = _rollback_manifest(
+                        pkg, raw, bak, _sha256(content)
+                    )
+                    if status != "rolled":
+                        rb_detail = f"; manifest not rolled back: {detail}"
                 if journal:
-                    _remove_journal_verified(journal, journal_raw)
-                msg = f"cannot complete edit of {snippet}: path is not a regular file"
-                if rb:
-                    msg += f"; manifest rollback failed: {rb}"
+                    _unlink_if_bytes(journal, journal_raw)
+                msg = f"cannot complete edit of {snippet}: path is not a regular file{rb_detail}"
                 raise _ManifestError(msg)
         # Transaction committed: registration and file are consistent.
         _kill_point("retire")
         if bak:
-            _remove_quiet(bak)
+            _unlink_if_bytes(bak, raw)
         if journal:
-            _remove_journal_verified(journal, journal_raw)
+            _unlink_if_bytes(journal, journal_raw)
     return snippet
 
 
-def _rollback_manifest(pkg, raw, bak):
-    """Restore the pre-edit manifest bytes after a failed edit
-    transaction. `raw` is the original content, `bak` its preservation
-    copy. Returns None on verified success (bak then removed); on failure
-    returns a reason string and the preserved location stays reported."""
+def _rollback_manifest(pkg, restore_bytes, bak, committed_sha):
+    """Restore `restore_bytes` into the manifest — the SAME proof-gated
+    contract recovery uses. Rollback proceeds ONLY when both halves are
+    proven: the current manifest is byte-identical to what the
+    transaction committed (committed_sha — no later writer touched it)
+    and the preservation copy still holds exactly `restore_bytes`. When
+    either cannot be proven the transaction is NOT rolled back: every
+    byte of existing and preserved data is kept and 'unproven' is
+    returned so the caller can converge through normal drift handling.
+    Returns (status, detail): 'rolled', 'unproven', or 'failed' (the
+    restore write itself failed; the preserved location is named)."""
     try:
         current = pkg.read_bytes()
     except OSError:
         current = None
-    ok, message, artifact = _write_manifest_verified(pkg, raw, current)
+    proven = (
+        committed_sha is not None
+        and current is not None
+        and _sha256(current) == committed_sha
+        and bak is not None
+    )
+    if proven:
+        try:
+            proven = _sha256(Path(bak).read_bytes()) == _sha256(restore_bytes)
+        except OSError:
+            proven = False
+    if not proven:
+        return (
+            "unproven",
+            "later manifest changes or unverified backup detected; "
+            "nothing rolled back — existing and preserved data kept",
+        )
+    ok, message, artifact = _write_manifest_verified(pkg, restore_bytes, current)
     if not ok:
-        return f"{message}; original preserved at {bak or artifact or pkg}"
+        return "failed", f"{message}; original preserved at {bak or artifact or pkg}"
     if bak:
-        _remove_quiet(bak)
-    return None
+        _unlink_if_bytes(bak, restore_bytes)
+    return "rolled", ""
 
 
 def main():
