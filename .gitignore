@@ -23,9 +23,9 @@ node_modules/
 __pycache__/
 *.pyc
 
-# snippet-sync.py manifest transaction artifacts: the OS-level lock file
-# persists by design; temp/backup/restore siblings are transient. Stale
-# *.new-* staging files can survive a crash mid-publish — they are inert
-# and never published, so they are ignored rather than committed.
+# Legacy snippet manifest-transaction leftovers (dotfiles#360): snippet-sync
+# reports these paths and never deletes them. Stale *.new-* staging files
+# can survive a crash mid-publish — they are inert and never published, so
+# they are ignored rather than committed.
 home/snippets/package.json.*
 home/snippets/vscode/*.new-*

@@ -28,6 +28,23 @@ vim.opt.lazyredraw = false
 vim.g.mapleader = " "
 vim.g.maplocalleader = "\\"
 
+-- Dotfiles snippet modules (dotfiles#360): snippets.lua loads the canonical
+-- home/snippets/vscode/*.json directly through LuaSnip's public API;
+-- snippet_edit.lua implements :SnippetEdit as a plain edit buffer. Both are
+-- dofile'd here so the LuaSnip config below and the user commands at the
+-- bottom can close over them. Missing files degrade to nil, never abort.
+local dotfiles_lua = vim.fn.expand("~/vimfiles/nvim/lua/dotfiles")
+local function dotfiles_module(name)
+	local path = dotfiles_lua .. "/" .. name .. ".lua"
+	if vim.fn.filereadable(path) ~= 1 then
+		return nil
+	end
+	local ok, mod = pcall(dofile, path)
+	return ok and mod or nil
+end
+local dotfiles_snippets = dotfiles_module("snippets")
+local dotfiles_snippet_edit = dotfiles_module("snippet_edit")
+
 require("lazy").setup({
 	spec = {
 		-- =============================================================
@@ -241,10 +258,13 @@ require("lazy").setup({
 			},
 			config = function(_, opts)
 				require("luasnip").setup(opts)
-				-- ドットファイル管理のスニペットディレクトリを読み込み
-				local snippet_dir = vim.fn.expand("~/.dotfiles/home/snippets")
-				if vim.fn.isdirectory(snippet_dir) == 1 then
-					require("luasnip.loaders.from_vscode").load({ paths = { snippet_dir } })
+				-- Canonical dotfiles snippets: the vscode/ directory itself is
+				-- the source (no manifest); the loader derives each file's
+				-- language from its stem plus the static aliases.
+				if dotfiles_snippets then
+					dotfiles_snippets.load()
+				else
+					vim.notify("dotfiles snippets: lua/dotfiles/snippets.lua missing (run script/link)", vim.log.levels.WARN)
 				end
 				-- friendly-snippetsも読み込み (package.jsonがルートにあるため明示的なパス指定が必要)
 				local friendly_dir = vim.fn.expand("~/.local/share/nvim/lazy/friendly-snippets")
@@ -802,34 +822,25 @@ map("n", "<leader>as", function() cargo_compete("submit") end, "Cargo compete su
 -- =============================================================
 -- Snippet Management Commands
 -- =============================================================
--- LuaSnip's from_vscode loader only reads files listed in
--- home/snippets/package.json contributes.snippets. snippet_edit.lua is
--- a thin adapter: script/snippet-sync.py is the single updater and owns
--- the whole :SnippetEdit transaction (register + create under the
--- OS-level manifest lock, rolled back together on failure). An
--- unregistered snippet would load on the GUI editors but never here,
--- and any failure is refused with its reason before anything changes
--- (dotfiles#360). :SnippetReload additionally syncs any snippet file
--- that appeared by another path before loading.
-local snippet_edit_path = vim.fn.expand("~/vimfiles/nvim/lua/dotfiles/snippet_edit.lua")
-local snippet_edit = vim.fn.filereadable(snippet_edit_path) == 1 and dofile(snippet_edit_path) or nil
+-- :SnippetEdit opens the canonical home/snippets/vscode/<lang>.json in a
+-- normal edit buffer (creating an unsaved empty-object buffer when absent);
+-- saving is the user's standard :write. :SnippetReload re-enumerates the
+-- directory read-only through LuaSnip's public API with session-scoped
+-- replacement keys — added/changed/deleted files are all reflected and
+-- repeated reloads never duplicate (dotfiles#360 final contract).
 vim.api.nvim_create_user_command("SnippetEdit", function(opts)
 	local lang = opts.args ~= "" and opts.args or vim.bo.filetype
-	if not snippet_edit then
-		vim.notify("SnippetEdit: " .. snippet_edit_path .. " is missing (run script/link)", vim.log.levels.ERROR)
+	if not dotfiles_snippet_edit then
+		vim.notify("SnippetEdit: lua/dotfiles/snippet_edit.lua missing (run script/link)", vim.log.levels.ERROR)
 		return
 	end
-	snippet_edit.edit(lang)
+	dotfiles_snippet_edit.edit(lang)
 end, { nargs = "?", desc = "Edit snippets for language" })
 
 vim.api.nvim_create_user_command("SnippetReload", function()
-	if snippet_edit then
-		local added = snippet_edit.ensure_all_registered()
-		if added > 0 then
-			vim.notify("Registered " .. added .. " new snippet file(s) in package.json", vim.log.levels.INFO)
-		end
+	if dotfiles_snippets then
+		dotfiles_snippets.reload()
 	end
-	require("luasnip.loaders.from_vscode").load({ paths = { vim.fn.expand("~/.dotfiles/home/snippets") } })
 	require("luasnip.loaders.from_vscode").load({ paths = { vim.fn.expand("~/.local/share/nvim/lazy/friendly-snippets") } })
 	vim.notify("Snippets reloaded", vim.log.levels.INFO)
 end, { desc = "Reload snippets from dotfiles" })

@@ -57,8 +57,8 @@ else
 fi
 
 # Editor snippet deployment is part of the managed contract (dotfiles#360):
-# verify every detected editor target and the LuaSnip manifest consistency.
-# Without an interpreter the check cannot run and is reported as a skip.
+# verify every detected editor target. Without an interpreter the check
+# cannot run and is reported as a skip.
 snippet_py=''
 for candidate in python3 python; do
   if command -v "$candidate" >/dev/null 2>&1; then
