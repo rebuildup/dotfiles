@@ -7,7 +7,7 @@
  */
 
 import { describe, expect, test } from "bun:test";
-import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 
@@ -639,11 +639,12 @@ open(str(b[0] / 'user.json'), 'w').write('{}')
         expect(readFileSync(join(vscode, "zig.json"), "utf8")).toBe("{}\n");
         const pkg = JSON.parse(readFileSync(pkgPath, "utf8"));
         expect(pkg.contributes.snippets).toContainEqual({ language: "zig", path: "./vscode/zig.json" });
-        // No journal, staging, or backup artifacts remain.
+        // The journal is always cleared; staging/backup orphans may be
+        // preserved (ownership unprovable) but are inert and gitignored.
+        expect(existsSync(join(snippets, "package.json.txn"))).toBe(false);
         expect(readdirSync(snippets).filter(
-          (f) => f !== "package.json" && f !== "package.json.lock" && f !== "vscode"
+          (f) => f.startsWith("package.json.tmp-")
         )).toEqual([]);
-        expect(readdirSync(vscode).filter((f) => f.includes(".new-"))).toEqual([]);
         const v = sync(home, vscode, "darwin", undefined, "verify");
         expect(v.err).not.toContain("interrupted edit transaction");
       });
@@ -705,6 +706,105 @@ open(str(b[0] / 'user.json'), 'w').write('{}')
       expect(existsSync(join(vscode, "zig.json"))).toBe(false);
       // The journal is preserved for diagnosis, not silently deleted.
       expect(readFileSync(join(snippets, "package.json.txn"), "utf8")).toBe("not json");
+    });
+  });
+
+  // -- `edit` recovery confinement (dotfiles#360 round 9): the journal is
+  // intent, not ownership — paths are re-derived from the current
+  // checkout, rollback requires proven current+backup bytes, and files
+  // merely named by a record are never deleted.
+  test("edit recovery never deletes a foreign file at a journal-era staging path", () => {
+    withTemp((root) => {
+      const { snippets, vscode } = makeSource(root);
+      const killed = edit(vscode, "zig", { SNIPPET_SYNC_TEST_KILL_AT: "journal" });
+      expect(killed.code).toBe(97);
+      const rec = JSON.parse(readFileSync(join(snippets, "package.json.txn"), "utf8"));
+      // A foreign writer lands data at the staging path the journal era
+      // would have used — recovery must not treat the record as proof
+      // of ownership.
+      const foreignPath = join(vscode, `zig.json.new-${rec.stamp}`);
+      writeFileSync(foreignPath, '{"foreign":"keep"}\n');
+      const r = edit(vscode, "zig");
+      expect(r.code).toBe(0);
+      expect(readFileSync(foreignPath, "utf8")).toBe('{"foreign":"keep"}\n');
+      expect(readFileSync(join(vscode, "zig.json"), "utf8")).toBe("{}\n");
+      expect(existsSync(join(snippets, "package.json.txn"))).toBe(false);
+    });
+  });
+
+  test("edit recovery is confined to the current checkout", () => {
+    withTemp((root) => {
+      const { snippets, vscode } = makeSource(root);
+      // Tree A interrupted mid-transaction, then copied to tree B.
+      const killed = edit(vscode, "zig", { SNIPPET_SYNC_TEST_KILL_AT: "manifest" });
+      expect(killed.code).toBe(97);
+      const bRoot = join(root, "b");
+      cpSync(snippets, join(bRoot, "snippets"), { recursive: true });
+      const bVscode = join(bRoot, "snippets", "vscode");
+      const r = edit(bVscode, "go");
+      expect(r.code).toBe(0);
+      // B converged locally: its own zig.json was published by recovery
+      // and its own journal cleared.
+      expect(readFileSync(join(bVscode, "zig.json"), "utf8")).toBe("{}\n");
+      expect(readFileSync(join(bVscode, "go.json"), "utf8")).toBe("{}\n");
+      expect(existsSync(join(bRoot, "snippets", "package.json.txn"))).toBe(false);
+      // A was never touched: no zig.json appeared there and its journal
+      // still records the interrupted transaction.
+      expect(existsSync(join(vscode, "zig.json"))).toBe(false);
+      expect(existsSync(join(snippets, "package.json.txn"))).toBe(true);
+    });
+  });
+
+  test("edit recovery never rolls back over later manifest changes", () => {
+    withTemp((root) => {
+      const { snippets, vscode } = makeSource(root);
+      const killed = edit(vscode, "zig", { SNIPPET_SYNC_TEST_KILL_AT: "manifest" });
+      expect(killed.code).toBe(97);
+      const pkgPath = join(snippets, "package.json");
+      // A later writer adds a rust registration and a description, and a
+      // foreign directory occupies the zig target.
+      const pkg = JSON.parse(readFileSync(pkgPath, "utf8"));
+      pkg.description = "external-later-change";
+      pkg.contributes.snippets = pkg.contributes.snippets.filter(
+        (e: { language: string }) => e.language !== "zig"
+      );
+      pkg.contributes.snippets.push({ language: "rust", path: "./vscode/rust.json" });
+      pkg.contributes.snippets.push({ language: "zig", path: "./vscode/zig.json" });
+      writeFileSync(pkgPath, JSON.stringify(pkg, null, 2) + "\n");
+      writeFileSync(join(vscode, "rust.json"), '{"rust":{}}\n');
+      mkdirSync(join(vscode, "zig.json"));
+      const before = readFileSync(pkgPath);
+      const r = edit(vscode, "go");
+      expect(r.code).toBe(1);
+      // The stale backup was NOT restored: later bytes survive intact.
+      expect(readFileSync(pkgPath)).toEqual(before);
+      expect(existsSync(join(snippets, "package.json.txn"))).toBe(false);
+      expect(statSync(join(vscode, "zig.json")).isDirectory()).toBe(true);
+      // Normal drift resolution then converges without data loss.
+      const home = join(root, "home");
+      mkdirSync(join(home, "Library", "Application Support", "Code"), { recursive: true });
+      const reg = sync(home, vscode, "darwin", undefined, "register");
+      expect(reg.code).toBe(0);
+      const after = JSON.parse(readFileSync(pkgPath, "utf8"));
+      const langs = after.contributes.snippets.map((e: { language: string }) => e.language);
+      expect(langs).toContain("rust");
+      expect(langs).not.toContain("zig");
+      expect(after.description).toBe("external-later-change");
+      expect(statSync(join(vscode, "zig.json")).isDirectory()).toBe(true);
+    });
+  });
+
+  test("edit recovery interrupted again still converges without data loss", () => {
+    withTemp((root) => {
+      const { snippets, vscode } = makeSource(root);
+      expect(edit(vscode, "zig", { SNIPPET_SYNC_TEST_KILL_AT: "manifest" }).code).toBe(97);
+      // The retry dies INSIDE recovery's publish boundary.
+      expect(edit(vscode, "zig", { SNIPPET_SYNC_TEST_KILL_AT: "staging" }).code).toBe(97);
+      expect(existsSync(join(snippets, "package.json.txn"))).toBe(true);
+      const r = edit(vscode, "zig");
+      expect(r.code).toBe(0);
+      expect(readFileSync(join(vscode, "zig.json"), "utf8")).toBe("{}\n");
+      expect(existsSync(join(snippets, "package.json.txn"))).toBe(false);
     });
   });
 
