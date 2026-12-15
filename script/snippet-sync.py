@@ -32,9 +32,13 @@ Commands:
              snippet files; Neovim's snippet_edit.lua is a thin adapter.
 
 Concurrency (ADR-0033): every manifest writer serializes on an OS-level
-lock at <package.json>.lock (flock/msvcrt). The kernel releases it when
-the holder dies, so a live writer is never broken no matter how long it
-runs and a crashed writer never wedges the lock. Manifest replacement is
+lock at <package.json>.lock (flock/msvcrt), held inside the
+checkout-scoped <gitdir>/dotfiles-update.lock that pc-setup's git sync
+shares (same OS primitive — flock(2)/LockFile byte-range — so a
+checkout-mutating merge can never interleave with a manifest
+transaction). The kernel releases both locks when the holder dies, so
+a live writer is never broken no matter how long it runs and a crashed
+writer never wedges either lock. Manifest replacement is
 temp-write + byte-verify + preservation copy + atomic rename + committed
 re-read; failures restore the original bytes or report the preserved
 .bak location.
@@ -636,7 +640,7 @@ class _ManifestError(Exception):
 
 _MANIFEST_LOCK_WAIT_S = 3
 _CHECKOUT_LOCK_WAIT_S = 15
-_CHECKOUT_LOCK_DIRNAME = "dotfiles-update.lock"
+_CHECKOUT_LOCK_NAME = "dotfiles-update.lock"
 
 
 def _checkout_gitdir(pkg):
@@ -657,121 +661,46 @@ def _checkout_gitdir(pkg):
     return gitdir or None
 
 
-def _pid_alive(pid):
-    """Best-effort same-host process liveness for the checkout lock owner.
-    Pid reuse is an accepted limitation — the same contract pc-setup's
-    converge lock already uses."""
-    if os.name == "nt":
-        import ctypes
-
-        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
-        handle = kernel32.OpenProcess(0x1000, False, pid)  # QUERY_LIMITED_INFORMATION
-        if handle:
-            kernel32.CloseHandle(handle)
-            return True
-        # ERROR_ACCESS_DENIED means the process exists but is not
-        # queryable — still alive for lock purposes.
-        return ctypes.get_last_error() == 5
-    try:
-        os.kill(pid, 0)
-        return True
-    except ProcessLookupError:
-        return False
-    except PermissionError:
-        return True
-    except OSError:
-        return False
-
-
-def _checkout_lock_owner(lockdir):
-    try:
-        raw = (lockdir / "pid").read_text(encoding="ascii").strip()
-        return int(raw)
-    except (OSError, ValueError):
-        return None
-
-
-def _checkout_lock_remove(lockdir):
-    """Remove `lockdir` via move-aside so a concurrently re-acquired lock
-    is never deleted. Only a directory holding nothing but `pid` (or
-    nothing) is deleted — foreign content is preserved in place."""
-    aside = lockdir.with_name(
-        f"{lockdir.name}.stale-{os.getpid()}-{time.time_ns()}"
-    )
-    try:
-        os.rename(lockdir, aside)
-    except OSError:
-        return
-    try:
-        if aside.is_dir() and not aside.is_symlink():
-            names = {p.name for p in aside.iterdir()}
-            if names <= {"pid"}:
-                shutil.rmtree(aside)
-        else:
-            aside.unlink(missing_ok=True)
-    except OSError:
-        pass
-
-
 @contextlib.contextmanager
 def _checkout_update_lock(pkg):
     """The checkout-scoped update lock shared with pc-setup's canonical
     git sync (syncDotfiles.sh/.ps1, ADR-0033): <gitdir>/
     dotfiles-update.lock held for the WHOLE manifest transaction so the
     manifest read->commit section can never interleave with a
-    checkout-mutating git switch/merge --ff-only. This is a cooperative
+    checkout-mutating git merge --ff-only. This is a cooperative
     contract between the two regular writers — it does not and cannot
     block arbitrary non-cooperative writers; those are caught by the
     pre-commit consistency check in _write_manifest_verified instead.
 
-    mkdir is the atomic primitive (same convention as pc-setup's
-    converge lock — macOS has no flock); the owner pid gives kernel-free
-    liveness, a dead owner's lock is reclaimed move-aside, and a live
-    owner's lock is waited on for _CHECKOUT_LOCK_WAIT_S then refused."""
+    The lock is a regular FILE carrying an OS-level advisory lock —
+    flock(2) on POSIX, a LockFile byte-range on Windows — the same
+    primitive _manifest_lock already uses and the same one pc-setup's
+    sync acquires (perl flock(2) / .NET FileStream.Lock on byte 0).
+    Ownership is kernel-enforced: the lock is released when the holding
+    process dies, so there is no pid file, no stale-reclaim protocol,
+    and no window in which a second writer can believe it owns the
+    lock — a crashed or killed holder can never produce double
+    ownership. The file itself is created once and NEVER deleted: a
+    failed acquisition leaves it untouched, and nothing later treats
+    it as a transaction artifact to remove."""
     gitdir = _checkout_gitdir(pkg)
     if not gitdir:
         yield
         return
-    lockdir = Path(gitdir) / _CHECKOUT_LOCK_DIRNAME
-    deadline = time.monotonic() + _CHECKOUT_LOCK_WAIT_S
-    while True:
-        try:
-            os.mkdir(lockdir)
-            break
-        except FileExistsError:
-            pass
-        except OSError as exc:
-            raise _ManifestError(
-                f"cannot create checkout update lock {lockdir}: {exc}"
-            )
-        owner = _checkout_lock_owner(lockdir)
-        if owner is None:
-            # The holder may have created the directory and not yet
-            # written its pid — give it a moment before calling it stale.
-            time.sleep(0.2)
-            owner = _checkout_lock_owner(lockdir)
-        if owner == os.getpid():
-            break
-        if owner is not None and _pid_alive(owner):
-            if time.monotonic() >= deadline:
-                raise _ManifestError(
-                    f"checkout update in progress; lock held by pid {owner} "
-                    f"({lockdir})"
-                )
-            time.sleep(0.1)
-            continue
-        _checkout_lock_remove(lockdir)
+    lock = Path(gitdir) / _CHECKOUT_LOCK_NAME
     try:
-        (lockdir / "pid").write_text(f"{os.getpid()}\n", encoding="ascii")
+        fd = os.open(lock, os.O_CREAT | os.O_RDWR, 0o644)
     except OSError as exc:
-        _checkout_lock_remove(lockdir)
-        raise _ManifestError(f"cannot mark checkout update lock {lockdir}: {exc}")
+        raise _ManifestError(f"cannot open checkout update lock {lock}: {exc}")
     try:
+        if not _os_lock(fd, _CHECKOUT_LOCK_WAIT_S):
+            raise _ManifestError(
+                f"checkout update in progress; lock held by another writer ({lock})"
+            )
         yield
     finally:
-        owner = _checkout_lock_owner(lockdir)
-        if owner == os.getpid():
-            _checkout_lock_remove(lockdir)
+        _os_unlock(fd)
+        os.close(fd)
 
 
 def _os_lock(fd, timeout_s):

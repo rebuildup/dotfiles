@@ -980,15 +980,23 @@ open(str(b[0] / 'user.json'), 'w').write('{}')
   test("the checkout update lock serializes edits against a cooperative sync", async () => {
     await withTempAsync(async (root) => {
       const { vscode, repo } = makeGitSource(root);
-      const gitdir = join(repo, ".git");
-      const lockdir = join(gitdir, "dotfiles-update.lock");
-      // A cooperative writer (same contract as pc-setup's sync) holds
-      // the checkout lock for ~3s: the edit must wait, then proceed.
-      const holder = Bun.spawn([PYTHON!, "-c",
-        "import os,time,sys;" +
-        `os.mkdir(${JSON.stringify(lockdir.replace(/\\/g, "/"))});` +
-        `open(${JSON.stringify((lockdir + "/pid").replace(/\\/g, "/"))},'w').write(str(os.getpid()));` +
-        "time.sleep(3)"], { stdout: "ignore", stderr: "ignore" });
+      // The shared checkout lock is a regular FILE carrying an OS
+      // advisory lock (flock(2) / LockFile byte-range) — the same
+      // primitive pc-setup's syncDotfiles acquires. A cooperative
+      // writer holds it for ~3s: the edit must wait, then proceed.
+      const lockfile = join(repo, ".git", "dotfiles-update.lock");
+      const holderCode = (sleepS: number) =>
+        "import os,sys,time;" +
+        "fd=os.open(sys.argv[1],os.O_CREAT|os.O_RDWR,0o644);" +
+        (process.platform === "win32"
+          ? "import msvcrt;os.lseek(fd,0,0);msvcrt.locking(fd,msvcrt.LK_LOCK,1);"
+          : "import fcntl;fcntl.flock(fd,fcntl.LOCK_EX);") +
+        `time.sleep(${sleepS})`;
+      const spawnHolder = (sleepS: number) =>
+        Bun.spawn([PYTHON!, "-c", holderCode(sleepS), lockfile],
+          { stdout: "ignore", stderr: "ignore" });
+
+      const holder = spawnHolder(3);
       await Bun.sleep(400);
       const started = Date.now();
       const r = await result(editAsync(vscode, "zig"));
@@ -996,20 +1004,22 @@ open(str(b[0] / 'user.json'), 'w').write('{}')
       expect(r.code).toBe(0);
       expect(elapsed).toBeGreaterThanOrEqual(2000);
       expect(existsSync(join(vscode, "zig.json"))).toBe(true);
-      const deadPid = holder.pid;
       await holder.exited;
-      // After the holder exits its pid is dead: the lock is reclaimed
-      // immediately rather than waited out.
-      const stale = Bun.spawnSync([PYTHON!, "-c",
-        "import os;" +
-        `os.makedirs(${JSON.stringify(lockdir.replace(/\\/g, "/"))}, exist_ok=True);` +
-        `open(${JSON.stringify((lockdir + "/pid").replace(/\\/g, "/"))},'w').write(${JSON.stringify(String(deadPid))})`],
-        { stdout: "ignore", stderr: "ignore" });
-      expect(stale.exitCode).toBe(0);
+
+      // A holder KILLED mid-lock releases the OS lock immediately: the
+      // next writer acquires without any stale wait and there is no
+      // double-ownership window — the kernel owns the lifetime.
+      const dead = spawnHolder(30);
+      await Bun.sleep(400);
+      dead.kill();
+      await dead.exited;
       const quick = edit(vscode, "go");
       expect(quick.code).toBe(0);
       expect(existsSync(join(vscode, "go.json"))).toBe(true);
-      expect(existsSync(lockdir)).toBe(false);
+
+      // The lock file is infrastructure: it persists and is never a
+      // deletion target for any transaction.
+      expect(statSync(lockfile).isFile()).toBe(true);
     });
   }, 60_000);
 
