@@ -72,12 +72,72 @@ if scenario == "edit-new" then
   check(M.edit("zig", root) == true, "edit returns true")
   check(vim.fn.filereadable(root .. "/vscode/zig.json") == 1, "zig.json created")
   check(registered("zig"), "zig registered in manifest")
+  check(vim.fn.glob(root .. "/package.json.*") == "", "no temp/backup leftovers")
   M.edit("zig", root)
   local n = 0
   for _, e in ipairs(pkg().contributes.snippets) do
     if e.path == "./vscode/zig.json" then n = n + 1 end
   end
   check(n == 1, "second edit does not duplicate the entry")
+elseif scenario == "writefail-rc" or scenario == "writefail-throw" then
+  -- Failure injection: writefile reports -1 or throws. The manifest must
+  -- stay byte-identical, no snippet file may appear, and a reason must be
+  -- notified — a false "added" is the audited bug.
+  local orig = vim.fn.writefile
+  if scenario == "writefail-rc" then
+    vim.fn.writefile = function() return -1 end
+  else
+    vim.fn.writefile = function() error("simulated disk full") end
+  end
+  local before = table.concat(vim.fn.readfile(root .. "/package.json"), "\\n")
+  check(M.edit("zig", root) == false, "edit refused on writefile failure")
+  vim.fn.writefile = nil
+  check(table.concat(vim.fn.readfile(root .. "/package.json"), "\\n") == before, "manifest byte-identical after failure")
+  check(vim.fn.filereadable(root .. "/vscode/zig.json") == 0, "no snippet file created")
+  check(not registered("zig"), "nothing registered")
+  check(#notices > 0 and notices[1]:match("cannot register"), "reason notified: " .. table.concat(notices, "|"))
+  check(vim.fn.glob(root .. "/package.json.*") == "", "no temp/backup leftovers")
+elseif scenario == "commitfail" then
+  -- Failure injection mid-commit: the temp->package.json rename fails
+  -- after the original was already moved aside. The original manifest
+  -- must be restored byte-for-byte.
+  local orig_rename = os.rename
+  os.rename = function(src, dst)
+    if tostring(src):match("%.tmp%-") then return nil, "simulated commit failure" end
+    return orig_rename(src, dst)
+  end
+  local before = table.concat(vim.fn.readfile(root .. "/package.json"), "\\n")
+  check(M.edit("zig", root) == false, "edit refused on commit failure")
+  os.rename = orig_rename
+  check(table.concat(vim.fn.readfile(root .. "/package.json"), "\\n") == before, "manifest restored byte-identical")
+  check(vim.fn.filereadable(root .. "/vscode/zig.json") == 0, "no snippet file created")
+  check(not registered("zig"), "nothing registered")
+  check(#notices > 0 and notices[1]:match("cannot register"), "reason notified: " .. table.concat(notices, "|"))
+  check(vim.fn.glob(root .. "/package.json.*") == "", "no temp/backup leftovers")
+elseif scenario == "ensure-all-failnotify" then
+  vim.fn.writefile({ '{"ext":{}}' }, root .. "/vscode/ext.json")
+  local orig = vim.fn.writefile
+  vim.fn.writefile = function() return -1 end
+  check(M.ensure_all_registered(root) == 0, "nothing registered on write failure")
+  vim.fn.writefile = nil
+  check(not registered("ext"), "ext not registered")
+  check(table.concat(vim.fn.readfile(root .. "/package.json"), "\\n") ~= "", "manifest still readable")
+  local found = false
+  for _, n in ipairs(notices) do if n:match("cannot register") then found = true end end
+  check(found, "failure reason notified: " .. table.concat(notices, "|"))
+elseif scenario == "snippet-writefail" then
+  -- Registration succeeds but the snippet file write fails: no partial
+  -- file may be left behind.
+  local orig = vim.fn.writefile
+  vim.fn.writefile = function(lines, path)
+    if tostring(path):match("vscode/zig%.json") then return -1 end
+    return orig(lines, path)
+  end
+  check(M.edit("zig", root) == false, "edit refused when snippet write fails")
+  vim.fn.writefile = nil
+  check(registered("zig"), "registration itself completed")
+  check(vim.fn.filereadable(root .. "/vscode/zig.json") == 0, "no partial snippet file left")
+  check(#notices > 0 and notices[1]:match("cannot create"), "reason notified: " .. table.concat(notices, "|"))
 elseif scenario == "edit-badmanifest" then
   vim.fn.writefile({ "this is not json {{{" }, root .. "/package.json")
   local before = vim.fn.readfile(root .. "/package.json")
@@ -141,6 +201,56 @@ describeNvim("snippet_edit.lua registration contract", () => {
     withTemp((root) => {
       const snippets = makeRoot(root);
       const r = run(snippets, "edit-badmanifest");
+      expect(r.out).toContain("SCENARIO-OK");
+      expect(existsSync(join(snippets, "vscode", "zig.json"))).toBe(false);
+    });
+  });
+
+  test("writefile -1 refuses before creation and preserves the manifest byte-for-byte", () => {
+    withTemp((root) => {
+      const snippets = makeRoot(root);
+      const manifest = readFileSync(join(snippets, "package.json"));
+      const r = run(snippets, "writefail-rc");
+      expect(r.out).toContain("SCENARIO-OK");
+      expect(readFileSync(join(snippets, "package.json"))).toEqual(manifest);
+      expect(existsSync(join(snippets, "vscode", "zig.json"))).toBe(false);
+    });
+  });
+
+  test("writefile exception refuses before creation and preserves the manifest", () => {
+    withTemp((root) => {
+      const snippets = makeRoot(root);
+      const manifest = readFileSync(join(snippets, "package.json"));
+      const r = run(snippets, "writefail-throw");
+      expect(r.out).toContain("SCENARIO-OK");
+      expect(readFileSync(join(snippets, "package.json"))).toEqual(manifest);
+      expect(existsSync(join(snippets, "vscode", "zig.json"))).toBe(false);
+    });
+  });
+
+  test("mid-commit rename failure restores the original manifest", () => {
+    withTemp((root) => {
+      const snippets = makeRoot(root);
+      const manifest = readFileSync(join(snippets, "package.json"));
+      const r = run(snippets, "commitfail");
+      expect(r.out).toContain("SCENARIO-OK");
+      expect(readFileSync(join(snippets, "package.json"))).toEqual(manifest);
+      expect(existsSync(join(snippets, "vscode", "zig.json"))).toBe(false);
+    });
+  });
+
+  test("ensure_all_registered notifies when registration cannot be written", () => {
+    withTemp((root) => {
+      const snippets = makeRoot(root);
+      const r = run(snippets, "ensure-all-failnotify");
+      expect(r.out).toContain("SCENARIO-OK");
+    });
+  });
+
+  test("snippet file write failure leaves no partial file", () => {
+    withTemp((root) => {
+      const snippets = makeRoot(root);
+      const r = run(snippets, "snippet-writefail");
       expect(r.out).toContain("SCENARIO-OK");
       expect(existsSync(join(snippets, "vscode", "zig.json"))).toBe(false);
     });
