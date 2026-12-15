@@ -977,6 +977,34 @@ open(str(b[0] / 'user.json'), 'w').write('{}')
     });
   });
 
+  test("edit never deletes an unacquired artifact path even with identical bytes", () => {
+    withTemp((root) => {
+      const { snippets, vscode } = makeSource(root);
+      const pkgPath = join(snippets, "package.json");
+      const before = readFileSync(pkgPath);
+      // The audit counterexample: a foreign file lands at the .bak path
+      // holding byte-IDENTICAL content to the manifest original. O_EXCL
+      // acquisition fails, the transaction refuses — and cleanup must
+      // not delete a path it never acquired, even though the bytes
+      // match what the backup would have held.
+      const hook = [
+        "import os",
+        `pkg = Path(${JSON.stringify(pkgPath.replace(/\\/g, "/"))})`,
+        `pkg.with_name(pkg.name + '.bak-' + stamp).write_bytes(pkg.read_bytes())`,
+      ].join("\n");
+      const r = edit(vscode, "zig", { SNIPPET_SYNC_TEST_JOURNAL_HOOK: hook });
+      expect(r.code).toBe(1);
+      expect(r.err).toContain("occupied");
+      const bak = readdirSync(snippets).find((f) => f.startsWith("package.json.bak-"));
+      expect(bak).toBeDefined();
+      // The foreign file survives byte-for-byte despite matching orig.
+      expect(readFileSync(join(snippets, bak!), "utf8")).toBe(before.toString());
+      expect(readFileSync(pkgPath)).toEqual(before);
+      expect(existsSync(join(vscode, "zig.json"))).toBe(false);
+      expect(existsSync(join(snippets, "package.json.txn"))).toBe(false);
+    });
+  });
+
   test("the checkout update lock serializes edits against a cooperative sync", async () => {
     await withTempAsync(async (root) => {
       const { vscode, repo } = makeGitSource(root);

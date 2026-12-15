@@ -827,11 +827,16 @@ def _write_manifest_verified(pkg, content, orig, keep_backup=False, stamp=None):
     tmp = pkg.with_name(f"{pkg.name}.tmp-{stamp}")
     bak = pkg.with_name(f"{pkg.name}.bak-{stamp}")
     # The .bak copy is deleted on every path except the one that reports
-    # or keeps it.
+    # or keeps it. have_tmp/have_bak record ACTUAL acquisition: a path
+    # whose O_EXCL create failed is foreign data and must never become
+    # a cleanup target — even when its bytes happen to match ours.
     keep_bak = False
+    have_tmp = False
+    have_bak = False
     try:
         try:
             _write_exclusive(tmp, content)
+            have_tmp = True
         except FileExistsError:
             return (
                 False,
@@ -842,10 +847,10 @@ def _write_manifest_verified(pkg, content, orig, keep_backup=False, stamp=None):
         except OSError as exc:
             return False, f"temp write failed: {exc}", None
 
-        have_bak = False
         if orig is not None:
             try:
                 _write_exclusive(bak, orig)
+                have_bak = True
             except FileExistsError:
                 _unlink_if_bytes(tmp, content)
                 return (
@@ -857,7 +862,6 @@ def _write_manifest_verified(pkg, content, orig, keep_backup=False, stamp=None):
             except OSError as exc:
                 _unlink_if_bytes(tmp, content)
                 return False, f"backup write failed: {exc}", None
-            have_bak = True
 
         # Test hook: a non-cooperative writer lands its change AFTER the
         # artifacts exist but BEFORE the consistency check — the check
@@ -922,10 +926,14 @@ def _write_manifest_verified(pkg, content, orig, keep_backup=False, stamp=None):
         )
     finally:
         # Artifact retirement follows the same contract as every other
-        # transaction artifact: delete only while the bytes are provably
-        # the ones this call wrote.
-        _unlink_if_bytes(tmp, content)
-        if not keep_bak and orig is not None:
+        # transaction artifact AND requires actual acquisition: only a
+        # path this call created via O_EXCL may be deleted, and only
+        # while its bytes are provably the ones this call wrote. A path
+        # whose acquisition failed is foreign data — preserved even when
+        # its bytes coincidentally match.
+        if have_tmp:
+            _unlink_if_bytes(tmp, content)
+        if have_bak and not keep_bak:
             _unlink_if_bytes(bak, orig)
 
 
@@ -1054,8 +1062,10 @@ def _write_bytes_atomic(path, content):
     where an occupying file this transaction did not create must be
     preserved."""
     tmp = path.with_name(f"{path.name}.tmp-{_uniq_stamp()}")
+    have_tmp = False
     try:
         _write_exclusive(tmp, content)
+        have_tmp = True
         try:
             os.link(tmp, path)
         except FileExistsError:
@@ -1066,7 +1076,11 @@ def _write_bytes_atomic(path, content):
         except OSError as exc:
             raise OSError(f"cannot publish journal {path}: {exc}")
     finally:
-        _unlink_if_bytes(tmp, content)
+        # Only a temp this call actually created may be retired — an
+        # O_EXCL failure leaves foreign bytes untouched even when they
+        # happen to match `content`.
+        if have_tmp:
+            _unlink_if_bytes(tmp, content)
 
 
 def _kill_point(name):
