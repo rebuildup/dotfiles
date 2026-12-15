@@ -74,13 +74,12 @@ local function sync()
 	for _, path in ipairs(vim.fn.globpath(dir, "*.json", false, true)) do
 		local stem = vim.fn.fnamemodify(path, ":t"):match("^(.*)%.json$")
 		if stem and stem ~= "" then
-			local ok, err = pcall(vim.json.decode, table.concat(vim.fn.readfile(path), "\n"))
-			if not ok then
-				vim.notify(
-					("dotfiles snippets: invalid JSON %s: %s"):format(path, err),
-					vim.log.levels.ERROR
-				)
-			else
+			-- One protected call covers read, strict-JSON validation, and
+			-- the cache parse: any failure (unreadable file, a directory
+			-- named *.json, parser-rejected content) notifies this path
+			-- and leaves every other file loading normally.
+			local ok, per_ft = pcall(function()
+				vim.json.decode(table.concat(vim.fn.readfile(path), "\n"))
 				-- Warm the cache, then register only cache-HIT results. A
 				-- fetch miss returns the cached originals themselves; if
 				-- those were ever registered, same-key invalidation on
@@ -89,10 +88,21 @@ local function sync()
 				-- The originals therefore stay out of the collection and
 				-- every generation we register is an independent copy.
 				cache:fetch(path)
+				local out = {}
 				for _, ft in ipairs(fts_for(stem)) do
-					local data = cache:fetch(path)
+					out[ft] = cache:fetch(path).snippets
+				end
+				return out
+			end)
+			if not ok then
+				vim.notify(
+					("dotfiles snippets: cannot load %s: %s"):format(path, per_ft),
+					vim.log.levels.ERROR
+				)
+			else
+				for ft, snips in pairs(per_ft) do
 					by_ft[ft] = by_ft[ft] or {}
-					vim.list_extend(by_ft[ft], data.snippets)
+					vim.list_extend(by_ft[ft], snips)
 					desired[ft] = true
 				end
 			end

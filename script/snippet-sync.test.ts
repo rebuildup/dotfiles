@@ -280,6 +280,44 @@ describePy("snippet-sync.py directory deployment", () => {
       expect(lstatSync(join(home, "Library", "Application Support", "Code", "User", "snippets")).isSymbolicLink()).toBe(true);
     });
   });
+  test("an unverifiable checkout refuses link but still allows verify", () => {
+    withTemp((root) => {
+      const { vscode } = makeSource(root);
+      const home = join(root, "home");
+      mkdirSync(join(home, "Library", "Application Support", "Code"), { recursive: true });
+      // PATH without git: the checkout probe cannot decide, so the
+      // mutating command must fail closed while read-only verify runs.
+      const env: Record<string, string> = {
+        ...process.env,
+        SNIPPET_SYNC_HOME: home,
+        SNIPPET_SYNC_SOURCE: vscode,
+        SNIPPET_SYNC_PLATFORM: "darwin",
+        PATH: root,
+        DOTFILES_DEPLOY_FROM_WORKTREE: "",
+      };
+      const run = (cmd: "link" | "verify") =>
+        Bun.spawnSync([PYTHON!, SCRIPT, cmd], { env, stdout: "pipe", stderr: "pipe" });
+
+      const refused = run("link");
+      expect(refused.exitCode).toBe(1);
+      expect(refused.stderr.toString()).toContain("cannot verify checkout kind");
+      expect(existsSync(join(home, "Library", "Application Support", "Code", "User", "snippets"))).toBe(false);
+
+      // verify is read-only: it still runs and reports drift (exit 1
+      // before anything is deployed), it just cannot mutate.
+      const verified = run("verify");
+      expect(verified.exitCode).toBe(1);
+      expect(verified.stderr.toString() + verified.stdout.toString()).toContain("cannot verify checkout kind");
+
+      // The explicit opt-in still deploys from an unverified checkout.
+      const optedIn = Bun.spawnSync([PYTHON!, SCRIPT, "link"], {
+        env: { ...env, DOTFILES_DEPLOY_FROM_WORKTREE: "1" },
+        stdout: "pipe", stderr: "pipe",
+      });
+      expect(optedIn.exitCode).toBe(0);
+      expect(run("verify").exitCode).toBe(0);
+    });
+  });
   test("re-audit: a foreign dir racing placement is never nested or lost", () => {
     withTemp((root) => {
       const home = join(root, "home");
