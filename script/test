@@ -505,6 +505,39 @@ if ! grep -q 'preserved at' "$race_out"; then
   exit 1
 fi
 
+# Re-audit (dotfiles#359): the same race exists on the absent/new-deployment
+# path — a directory created between the absence check and ln -s swallows
+# the link as <dir>/<source-basename> yet the old code still printed
+# "linked" and exited 0. Placement must verify the destination itself is
+# the expected link, remove only that exact artifact, leave the foreign
+# directory untouched, and fail nonzero.
+absent_repo="$tmp/absent-repo"
+mkdir -p "$absent_repo/home/git"
+cp -R "$repo_root/script" "$absent_repo/script"
+printf '.gitconfig\tgit/gitconfig\n' > "$absent_repo/home/manifest"
+printf '[user]\n\tname = t\n' > "$absent_repo/home/git/gitconfig"
+absent_home="$tmp/absent-home"
+mkdir -p "$absent_home"
+absent_out="$tmp/absent-link.out"
+if DOTFILES_TEST_LINK_PLACE_HOOK="mkdir -p \"\$DOTFILES_TEST_LINK_TARGET\"" \
+  HOME="$absent_home" XDG_CONFIG_HOME="$absent_home/.config" \
+  "$absent_repo/script/link" >"$absent_out" 2>&1; then
+  printf 'link reported success while an absent destination was raced by a directory\n' >&2
+  exit 1
+fi
+if [[ -L "$absent_home/.gitconfig" || ! -d "$absent_home/.gitconfig" ]]; then
+  printf 'raced absent deployment did not leave the foreign directory untouched\n' >&2
+  exit 1
+fi
+if [[ -n "$(find "$absent_home" -type l -print -quit)" ]]; then
+  printf 'raced absent deployment left a nested link artifact\n' >&2
+  exit 1
+fi
+if ! grep -q 'could not be linked' "$absent_out"; then
+  printf 'raced absent deployment did not report the failure: %s\n' "$(cat "$absent_out")" >&2
+  exit 1
+fi
+
 # Manifest validation rejects nested managed destinations: a directory unit
 # owns its subtree, so `a` and `a/b` may not both be declared.
 nested_repo="$tmp/nested-repo"

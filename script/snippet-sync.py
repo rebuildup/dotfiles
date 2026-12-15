@@ -361,13 +361,43 @@ def _restore_moved(backup, dst):
         return False
 
 
-def _remove_tree_quiet(path):
-    """Delete a moved-aside backup only after _tree_matches proves it is
-    still exactly the recorded old deployment."""
+def _retire_backup(backup, snapshot):
+    """Delete exactly the snapshot-recorded entries from the moved-aside
+    backup — never a recursive delete (dotfiles#360 re-audit): an
+    unrecorded file written into the backup after the match check must
+    survive. Each link is removed only while it still is the recorded
+    link with the same raw target, directories only via os.rmdir which
+    refuses anything not empty, deepest first, the backup root last.
+    Returns True only when the backup is fully gone."""
+    links, dirs = snapshot
+    # Verify every recorded link before deleting any, so a mismatch never
+    # leaves a half-retired backup.
+    for rel, raw in links:
+        path = backup / rel
+        try:
+            if not (os.path.islink(path) and os.readlink(path) == raw):
+                return False
+        except OSError:
+            return False
+    for rel, raw in links:
+        path = backup / rel
+        try:
+            if not (os.path.islink(path) and os.readlink(path) == raw):
+                return False
+            os.remove(path)
+        except OSError:
+            return False
+    for rel in sorted((d for d in dirs if d != "."),
+                      key=lambda s: s.count("/"), reverse=True):
+        try:
+            os.rmdir(backup / rel)
+        except OSError:
+            return False
     try:
-        shutil.rmtree(path)
+        os.rmdir(backup)
     except OSError:
-        pass
+        return False
+    return True
 
 
 def _read_through(dst):
@@ -449,13 +479,15 @@ def _apply(src, dst, action):
             _remove_quiet(dst)
             return _fail_adoption(dst, tmp, backup,
                                   "link created but cannot be read through")
-        # Success: delete the preserved tree only while it still provably
-        # matches the recorded snapshot; otherwise keep it and report.
-        if _tree_matches(backup, snapshot):
-            _remove_tree_quiet(backup)
+        # Success: retire the preserved tree entry-by-entry, never by
+        # recursive delete — anything unrecorded that appeared in the
+        # backup survives and the backup stays at its reported path
+        # (dotfiles#360 re-audit).
+        if _retire_backup(backup, snapshot):
+            pass
         else:
             print(f"notice: preserved old deployment at {backup} "
-                  "(contents changed during adoption; not deleted)",
+                  "(unrecorded or changed content; not deleted)",
                   file=sys.stderr)
         return True, "linked"
 
@@ -596,11 +628,26 @@ def main():
     # drift means a snippet loads on the GUI editors but not in Neovim, so
     # it is reported even when no GUI editor is installed.
     manifest_problems = _manifest_problems()
+    if cmd == "link" and manifest_problems:
+        # :SnippetEdit (and any other editor-side addition) creates files
+        # the manifest does not know about; link completes the registration
+        # itself so an edited snippet is never left silently unloaded
+        # (dotfiles#360 re-audit).
+        changed, message = _register_manifest()
+        if changed:
+            print(f"manifest  updated       {message}")
+        manifest_problems = _manifest_problems()
     for problem in manifest_problems:
         print(f"manifest  {'':15}  {problem}", file=sys.stderr)
     if manifest_problems:
         print("manifest  {'':15}  Neovim will not load unregistered snippets; "
               "run script/snippet-sync.py register to fix", file=sys.stderr)
+    if cmd == "link" and manifest_problems:
+        # Fail before any target is touched: an unfixable manifest drift
+        # must not be papered over by a partially applied link.
+        print("manifest drift could not be resolved; nothing was changed",
+              file=sys.stderr)
+        return 1
 
     if worktree and cmd == "verify":
         # Live snippet links resolve into the primary deployment checkout,

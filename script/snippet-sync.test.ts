@@ -398,4 +398,59 @@ describePy("snippet-sync.py directory deployment", () => {
       expect(lstatSync(dir).isSymbolicLink()).toBe(false);
     });
   });
+
+  test("re-audit: a late write into the preserved backup is never deleted", () => {
+    withTemp((root) => {
+      const home = join(root, "home");
+      const { snippets, vscode } = makeSource(root);
+      writeFileSync(join(snippets, "cpp.json"), '{"old":true}\n');
+      const dir = join(home, "Library", "Application Support", "Code", "User", "snippets");
+      mkdirSync(dir, { recursive: true });
+      symlinkSync(join(snippets, "cpp.json"), join(dir, "cpp.json"));
+
+      // After the old tree is moved aside but before the backup is
+      // retired, an unrecorded file lands inside it. A recursive delete
+      // justified by the earlier match check would silently lose it
+      // (dotfiles#360 re-audit); the backup must survive instead.
+      const hook = `
+b = list(target.parent.glob('.' + target.name + '.dotfiles-adopt-old-*'))
+open(str(b[0] / 'user.json'), 'w').write('{}')
+`;
+      const r = sync(home, vscode, "darwin", undefined, "link",
+        { SNIPPET_SYNC_TEST_PLACE_HOOK: hook });
+      expect(r.code).toBe(0);
+      // The new deployment is live and the adoption reported success.
+      expect(lstatSync(dir).isSymbolicLink()).toBe(true);
+      expect(linkTarget(dir)).toBe(vscode);
+      // The preserved backup was kept, and the unrecorded write survived.
+      const backup = readdirSync(dirname(dir)).find((n) => n.includes("dotfiles-adopt-old"));
+      expect(backup).toBeDefined();
+      expect(readFileSync(join(dirname(dir), backup!, "user.json"), "utf8")).toBe("{}");
+      expect(r.err).toContain("preserved old deployment");
+    });
+  });
+
+  test("re-audit: link completes registration for :SnippetEdit files", () => {
+    withTemp((root) => {
+      const home = join(root, "home");
+      const { snippets, vscode } = makeSource(root);
+      // :SnippetEdit created a snippet file the LuaSnip manifest does not
+      // know about; link must complete the registration itself rather than
+      // leaving it silently unloaded in Neovim (dotfiles#360 re-audit).
+      writeFileSync(join(vscode, "zig.json"), '{"x":3}\n');
+      mkdirSync(join(home, "Library", "Application Support", "Code"), { recursive: true });
+
+      const r = sync(home, vscode, "darwin");
+      expect(r.code).toBe(0);
+      expect(r.out).toContain("manifest  updated");
+      const pkg = JSON.parse(readFileSync(join(snippets, "package.json"), "utf8"));
+      expect(pkg.contributes.snippets).toContainEqual({ language: "zig", path: "./vscode/zig.json" });
+      // The deployment itself still happened.
+      const dir = join(home, "Library", "Application Support", "Code", "User", "snippets");
+      expect(lstatSync(dir).isSymbolicLink()).toBe(true);
+      // And verify is clean afterwards — registration and loading agree.
+      const v = sync(home, vscode, "darwin", undefined, "verify");
+      expect(v.code).toBe(0);
+    });
+  });
 });

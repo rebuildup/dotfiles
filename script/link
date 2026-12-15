@@ -159,12 +159,39 @@ while IFS= read -r -d '' entry; do
     continue
   fi
 
-  if ! mkdir -p "$(dirname "$target")" || ! ln -s "$source" "$target"; then
+  # New deployments take the same contract as adoption: ln -s nests inside
+  # a directory that races into place, so the result is only a success when
+  # the destination itself is the expected link and reads through. A
+  # directory that swallowed the link contributes only the exact
+  # <dir>/<source-basename> artifact, which is removed — nothing else
+  # (dotfiles#359 re-audit).
+  if ! mkdir -p "$(dirname "$target")"; then
     printf 'error    %s could not be linked\n' "$target" >&2
     status=1
-  else
-    printf 'linked   %s -> %s\n' "$target" "$source"
+    continue
   fi
+  # Test hook: DOTFILES_TEST_LINK_PLACE_HOOK runs immediately before
+  # placement so fixtures can race a foreign entry into an absent
+  # destination deterministically.
+  if [[ -n "${DOTFILES_TEST_LINK_PLACE_HOOK:-}" ]]; then
+    DOTFILES_TEST_LINK_TARGET="$target" bash -c "$DOTFILES_TEST_LINK_PLACE_HOOK" || true
+  fi
+  if ln -s "$source" "$target" 2>/dev/null \
+     && [[ -L "$target" && "$(readlink "$target")" == "$source" && -e "$target" ]]; then
+    printf 'linked   %s -> %s\n' "$target" "$source"
+    continue
+  fi
+  if [[ -L "$target" && "$(readlink "$target")" == "$source" ]]; then
+    rm -f -- "$target"
+  fi
+  if [[ -d "$target" && ! -L "$target" ]]; then
+    nested_target="$target/$(basename "$source")"
+    if [[ -L "$nested_target" && "$(readlink "$nested_target")" == "$source" ]]; then
+      rm -f -- "$nested_target"
+    fi
+  fi
+  printf 'error    %s could not be linked; destination occupied or unreadable\n' "$target" >&2
+  status=1
 done < <(sources)
 
 exit "$status"
