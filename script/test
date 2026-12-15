@@ -472,6 +472,39 @@ if [[ ! -L "$r2_home/vimfiles/evil" || "$(readlink "$r2_home/vimfiles/evil")" !=
   exit 1
 fi
 
+# Re-audit (dotfiles#359): a real directory created at the destination
+# between preservation and placement must never produce a false success —
+# the old mv semantics nested the temp link inside it, exited 0, reported
+# adopted, and lost the old deployment. Placement must fail nonzero, leave
+# the foreign directory untouched, and preserve the old tree at a reported
+# sibling path.
+race_home="$tmp/race-home"
+mkdir -p "$race_home/vimfiles/keymap"
+ln -s "$repo_root/home/vim/onishi.vim" "$race_home/vimfiles/keymap/onishi.vim"
+race_out="$tmp/race-link.out"
+if DOTFILES_TEST_ADOPT_PLACE_HOOK="mkdir -p \"\$DOTFILES_TEST_ADOPT_DIR\"" \
+  HOME="$race_home" XDG_CONFIG_HOME="$race_home/.config" "$repo_root/script/link" >"$race_out" 2>&1; then
+  printf 'link reported success while the destination was raced by a directory\n' >&2
+  exit 1
+fi
+if [[ -L "$race_home/vimfiles" || ! -d "$race_home/vimfiles" ]]; then
+  printf 'raced adoption did not leave the foreign directory untouched\n' >&2
+  exit 1
+fi
+if [[ -n "$(find "$race_home/vimfiles" -name '*.dotfiles-adopt-*' -print -quit)" ]]; then
+  printf 'raced adoption nested the replacement link inside the foreign directory\n' >&2
+  exit 1
+fi
+preserved="$(find "$race_home" -maxdepth 1 -name '.vimfiles.dotfiles-adopt-old-*' -type d -print -quit)"
+if [[ -z "$preserved" || ! -L "$preserved/keymap/onishi.vim" ]]; then
+  printf 'raced adoption did not preserve the previous deployment tree\n' >&2
+  exit 1
+fi
+if ! grep -q 'preserved at' "$race_out"; then
+  printf 'raced adoption did not report the preserved deployment path\n' >&2
+  exit 1
+fi
+
 # Manifest validation rejects nested managed destinations: a directory unit
 # owns its subtree, so `a` and `a/b` may not both be declared.
 nested_repo="$tmp/nested-repo"

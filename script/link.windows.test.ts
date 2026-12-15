@@ -8,7 +8,7 @@
  */
 
 import { describe, expect, test as bunTest } from "bun:test";
-import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 
@@ -438,6 +438,33 @@ describeWin("link.ps1 (Windows adoption adapter)", () => {
       expect(readFileSync(join(dir, "evil.txt"), "utf8")).toBe("x");
       expect(isLink(join(dir, "keymap", "onishi.vim"))).toBe(true);
       expect(isLink(join(dir, "shared", "base.vim"))).toBe(true);
+    });
+  });
+
+  test("re-audit: a directory racing into the destination never yields a false success", () => {
+    withTemp((root) => {
+      const repo = makeDirRepo(root);
+      const home = join(root, "home");
+      makeLink(join(repo, "home", "vim", "onishi.vim"), join(home, "vimfiles", "keymap", "onishi.vim"));
+      makeLink(join(repo, "home", "vimfiles", "shared", "base.vim"), join(home, "vimfiles", "shared", "base.vim"));
+      // A real directory appears at the destination after the proven tree
+      // was preserved but before the replacement link is placed.
+      const r = link(repo, home, "-Apply", {
+        DOTFILES_LINK_TEST_ADOPT_PLACE_HOOK:
+          `New-Item -ItemType Directory -Path $env:DOTFILES_LINK_TEST_ADOPT_DIR -Force | Out-Null`,
+      });
+      expect(r.code).toBe(1);
+      const dir = join(home, "vimfiles");
+      // The foreign directory is untouched: no link was nested inside it.
+      expect(isLink(dir)).toBe(false);
+      expect(readdirSync(dir).filter((n) => n.includes("dotfiles"))).toEqual([]);
+      // The old deployment is preserved intact at a reported sibling path.
+      const preserved = readdirSync(home).find((n) => n.startsWith("vimfiles.dotfiles-adopt-old-"));
+      expect(preserved).toBeTruthy();
+      const preservedDir = join(home, preserved!);
+      expect(isLink(join(preservedDir, "keymap", "onishi.vim"))).toBe(true);
+      expect(isLink(join(preservedDir, "shared", "base.vim"))).toBe(true);
+      expect(r.out + r.err).toContain("preserved at");
     });
   });
 

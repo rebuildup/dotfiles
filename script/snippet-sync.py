@@ -22,6 +22,8 @@ Commands:
     link     deploy (preflight all targets, then apply)
     verify   report whether every detected target is the correct link and
              the LuaSnip package manifest matches the snippet files
+    register sync home/snippets/package.json contributes.snippets with the
+             snippet files (the canonical fix after :SnippetEdit adds a file)
 
 Test hooks (not part of the contract):
     SNIPPET_SYNC_SOURCE    override the deployed source directory
@@ -30,13 +32,19 @@ Test hooks (not part of the contract):
     SNIPPET_SYNC_APPDATA   override the Windows APPDATA root
     SNIPPET_SYNC_TEST_FAIL_LINK   make the replacement-link creation fail
     SNIPPET_SYNC_TEST_ADOPT_HOOK  python code evaluated between the temp
-                                  link and deletion (target = `target`)
+                                  link and the old-tree move-aside
+                                  (target = `target`)
+    SNIPPET_SYNC_TEST_PLACE_HOOK  python code evaluated after the
+                                  move-aside, before the final link
+                                  (target = `target`)
+    SNIPPET_SYNC_TEST_RESTORE_FAIL  make the post-failure move-back fail
 """
 
 import json
 import os
 import platform
 import re
+import shutil
 import stat
 import subprocess
 import sys
@@ -198,22 +206,25 @@ def _known_leftover(path, name):
 def _dir_snapshot(target):
     """Record the exact tree _dir_adoptable proves safe (dotfiles#360 audit
     S1/S2, same contract as managed_dir_snapshot): returns (links, dirs)
-    where links is a list of (path, raw target text) for every known
-    leftover symlink and dirs every real directory including target
-    itself — or None on any unmanaged entry."""
+    where links is a sorted list of (path relative to target, raw target
+    text) for every known leftover symlink and dirs every real directory
+    relative to target including "." for target itself — or None on any
+    unmanaged entry. Relative paths let the same record verify the tree
+    after it is moved aside."""
     links = []
     dirs = []
 
-    def walk(d):
+    def walk(d, rel):
         try:
             entries = list(os.scandir(d))
         except OSError:
             return False
         for entry in entries:
             kind = _entry_kind(entry.path)
+            child = entry.name if rel == "." else f"{rel}/{entry.name}"
             if kind == "dir":
-                dirs.append(Path(entry.path))
-                if not walk(entry.path):
+                dirs.append(child)
+                if not walk(entry.path, child):
                     return False
             elif kind == "link":
                 if not _known_leftover(entry.path, entry.name):
@@ -222,14 +233,16 @@ def _dir_snapshot(target):
                     raw = os.readlink(entry.path)
                 except OSError:
                     return False
-                links.append((Path(entry.path), raw))
+                links.append((child, raw))
             else:
                 return False
         return True
 
-    if not walk(target):
+    if not walk(target, "."):
         return None
-    dirs.append(Path(target))
+    dirs.append(".")
+    links.sort()
+    dirs.sort()
     return links, dirs
 
 
@@ -262,44 +275,99 @@ def _plan(src, dst):
     return "conflict", "a non-directory file occupies the snippets path"
 
 
-def _remove_snapshot(snapshot):
-    """Delete exactly the snapshot-recorded entries (dotfiles#360 audit
-    S2): each link only while it still is the recorded link with the same
-    raw target, directories only via rmdir which refuses anything not
-    empty — an entry added or changed after the snapshot can never be
-    deleted. Returns False on any mismatch so the caller restores."""
+def _tree_matches(root, snapshot):
+    """True when the tree at root is exactly the recorded snapshot: every
+    recorded directory exists as a real directory, every recorded link is
+    still a link with the same raw target, and no extra entries exist.
+    Used to prove a moved-aside backup is still the old deployment before
+    it is deleted (dotfiles#360 re-audit)."""
     links, dirs = snapshot
-    for path, raw in links:
+    found_dirs = set()
+    found_links = {}
+
+    def walk(d, rel):
         try:
-            if not (os.path.islink(path) and os.readlink(path) == raw):
+            entries = list(os.scandir(d))
+        except OSError:
+            return False
+        for entry in entries:
+            kind = _entry_kind(entry.path)
+            child = entry.name if rel == "." else f"{rel}/{entry.name}"
+            if kind == "dir":
+                found_dirs.add(child)
+                if not walk(entry.path, child):
+                    return False
+            elif kind == "link":
+                try:
+                    found_links[child] = os.readlink(entry.path)
+                except OSError:
+                    return False
+            else:
                 return False
-            os.remove(path)
-        except OSError:
-            return False
-    for d in sorted(dirs, key=lambda p: len(p.parts), reverse=True):
-        try:
-            os.rmdir(d)
-        except OSError:
-            return False
-    return True
+        return True
+
+    if not walk(root, "."):
+        return False
+    found_dirs.add(".")
+    return found_dirs == set(dirs) and found_links == dict(links)
 
 
-def _restore_snapshot(snapshot):
-    """Recreate the recorded tree after a failed adoption: directories
-    first so links land inside them, then each leftover link with its
-    original target text. Best effort — the caller still reports failure."""
-    links, dirs = snapshot
-    for d in dirs:
+def _move_aside(dst, snapshot):
+    """Rename the recorded old deployment to a unique sibling backup path
+    BEFORE the replacement link is placed (dotfiles#360 re-audit). The old
+    tree is never deleted up front and never recreated entry-by-entry, so
+    a failure at any later step can restore it with a single atomic
+    rename. Returns (backup, error): backup is the preserved path whenever
+    the tree was moved (even when the move itself failed verification),
+    error is None on success."""
+    backup = None
+    for attempt in range(100):
+        candidate = dst.parent / f".{dst.name}.dotfiles-adopt-old-{os.getpid()}-{attempt}"
+        if not os.path.lexists(candidate):
+            backup = candidate
+            break
+    if backup is None:
+        return None, "no unique backup path available"
+    try:
+        os.rename(dst, backup)
+    except OSError as exc:
+        return None, f"could not preserve old deployment: {exc}"
+    if not _tree_matches(backup, snapshot):
+        # The moved tree does not match what was recorded; put it back and
+        # refuse rather than preserve a tree we cannot account for.
         try:
-            os.makedirs(d, exist_ok=True)
+            os.rename(backup, dst)
+            return None, "moved tree did not match the recorded snapshot; restored"
         except OSError:
-            pass
-    for path, raw in links:
-        try:
-            if not os.path.lexists(path):
-                os.symlink(raw, path)
-        except OSError:
-            pass
+            return backup, ("moved tree did not match the recorded snapshot "
+                            "and could not be restored")
+    return backup, None
+
+
+def _restore_moved(backup, dst):
+    """Move the preserved old deployment back to dst. Returns True on
+    success; on failure the caller must report the preserved path so the
+    old deployment stays recoverable (dotfiles#360 re-audit)."""
+    if os.environ.get("SNIPPET_SYNC_TEST_RESTORE_FAIL"):
+        return False
+    # Never rename over an occupied dst: on POSIX a rename onto an existing
+    # empty directory would silently replace it, losing the foreign entry.
+    if os.path.lexists(dst):
+        return False
+    try:
+        os.rename(backup, dst)
+        return True
+    except OSError:
+        return False
+
+
+def _remove_tree_quiet(path):
+    """Delete a moved-aside backup only after _tree_matches proves it is
+    still exactly the recorded old deployment."""
+    try:
+        shutil.rmtree(path)
+    except OSError:
+        pass
 
 
 def _read_through(dst):
@@ -312,15 +380,29 @@ def _read_through(dst):
         return False
 
 
+def _fail_adoption(dst, tmp, backup, reason):
+    """Shared failure path for adoption: remove the temp link, move the
+    preserved old deployment back when possible, and report the preserved
+    location when it is not — the old deployment must stay recoverable
+    (dotfiles#360 re-audit)."""
+    _remove_quiet(tmp)
+    if backup is not None and os.path.lexists(backup):
+        if _restore_moved(backup, dst):
+            return False, f"{reason}; old deployment restored"
+        return False, (
+            f"{reason}; old deployment preserved at {backup} "
+            "(move it back manually to recover)"
+        )
+    return False, reason
+
+
 def _apply(src, dst, action):
     dst = Path(dst)
-    snapshot = None
-    tmp = None
     if action == "adopt":
         snapshot = _dir_snapshot(dst)
         if snapshot is None:
             return False, "target is not adoptable; left untouched"
-        # The replacement link is created BEFORE anything is deleted, so a
+        # The replacement link is created BEFORE anything is moved, so a
         # permission failure leaves the old deployment fully intact
         # (dotfiles#360 audit S1).
         tmp = dst.parent / f".{dst.name}.dotfiles-adopt-{os.getpid()}-{id(dst):x}"
@@ -337,33 +419,55 @@ def _apply(src, dst, action):
                 exec(inject, {"os": os, "Path": Path, "target": dst})
             except Exception:
                 pass
-        if not _remove_snapshot(snapshot) or os.path.lexists(dst):
-            _restore_snapshot(snapshot)
-            _remove_quiet(tmp)
-            return False, "target changed during adoption; recorded tree restored"
-    else:
+        # Re-snapshot: the recorded tree must be unchanged since planning,
+        # otherwise a foreign entry could be moved aside or deleted.
+        if _dir_snapshot(dst) != snapshot:
+            return _fail_adoption(dst, tmp, None,
+                                  "target changed during adoption")
+        # Preserve the old deployment by atomic rename BEFORE placing the
+        # link — no delete-then-recreate window, no entry-by-entry restore
+        # that can partially fail (dotfiles#360 re-audit).
+        backup, move_error = _move_aside(dst, snapshot)
+        if move_error is not None:
+            return _fail_adoption(dst, tmp, backup, move_error)
+        place = os.environ.get("SNIPPET_SYNC_TEST_PLACE_HOOK")
+        if place:
+            try:
+                exec(place, {"os": os, "Path": Path, "target": dst})
+            except Exception:
+                pass
         try:
-            os.makedirs(os.path.dirname(dst), exist_ok=True)
-            if os.environ.get("SNIPPET_SYNC_TEST_FAIL_LINK"):
-                raise OSError(os.environ["SNIPPET_SYNC_TEST_FAIL_LINK"])
+            # os.symlink fails when dst exists, so a foreign entry that
+            # appeared after the move-aside can never be nested into or
+            # overwritten.
             os.symlink(src, dst, target_is_directory=True)
         except OSError as exc:
-            return False, f"symlink failed: {exc}"
+            return _fail_adoption(dst, tmp, backup,
+                                  f"placement failed: {exc}")
+        _remove_quiet(tmp)
         if not _read_through(dst):
             _remove_quiet(dst)
-            return False, "link created but cannot be read through"
+            return _fail_adoption(dst, tmp, backup,
+                                  "link created but cannot be read through")
+        # Success: delete the preserved tree only while it still provably
+        # matches the recorded snapshot; otherwise keep it and report.
+        if _tree_matches(backup, snapshot):
+            _remove_tree_quiet(backup)
+        else:
+            print(f"notice: preserved old deployment at {backup} "
+                  "(contents changed during adoption; not deleted)",
+                  file=sys.stderr)
         return True, "linked"
 
     try:
-        os.rename(tmp, dst)
+        os.makedirs(os.path.dirname(dst), exist_ok=True)
+        if os.environ.get("SNIPPET_SYNC_TEST_FAIL_LINK"):
+            raise OSError(os.environ["SNIPPET_SYNC_TEST_FAIL_LINK"])
+        os.symlink(src, dst, target_is_directory=True)
     except OSError as exc:
-        _restore_snapshot(snapshot)
-        _remove_quiet(tmp)
-        return False, f"rename failed: {exc}"
-    _remove_quiet(tmp)
+        return False, f"symlink failed: {exc}"
     if not _read_through(dst):
         _remove_quiet(dst)
-        _restore_snapshot(snapshot)
         return False, "link created but cannot be read through"
     return True, "linked"
 
@@ -375,6 +479,14 @@ def _remove_quiet(path):
         pass
 
 
+def _manifest_entries(pkg):
+    data = json.loads(pkg.read_text(encoding="utf-8"))
+    entries = data.get("contributes", {}).get("snippets")
+    if not isinstance(entries, list):
+        raise ValueError("contributes.snippets is not a list")
+    return data, entries
+
+
 def _manifest_problems():
     """LuaSnip from_vscode loads only the files registered in
     home/snippets/package.json contributes.snippets (dotfiles#360 audit
@@ -384,11 +496,10 @@ def _manifest_problems():
     pkg = SOURCE_DIR.parent / "package.json"
     problems = []
     try:
-        data = json.loads(pkg.read_text(encoding="utf-8"))
-        snippets = data.get("contributes", {}).get("snippets", [])
+        _, entries = _manifest_entries(pkg)
         # contributes.snippets is a list of {"language": ..., "path": ...};
         # several languages may share one file, so compare file names.
-        registered = {Path(entry["path"]).name for entry in snippets}
+        registered = {Path(entry["path"]).name for entry in entries}
     except (OSError, ValueError, AttributeError, KeyError, TypeError) as exc:
         return [f"cannot read snippet manifest {pkg}: {exc}"]
     files = {p.name for p in SOURCE_DIR.glob("*.json")}
@@ -399,11 +510,70 @@ def _manifest_problems():
     return problems
 
 
+def _register_manifest():
+    """Sync contributes.snippets with the snippet files (dotfiles#360
+    re-audit): :SnippetEdit can create a new <language>.json that Neovim
+    never loads because nothing registers it. This is the canonical fix —
+    every file keeps at least its stem-language entry, existing entries
+    (including aliases sharing one file) are preserved while their file
+    exists, and entries whose file is gone are dropped. Returns
+    (changed, message)."""
+    pkg = SOURCE_DIR.parent / "package.json"
+    try:
+        data, entries = _manifest_entries(pkg)
+    except (OSError, ValueError) as exc:
+        return False, f"cannot read snippet manifest {pkg}: {exc}"
+    files = {p.stem: p.name for p in SOURCE_DIR.glob("*.json")}
+    kept = []
+    covered = set()
+    for entry in entries:
+        try:
+            name = Path(entry["path"]).name
+        except (KeyError, TypeError):
+            continue
+        if name in files.values():
+            kept.append(entry)
+            covered.add(Path(name).stem)
+    added = []
+    for stem in sorted(files):
+        if stem not in covered:
+            added.append({"language": stem, "path": f"./vscode/{files[stem]}"})
+    if not added:
+        # Nothing to add, but stale entries pointing at deleted files must
+        # still be pruned for the manifest to match the file set.
+        stale = len(entries) - len(kept)
+        if stale == 0:
+            return False, "manifest already matches snippet files"
+    new_entries = kept + added
+    if new_entries == entries:
+        return False, "manifest already matches snippet files"
+    data["contributes"]["snippets"] = new_entries
+    pkg.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+    parts = []
+    if added:
+        parts.append(f"registered {', '.join(e['language'] for e in added)}")
+    removed = len(entries) - len(kept)
+    if removed:
+        parts.append(f"pruned {removed} stale entr{'y' if removed == 1 else 'ies'}")
+    return True, "; ".join(parts)
+
+
 def main():
-    if len(sys.argv) < 2 or sys.argv[1] not in ("link", "verify"):
-        print("Usage: snippet-sync.py {link|verify}", file=sys.stderr)
+    if len(sys.argv) < 2 or sys.argv[1] not in ("link", "verify", "register"):
+        print("Usage: snippet-sync.py {link|verify|register}", file=sys.stderr)
         sys.exit(2)
     cmd = sys.argv[1]
+
+    if cmd == "register":
+        # Repo-local operation: it rewrites home/snippets/package.json in
+        # this checkout, so it is meaningful from any checkout including a
+        # linked worktree — no deployment guard needed.
+        if not SOURCE_DIR.is_dir():
+            print("snippet payload absent; nothing to do")
+            return 0
+        changed, message = _register_manifest()
+        print(f"{'updated' if changed else 'ok      '} manifest  {message}")
+        return 0
 
     worktree = _in_linked_worktree()
     if worktree:
@@ -428,6 +598,9 @@ def main():
     manifest_problems = _manifest_problems()
     for problem in manifest_problems:
         print(f"manifest  {'':15}  {problem}", file=sys.stderr)
+    if manifest_problems:
+        print("manifest  {'':15}  Neovim will not load unregistered snippets; "
+              "run script/snippet-sync.py register to fix", file=sys.stderr)
 
     if worktree and cmd == "verify":
         # Live snippet links resolve into the primary deployment checkout,
