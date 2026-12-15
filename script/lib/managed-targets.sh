@@ -333,11 +333,10 @@ managed_dir_parse() {
   return 0
 }
 
-# Recreate the recorded tree after a failed adoption: directories first so
-# links land inside them (mkdir -p tolerates survivors), then each leftover
-# link with its original target text. Best effort — the caller still reports
-# the failure; this only guarantees nothing recorded is left missing when
-# the filesystem still allows it.
+# Recreate the recorded tree after a failed deletion pass: directories
+# first so links land inside them (mkdir -p tolerates survivors), then each
+# leftover link with its original target text. Best effort — used only to
+# undo a partially applied recorded-entry deletion on a preserved tree.
 managed_dir_restore() {
   local snap="$1" i
   managed_dir_parse "$snap" || return 1
@@ -356,6 +355,56 @@ managed_dir_restore() {
     done
   fi
   return 0
+}
+
+# Canonicalize a snapshot for equality checks: sorted "kind<TAB>relpath
+# [TAB target]" records with every path relativized to $2 (the recorded
+# root). Two snapshots of the same tree under different roots compare
+# equal, which is how a preserved tree is proven unchanged before it is
+# deleted.
+managed_dir_snapshot_canonical() {
+  local snap="$1" root="$2"
+  managed_dir_parse "$snap" || return 1
+  local i p rel
+  {
+    if ((${#MANAGED_L_PATHS[@]} > 0)); then
+      for i in "${!MANAGED_L_PATHS[@]}"; do
+        p="${MANAGED_L_PATHS[$i]}"
+        rel="${p#"$root"}"
+        rel="${rel#/}"
+        printf 'L\t%s\t%s\n' "$rel" "${MANAGED_L_TARGETS[$i]}"
+      done
+    fi
+    if ((${#MANAGED_D_PATHS[@]} > 0)); then
+      for i in "${!MANAGED_D_PATHS[@]}"; do
+        p="${MANAGED_D_PATHS[$i]}"
+        rel="${p#"$root"}"
+        rel="${rel#/}"
+        printf 'D\t%s\n' "$rel"
+      done
+    fi
+  } | LC_ALL=C sort
+}
+
+# Rewrite a snapshot's absolute paths from root $2 to root $3, preserving
+# record kinds, order, and link targets. Lets a preserved tree be deleted
+# with the same recorded-entry-only contract as the live path.
+managed_dir_rebase() {
+  local snap="$1" from="$2" to="$3"
+  managed_dir_parse "$snap" || return 1
+  local i p
+  if ((${#MANAGED_L_PATHS[@]} > 0)); then
+    for i in "${!MANAGED_L_PATHS[@]}"; do
+      p="${MANAGED_L_PATHS[$i]}"
+      printf 'L\0%s\0%s\0' "$to${p#"$from"}" "${MANAGED_L_TARGETS[$i]}"
+    done
+  fi
+  if ((${#MANAGED_D_PATHS[@]} > 0)); then
+    for i in "${!MANAGED_D_PATHS[@]}"; do
+      p="${MANAGED_D_PATHS[$i]}"
+      printf 'D\0%s\0' "$to${p#"$from"}"
+    done
+  fi
 }
 
 # Delete exactly the snapshot-recorded entries: leftover links are removed
@@ -401,20 +450,30 @@ managed_dir_apply_snapshot() {
 #
 #   1. snapshot the tree — fails on any unmanaged entry, recording exactly
 #      the links and directories that may be removed;
-#   2. create the replacement symlink at a sibling temp path BEFORE
-#      anything is deleted, so a permission failure leaves the old
+#   2. create a sibling temp link so a permission failure leaves the old
 #      deployment fully intact;
-#   3. delete only the recorded entries, each re-verified at deletion time;
-#   4. rename the temp link into place;
-#   5. on any failure after deletion began, restore the recorded tree and
-#      remove the temp link.
+#   3. re-snapshot and require byte equality before touching anything, so
+#      a tree that changed since the plan is refused, not adopted;
+#   4. PRESERVE: rename the proven tree to a sibling backup path — an
+#      atomic rename that keeps every recorded entry (and anything added
+#      since) recoverable; nothing is deleted up front, so failure never
+#      depends on recreating links;
+#   5. PLACE: create the managed link at the destination with ln -s, which
+#      fails when anything occupies the path — a concurrently created
+#      directory can never swallow the link into itself (the mv-into-
+#      directory false success from the audit);
+#   6. on success delete the preserved tree only after proving it still
+#      holds exactly the recorded set; on any failure rename it back, or
+#      leave it preserved and report where.
 #
 # Returns 0 on success, 1 when the tree is not adoptable or changed, 2 on
-# infrastructure failure (link creation / rename). Test hook:
-# DOTFILES_TEST_ADOPT_HOOK runs between the temp link and the deletion so
-# fixtures can inject a foreign entry deterministically.
+# infrastructure failure. A preserved tree that cannot be proven equal to
+# the snapshot is left in place with a warning naming its path.
+# Test hook: DOTFILES_TEST_ADOPT_HOOK runs between the temp link and the
+# preservation step so fixtures can inject a foreign entry.
 managed_dir_adopt() {
-  local dir="$1" source="$2" dest="$3" source_root="$4" snap tmp
+  local dir="$1" source="$2" dest="$3" source_root="$4"
+  local snap verify old tmp base n=0 snap_old canon_a rebased
   snap="$(mktemp)" || return 2
   if ! managed_dir_snapshot "$dir" "$dest" "$source_root" > "$snap"; then
     rm -f "$snap"
@@ -428,18 +487,93 @@ managed_dir_adopt() {
   if [[ -n "${DOTFILES_TEST_ADOPT_HOOK:-}" ]]; then
     DOTFILES_TEST_ADOPT_DIR="$dir" bash -c "$DOTFILES_TEST_ADOPT_HOOK" || true
   fi
-  if ! managed_dir_apply_snapshot "$dir" "$snap" || [[ -e "$dir" || -L "$dir" ]]; then
-    managed_dir_restore "$snap"
-    rm -f "$snap" "$tmp"
+  verify="$(mktemp)" || { rm -f "$snap" "$tmp"; return 2; }
+  if ! managed_dir_snapshot "$dir" "$dest" "$source_root" > "$verify" || ! cmp -s "$snap" "$verify"; then
+    rm -f "$snap" "$verify" "$tmp"
     return 1
   fi
-  if ! mv -- "$tmp" "$dir" 2>/dev/null; then
-    managed_dir_restore "$snap"
+  rm -f "$verify"
+  # Preserve the proven tree by atomic rename. The backup path is unique
+  # and verified absent so the rename can never nest into an existing
+  # directory.
+  base="$(dirname "$dir")/.$(basename "$dir").dotfiles-adopt-old-$$"
+  old="$base"
+  while [[ -e "$old" || -L "$old" ]]; do
+    n=$((n + 1))
+    old="$base-$n"
+    if [[ "$n" -gt 100 ]]; then
+      rm -f "$snap" "$tmp"
+      return 2
+    fi
+  done
+  if ! mv -- "$dir" "$old" 2>/dev/null; then
+    rm -f "$snap" "$tmp"
+    # The tree vanished concurrently: changed, not an infrastructure error.
+    [[ ! -e "$dir" && ! -L "$dir" ]] && return 1
+    return 2
+  fi
+  # Place with ln -s: the destination must be verified absent immediately
+  # before creation — both mv and ln nest a link inside a directory that
+  # occupies the path, which is the false success from the audit. ln never
+  # overwrites an existing file or link, and the read-through check stats
+  # through the placed link.
+  # Test hook: DOTFILES_TEST_ADOPT_PLACE_HOOK runs after the tree is
+  # preserved and before placement so fixtures can race a foreign entry
+  # into the destination deterministically.
+  if [[ -n "${DOTFILES_TEST_ADOPT_PLACE_HOOK:-}" ]]; then
+    DOTFILES_TEST_ADOPT_DIR="$dir" bash -c "$DOTFILES_TEST_ADOPT_PLACE_HOOK" || true
+  fi
+  if [[ ! -e "$dir" && ! -L "$dir" ]] \
+     && ln -s "$source" "$dir" 2>/dev/null \
+     && [[ -L "$dir" && "$(readlink "$dir")" == "$source" && -d "$dir" ]]; then
+    # The preserved tree may be deleted only while it still holds exactly
+    # the recorded set; anything else keeps it at $old for manual recovery.
+    snap_old="$(mktemp)" || snap_old=""
+    canon_a="$(managed_dir_snapshot_canonical "$snap" "$dir")"
+    if [[ -n "$snap_old" ]] \
+       && managed_dir_snapshot "$old" "$dest" "$source_root" > "$snap_old" 2>/dev/null \
+       && [[ "$canon_a" == "$(managed_dir_snapshot_canonical "$snap_old" "$old")" ]]; then
+      rebased="$(mktemp)" || rebased=""
+      if [[ -n "$rebased" ]] \
+         && managed_dir_rebase "$snap" "$dir" "$old" > "$rebased"; then
+        if managed_dir_apply_snapshot "$old" "$rebased"; then
+          rm -f "$snap" "$snap_old" "$rebased" "$tmp"
+          return 0
+        fi
+        # Recorded-entry deletion is partial on failure; put the recorded
+        # links and directories back before preserving the tree.
+        managed_dir_restore "$rebased"
+      fi
+      [[ -n "$rebased" ]] && rm -f "$rebased"
+    fi
+    printf 'warning: previous deployment preserved at %s; review before removing\n' "$old" >&2
+    [[ -n "$snap_old" ]] && rm -f "$snap_old"
+    rm -f "$snap" "$tmp"
+    return 0
+  fi
+  # Placement failed: drop a partially created link of ours, then restore
+  # by renaming the preserved tree back. If the destination is occupied the
+  # rename fails and $old stays preserved — never deleted, never nested.
+  if [[ -L "$dir" && "$(readlink "$dir")" == "$source" ]]; then
+    rm -f -- "$dir"
+  fi
+  # A directory that appeared inside the check/place window can still have
+  # swallowed the ln -s as <dir>/<source-basename>; remove only that exact
+  # artifact — a link pointing at the managed source — never anything else.
+  if [[ -d "$dir" && ! -L "$dir" ]]; then
+    local nested
+    nested="$dir/$(basename "$source")"
+    if [[ -L "$nested" && "$(readlink "$nested")" == "$source" ]]; then
+      rm -f -- "$nested"
+    fi
+  fi
+  if [[ ! -e "$dir" && ! -L "$dir" ]] && mv -- "$old" "$dir" 2>/dev/null; then
     rm -f "$snap" "$tmp"
     return 2
   fi
-  rm -f "$snap"
-  return 0
+  printf 'warning: previous deployment preserved at %s; destination occupied or restore failed\n' "$old" >&2
+  rm -f "$snap" "$tmp"
+  return 2
 }
 
 # Emit every managed entry as NUL-separated `absolute-source<TAB>destination`

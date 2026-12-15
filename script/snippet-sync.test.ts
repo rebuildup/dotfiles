@@ -7,7 +7,7 @@
  */
 
 import { describe, expect, test } from "bun:test";
-import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 
@@ -25,7 +25,7 @@ function linkTarget(p: string) {
   return t.startsWith("\\\\?\\") ? t.slice(4) : t;
 }
 
-function sync(home: string, source: string, platform: string, appdata?: string, cmd: "link" | "verify" = "link", extraEnv: Record<string, string> = {}) {
+function sync(home: string, source: string, platform: string, appdata?: string, cmd: "link" | "verify" | "register" = "link", extraEnv: Record<string, string> = {}) {
   const env: Record<string, string> = {
     SNIPPET_SYNC_HOME: home,
     SNIPPET_SYNC_SOURCE: source,
@@ -298,6 +298,104 @@ describePy("snippet-sync.py directory deployment", () => {
       expect(r.code).toBe(1);
       expect(r.err).toContain("zig.json");
       expect(r.err).toContain("contributes.snippets");
+      expect(r.err).toContain("snippet-sync.py register");
+    });
+  });
+
+  test("re-audit: register syncs the manifest so Neovim loads new snippets", () => {
+    withTemp((root) => {
+      const { snippets, vscode } = makeSource(root);
+      // :SnippetEdit created a new language file; nothing registered it.
+      writeFileSync(join(vscode, "zig.json"), '{"x":3}\n');
+      const pkgPath = join(snippets, "package.json");
+
+      const r = sync(join(root, "home"), vscode, "darwin", undefined, "register");
+      expect(r.code).toBe(0);
+      expect(r.out).toContain("zig");
+      const pkg = JSON.parse(readFileSync(pkgPath, "utf8"));
+      const entries = pkg.contributes.snippets;
+      // The new file got its stem-language entry; existing alias entries
+      // for shared files are preserved, not duplicated.
+      expect(entries).toContainEqual({ language: "zig", path: "./vscode/zig.json" });
+      expect(entries.filter((e: { path: string }) => e.path === "./vscode/cpp.json")).toHaveLength(1);
+
+      // verify now passes the manifest check (no editor needed for it).
+      const home = join(root, "home");
+      mkdirSync(join(home, "Library", "Application Support", "Code"), { recursive: true });
+      const v = sync(home, vscode, "darwin", undefined, "verify");
+      expect(v.err).not.toContain("is not registered");
+    });
+  });
+
+  test("re-audit: register prunes entries whose file was deleted", () => {
+    withTemp((root) => {
+      const { snippets, vscode } = makeSource(root);
+      const pkgPath = join(snippets, "package.json");
+      const pkg = JSON.parse(readFileSync(pkgPath, "utf8"));
+      pkg.contributes.snippets.push({ language: "gone", path: "./vscode/gone.json" });
+      writeFileSync(pkgPath, JSON.stringify(pkg));
+
+      const r = sync(join(root, "home"), vscode, "darwin", undefined, "register");
+      expect(r.code).toBe(0);
+      expect(r.out).toContain("pruned");
+      const after = JSON.parse(readFileSync(pkgPath, "utf8"));
+      expect(after.contributes.snippets.some((e: { path: string }) => e.path.includes("gone"))).toBe(false);
+    });
+  });
+
+  test("re-audit: a foreign dir racing placement is never nested or lost", () => {
+    withTemp((root) => {
+      const home = join(root, "home");
+      const { snippets, vscode } = makeSource(root);
+      writeFileSync(join(snippets, "cpp.json"), '{"old":true}\n');
+      const dir = join(home, "Library", "Application Support", "Code", "User", "snippets");
+      mkdirSync(dir, { recursive: true });
+      symlinkSync(join(snippets, "cpp.json"), join(dir, "cpp.json"));
+
+      // A real directory appears at the destination after the old tree was
+      // preserved but before the link is placed — the audit's false-success
+      // race. The link creation must fail, the foreign dir must survive
+      // untouched, and the old deployment must be restored or preserved.
+      const hook = `os.mkdir(${JSON.stringify(String(dir))})`;
+      const r = sync(home, vscode, "darwin", undefined, "link",
+        { SNIPPET_SYNC_TEST_PLACE_HOOK: hook });
+      expect(r.code).toBe(1);
+      // Foreign directory intact, not a symlink, nothing nested inside.
+      expect(lstatSync(dir).isSymbolicLink()).toBe(false);
+      expect(lstatSync(dir).isDirectory()).toBe(true);
+      // dst is occupied by the foreign dir, so the move-back cannot run:
+      // the preserved tree must be reported and still hold the recorded
+      // leftover link.
+      expect(r.err + r.out).toContain("preserved at");
+      const backup = readdirSync(dirname(dir)).find((n) => n.includes("dotfiles-adopt-old"));
+      expect(backup).toBeDefined();
+      expect(lstatSync(join(dirname(dir), backup!, "cpp.json")).isSymbolicLink()).toBe(true);
+    });
+  });
+
+  test("re-audit: restore failure still reports the preserved old deployment", () => {
+    withTemp((root) => {
+      const home = join(root, "home");
+      const { snippets, vscode } = makeSource(root);
+      writeFileSync(join(snippets, "cpp.json"), '{"old":true}\n');
+      const dir = join(home, "Library", "Application Support", "Code", "User", "snippets");
+      mkdirSync(dir, { recursive: true });
+      symlinkSync(join(snippets, "cpp.json"), join(dir, "cpp.json"));
+
+      // Force the post-failure move-back to fail: the old deployment must
+      // remain recoverable at a reported path instead of being lost.
+      const hook = `os.mkdir(${JSON.stringify(String(dir))})`;
+      const r = sync(home, vscode, "darwin", undefined, "link", {
+        SNIPPET_SYNC_TEST_PLACE_HOOK: hook,
+        SNIPPET_SYNC_TEST_RESTORE_FAIL: "1",
+      });
+      expect(r.code).toBe(1);
+      expect(r.err + r.out).toContain("preserved at");
+      const backup = readdirSync(dirname(dir)).find((n) => n.includes("dotfiles-adopt-old"));
+      expect(backup).toBeDefined();
+      expect(lstatSync(join(dirname(dir), backup!, "cpp.json")).isSymbolicLink()).toBe(true);
+      // The foreign dir is untouched.
+      expect(lstatSync(dir).isSymbolicLink()).toBe(false);
     });
   });
 });
