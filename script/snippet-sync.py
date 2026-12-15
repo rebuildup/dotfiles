@@ -65,6 +65,13 @@ Test hooks (not part of the contract):
                                   boundary (crash-recovery tests)
     SNIPPET_SYNC_TEST_LOCK_HOLD   seconds to sleep inside the manifest
                                   lock during `edit` (concurrency tests)
+    SNIPPET_SYNC_TEST_JOURNAL_HOOK  python code evaluated right after the
+                                  edit journal is persisted (journal,
+                                  stamp, pkg, snippet in scope)
+    SNIPPET_SYNC_TEST_PRE_COMMIT_HOOK  python code evaluated after the
+                                  manifest artifacts are acquired and
+                                  before the pre-commit consistency check
+                                  (pkg in scope)
 """
 
 import contextlib
@@ -628,6 +635,143 @@ class _ManifestError(Exception):
 
 
 _MANIFEST_LOCK_WAIT_S = 3
+_CHECKOUT_LOCK_WAIT_S = 15
+_CHECKOUT_LOCK_DIRNAME = "dotfiles-update.lock"
+
+
+def _checkout_gitdir(pkg):
+    """Absolute git dir of the checkout containing `pkg`, or None when the
+    manifest is not inside a git worktree — a non-git manifest has no
+    cooperative git writer that could rewrite it, so no checkout lock is
+    needed (the manifest lock and the pre-commit check still apply)."""
+    try:
+        proc = subprocess.run(
+            ["git", "-C", str(pkg.parent), "rev-parse", "--absolute-git-dir"],
+            capture_output=True, text=True, timeout=10,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if proc.returncode != 0:
+        return None
+    gitdir = proc.stdout.strip()
+    return gitdir or None
+
+
+def _pid_alive(pid):
+    """Best-effort same-host process liveness for the checkout lock owner.
+    Pid reuse is an accepted limitation — the same contract pc-setup's
+    converge lock already uses."""
+    if os.name == "nt":
+        import ctypes
+
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        handle = kernel32.OpenProcess(0x1000, False, pid)  # QUERY_LIMITED_INFORMATION
+        if handle:
+            kernel32.CloseHandle(handle)
+            return True
+        # ERROR_ACCESS_DENIED means the process exists but is not
+        # queryable — still alive for lock purposes.
+        return ctypes.get_last_error() == 5
+    try:
+        os.kill(pid, 0)
+        return True
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    except OSError:
+        return False
+
+
+def _checkout_lock_owner(lockdir):
+    try:
+        raw = (lockdir / "pid").read_text(encoding="ascii").strip()
+        return int(raw)
+    except (OSError, ValueError):
+        return None
+
+
+def _checkout_lock_remove(lockdir):
+    """Remove `lockdir` via move-aside so a concurrently re-acquired lock
+    is never deleted. Only a directory holding nothing but `pid` (or
+    nothing) is deleted — foreign content is preserved in place."""
+    aside = lockdir.with_name(
+        f"{lockdir.name}.stale-{os.getpid()}-{time.time_ns()}"
+    )
+    try:
+        os.rename(lockdir, aside)
+    except OSError:
+        return
+    try:
+        if aside.is_dir() and not aside.is_symlink():
+            names = {p.name for p in aside.iterdir()}
+            if names <= {"pid"}:
+                shutil.rmtree(aside)
+        else:
+            aside.unlink(missing_ok=True)
+    except OSError:
+        pass
+
+
+@contextlib.contextmanager
+def _checkout_update_lock(pkg):
+    """The checkout-scoped update lock shared with pc-setup's canonical
+    git sync (syncDotfiles.sh/.ps1, ADR-0033): <gitdir>/
+    dotfiles-update.lock held for the WHOLE manifest transaction so the
+    manifest read->commit section can never interleave with a
+    checkout-mutating git switch/merge --ff-only. This is a cooperative
+    contract between the two regular writers — it does not and cannot
+    block arbitrary non-cooperative writers; those are caught by the
+    pre-commit consistency check in _write_manifest_verified instead.
+
+    mkdir is the atomic primitive (same convention as pc-setup's
+    converge lock — macOS has no flock); the owner pid gives kernel-free
+    liveness, a dead owner's lock is reclaimed move-aside, and a live
+    owner's lock is waited on for _CHECKOUT_LOCK_WAIT_S then refused."""
+    gitdir = _checkout_gitdir(pkg)
+    if not gitdir:
+        yield
+        return
+    lockdir = Path(gitdir) / _CHECKOUT_LOCK_DIRNAME
+    deadline = time.monotonic() + _CHECKOUT_LOCK_WAIT_S
+    while True:
+        try:
+            os.mkdir(lockdir)
+            break
+        except FileExistsError:
+            pass
+        except OSError as exc:
+            raise _ManifestError(
+                f"cannot create checkout update lock {lockdir}: {exc}"
+            )
+        owner = _checkout_lock_owner(lockdir)
+        if owner is None:
+            # The holder may have created the directory and not yet
+            # written its pid — give it a moment before calling it stale.
+            time.sleep(0.2)
+            owner = _checkout_lock_owner(lockdir)
+        if owner == os.getpid():
+            break
+        if owner is not None and _pid_alive(owner):
+            if time.monotonic() >= deadline:
+                raise _ManifestError(
+                    f"checkout update in progress; lock held by pid {owner} "
+                    f"({lockdir})"
+                )
+            time.sleep(0.1)
+            continue
+        _checkout_lock_remove(lockdir)
+    try:
+        (lockdir / "pid").write_text(f"{os.getpid()}\n", encoding="ascii")
+    except OSError as exc:
+        _checkout_lock_remove(lockdir)
+        raise _ManifestError(f"cannot mark checkout update lock {lockdir}: {exc}")
+    try:
+        yield
+    finally:
+        owner = _checkout_lock_owner(lockdir)
+        if owner == os.getpid():
+            _checkout_lock_remove(lockdir)
 
 
 def _os_lock(fd, timeout_s):
@@ -678,40 +822,78 @@ def _os_unlock(fd):
 
 @contextlib.contextmanager
 def _manifest_lock(pkg):
-    """OS-level exclusive lock on <pkg>.lock — the single serialization
-    point for every manifest writer (this script is the only updater;
-    Neovim reaches it through `snippet-sync.py edit`). Ownership is
-    kernel-enforced: a crashed writer's lock is released by the OS, a
-    live writer's lock is never broken regardless of how long it runs,
-    and the lock file itself is never deleted."""
-    lock = pkg.with_name(pkg.name + ".lock")
+    """The update-transaction lock for `pkg`: first the checkout-scoped
+    dotfiles-update.lock shared with pc-setup's git sync (so the manifest
+    read->commit section can never interleave with a checkout-mutating
+    git switch/merge --ff-only), then the OS-level exclusive lock on
+    <pkg>.lock that serializes every manifest writer (this script is the
+    only updater; Neovim reaches it through `snippet-sync.py edit`).
+    Manifest-lock ownership is kernel-enforced: a crashed writer's lock
+    is released by the OS, a live writer's lock is never broken
+    regardless of how long it runs, and the lock file itself is never
+    deleted. Lock order is always checkout -> manifest; pc-setup only
+    ever takes the checkout lock, so no cycle exists."""
+    with _checkout_update_lock(pkg):
+        lock = pkg.with_name(pkg.name + ".lock")
+        try:
+            fd = os.open(lock, os.O_CREAT | os.O_RDWR, 0o644)
+        except OSError as exc:
+            raise _ManifestError(f"cannot open manifest lock {lock}: {exc}")
+        try:
+            if not _os_lock(fd, _MANIFEST_LOCK_WAIT_S):
+                raise _ManifestError(f"manifest is locked by another writer ({lock})")
+            yield
+        finally:
+            _os_unlock(fd)
+            os.close(fd)
+
+
+def _write_exclusive(path, content):
+    """Create `path` NEW with O_EXCL and write `content` completely,
+    fsynced, then read back and verified. An existing path is NEVER
+    truncated — FileExistsError propagates so the caller can preserve
+    the occupying file and refuse."""
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0)
+    fd = os.open(path, flags, 0o644)
     try:
-        fd = os.open(lock, os.O_CREAT | os.O_RDWR, 0o644)
-    except OSError as exc:
-        raise _ManifestError(f"cannot open manifest lock {lock}: {exc}")
+        view = memoryview(content)
+        while view:
+            n = os.write(fd, view)
+            if n <= 0:
+                raise OSError("write made no progress")
+            view = view[n:]
+        os.fsync(fd)
+    except OSError:
+        try:
+            os.close(fd)
+        except OSError:
+            pass
+        raise
     try:
-        if not _os_lock(fd, _MANIFEST_LOCK_WAIT_S):
-            raise _ManifestError(f"manifest is locked by another writer ({lock})")
-        yield
-    finally:
-        _os_unlock(fd)
         os.close(fd)
+    except OSError as exc:
+        raise OSError(f"cannot finalize {path}: {exc}")
+    if path.read_bytes() != content:
+        raise OSError(f"write verification failed: {path}")
 
 
 def _write_manifest_verified(pkg, content, orig, keep_backup=False, stamp=None):
     """Replace pkg's bytes with `content` atomically (the single manifest
     write contract shared by register/link/edit/recovery): sibling temp
     write + byte verify, preservation copy of the current bytes at .bak,
-    os.replace commit, committed-byte re-read, then proof-gated artifact
-    retirement — unless keep_backup is set, in which case the .bak path
-    is returned on success so the caller can keep the original preserved
-    until its whole transaction commits. Any pre-commit failure leaves
-    pkg untouched; a post-commit verification failure means the canonical
-    path holds bytes this transaction cannot prove, so they are NEVER
-    overwritten — the original stays at .bak and is reported. `stamp`
-    lets a caller predict the artifact names (the edit journal records
-    them before the write begins). Returns (ok, message, artifact) where
-    artifact is the .bak path when it must be kept or reported."""
+    a pre-commit consistency check, os.replace commit, committed-byte
+    re-read, then proof-gated artifact retirement — unless keep_backup
+    is set, in which case the .bak path is returned on success so the
+    caller can keep the original preserved until its whole transaction
+    commits. tmp/bak are created O_EXCL: a path already occupied by a
+    file this transaction did not create is preserved and reported,
+    never truncated. Any pre-commit failure leaves pkg untouched; a
+    post-commit verification failure means the canonical path holds
+    bytes this transaction cannot prove, so they are NEVER overwritten —
+    the original stays at .bak and is reported. `stamp` lets a caller
+    predict the artifact names (the edit journal records them before
+    the write begins). Returns (ok, message, artifact) where artifact
+    is the .bak path when it must be kept or reported."""
     stamp = stamp or f"{os.getpid()}-{time.time_ns()}-{random.randint(0, 10**8)}"
     tmp = pkg.with_name(f"{pkg.name}.tmp-{stamp}")
     bak = pkg.with_name(f"{pkg.name}.bak-{stamp}")
@@ -720,24 +902,66 @@ def _write_manifest_verified(pkg, content, orig, keep_backup=False, stamp=None):
     keep_bak = False
     try:
         try:
-            tmp.write_bytes(content)
+            _write_exclusive(tmp, content)
+        except FileExistsError:
+            return (
+                False,
+                f"temp path occupied by a file this transaction did not "
+                f"create (preserved): {tmp}",
+                None,
+            )
         except OSError as exc:
             return False, f"temp write failed: {exc}", None
-        try:
-            if tmp.read_bytes() != content:
-                return False, "temp write verification failed", None
-        except OSError as exc:
-            return False, f"temp write verification failed: {exc}", None
 
         have_bak = False
         if orig is not None:
             try:
-                bak.write_bytes(orig)
-                if bak.read_bytes() != orig:
-                    return False, "backup verification failed", None
+                _write_exclusive(bak, orig)
+            except FileExistsError:
+                _unlink_if_bytes(tmp, content)
+                return (
+                    False,
+                    f"backup path occupied by a file this transaction did "
+                    f"not create (preserved): {bak}",
+                    None,
+                )
             except OSError as exc:
+                _unlink_if_bytes(tmp, content)
                 return False, f"backup write failed: {exc}", None
             have_bak = True
+
+        # Test hook: a non-cooperative writer lands its change AFTER the
+        # artifacts exist but BEFORE the consistency check — the check
+        # must catch it and refuse rather than overwrite the new bytes.
+        hook = os.environ.get("SNIPPET_SYNC_TEST_PRE_COMMIT_HOOK")
+        if hook:
+            try:
+                exec(hook, {"os": os, "Path": Path, "pkg": pkg})
+            except Exception:
+                pass
+
+        # Pre-commit consistency: the manifest must still hold exactly
+        # the bytes this update was computed from. Cooperative writers
+        # cannot interleave (the checkout lock is held); a detected
+        # non-cooperative change is preserved — never overwritten.
+        if orig is not None:
+            try:
+                current = pkg.read_bytes()
+            except OSError:
+                current = None
+            if current != orig:
+                # A non-cooperative writer changed the manifest after
+                # this update was computed. Preserve BOTH sides: the new
+                # bytes stay at pkg, the known original stays at .bak,
+                # and the transaction refuses rather than overwriting.
+                _unlink_if_bytes(tmp, content)
+                keep_bak = have_bak
+                return (
+                    False,
+                    "manifest changed during update; current bytes left "
+                    "untouched and the pre-update bytes preserved",
+                    str(bak) if have_bak else None,
+                )
 
         try:
             if os.environ.get("SNIPPET_SYNC_TEST_MANIFEST_COMMIT_FAIL"):
@@ -895,12 +1119,23 @@ def _txn_journal(pkg):
 
 
 def _write_bytes_atomic(path, content):
-    """Atomically replace `path` with `content` via a sibling temp +
-    os.replace — used for the small transaction journal only."""
+    """Publish `content` at `path` without ever overwriting: a sibling
+    temp is created O_EXCL, then exposed by os.link which fails EEXIST
+    instead of clobbering — used for the small transaction journal only,
+    where an occupying file this transaction did not create must be
+    preserved."""
     tmp = path.with_name(f"{path.name}.tmp-{_uniq_stamp()}")
     try:
-        tmp.write_bytes(content)
-        os.replace(tmp, path)
+        _write_exclusive(tmp, content)
+        try:
+            os.link(tmp, path)
+        except FileExistsError:
+            raise _ManifestError(
+                f"journal path occupied by a file this transaction did not "
+                f"create (preserved): {path}"
+            )
+        except OSError as exc:
+            raise OSError(f"cannot publish journal {path}: {exc}")
     finally:
         _unlink_if_bytes(tmp, content)
 
@@ -1220,6 +1455,23 @@ def _snippet_edit(lang):
                 journal_raw = _write_journal(journal, rec)
             except OSError as exc:
                 raise _ManifestError(f"cannot write edit journal {journal}: {exc}")
+            hook = os.environ.get("SNIPPET_SYNC_TEST_JOURNAL_HOOK")
+            if hook:
+                try:
+                    exec(
+                        hook,
+                        {
+                            "os": os,
+                            "Path": Path,
+                            "journal": journal,
+                            "stamp": stamp,
+                            "pkg": pkg,
+                            "snippet": snippet,
+                            "lang": lang,
+                        },
+                    )
+                except Exception:
+                    pass
             _kill_point("journal")
         if added:
             # keep_backup: the original bytes stay preserved until the

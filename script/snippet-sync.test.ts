@@ -867,6 +867,152 @@ open(str(b[0] / 'user.json'), 'w').write('{}')
     });
   });
 
+  // -- checkout-scoped update lock + exclusive artifact acquisition
+  // (dotfiles#360 round 11): the manifest read->commit section shares
+  // one exclusion contract with pc-setup's git sync, and every
+  // transaction artifact is created O_EXCL — a file this transaction
+  // did not create is never truncated, overwritten, or deleted.
+  function git(cwd: string, args: string[]) {
+    const r = Bun.spawnSync(["git", "-C", cwd, ...args], { stdout: "pipe", stderr: "pipe" });
+    if (r.exitCode !== 0) throw new Error(`git ${args.join(" ")}: ${r.stderr.toString()}`);
+    return r.stdout.toString();
+  }
+
+  /** makeSource fixture inside a real git checkout, plus a `later`
+   * branch whose commit rewrites the manifest (the ff-only payload). */
+  function makeGitSource(root: string) {
+    const { snippets, vscode } = makeSource(root);
+    const repo = join(root, "repo");
+    git(repo, ["init", "-q", "-b", "main"]);
+    git(repo, ["config", "user.email", "t@example.invalid"]);
+    git(repo, ["config", "user.name", "T"]);
+    git(repo, ["add", "-A"]);
+    git(repo, ["commit", "-qm", "init"]);
+    git(repo, ["checkout", "-qb", "later"]);
+    const pkgPath = join(snippets, "package.json");
+    const later = JSON.parse(readFileSync(pkgPath, "utf8"));
+    later.description = "later writer";
+    later.contributes.snippets = later.contributes.snippets.filter(
+      (e: { language: string }) => e.language !== "rust"
+    );
+    later.contributes.snippets.push({ language: "go", path: "./vscode/go.json" });
+    writeFileSync(pkgPath, JSON.stringify(later, null, 2) + "\n");
+    writeFileSync(join(vscode, "go.json"), "{}\n");
+    git(repo, ["add", "-A"]);
+    git(repo, ["commit", "-qm", "later"]);
+    git(repo, ["checkout", "-q", "main"]);
+    return { snippets, vscode, repo };
+  }
+
+  test("edit refuses safely when a git fast-forward lands mid-transaction", () => {
+    withTemp((root) => {
+      const { snippets, vscode, repo } = makeGitSource(root);
+      const pkgPath = join(snippets, "package.json");
+      // A non-cooperative writer (raw git, no lock) lands the ff-only
+      // merge after the artifacts exist but before the commit check.
+      const hook = [
+        "import os, subprocess",
+        `repo = ${JSON.stringify(repo.replace(/\\/g, "/"))}`,
+        "subprocess.run(['git', '-C', repo, 'merge', '--ff-only', 'later'], check=True)",
+      ].join("\n");
+      const r = edit(vscode, "zig", { SNIPPET_SYNC_TEST_PRE_COMMIT_HOOK: hook });
+      expect(r.code).toBe(1);
+      expect(r.err).toContain("manifest changed during update");
+      // The fast-forwarded manifest is preserved — the later writer's
+      // go registration and description survive; nothing was overwritten.
+      const after = JSON.parse(readFileSync(pkgPath, "utf8"));
+      expect(after.description).toBe("later writer");
+      const langs = after.contributes.snippets.map((e: { language: string }) => e.language);
+      expect(langs).toEqual(["cpp", "go"]);
+      expect(existsSync(join(vscode, "zig.json"))).toBe(false);
+      // The known original is preserved at the reported .bak path and
+      // the transaction journal is cleared; no tmp artifacts remain.
+      const bak = readdirSync(snippets).find((f) => f.startsWith("package.json.bak-"));
+      expect(bak).toBeDefined();
+      const bakPkg = JSON.parse(readFileSync(join(snippets, bak!), "utf8"));
+      expect(bakPkg.contributes.snippets.map((e: { language: string }) => e.language))
+        .toEqual(["cpp", "rust"]);
+      expect(existsSync(join(snippets, "package.json.txn"))).toBe(false);
+      expect(readdirSync(snippets).filter((f) => f.startsWith("package.json.tmp-"))).toEqual([]);
+      // The normal path still converges afterwards: the retried edit
+      // reads the post-merge manifest and registers zig on top of it.
+      const retry = edit(vscode, "zig");
+      expect(retry.code).toBe(0);
+      const final = JSON.parse(readFileSync(pkgPath, "utf8"));
+      const finalLangs = final.contributes.snippets.map((e: { language: string }) => e.language);
+      expect(finalLangs).toContain("go");
+      expect(finalLangs).toContain("zig");
+      expect(final.description).toBe("later writer");
+    });
+  }, 30_000);
+
+  test("edit preserves foreign files occupying transaction artifact paths", () => {
+    withTemp((root) => {
+      const { snippets, vscode } = makeSource(root);
+      const pkgPath = join(snippets, "package.json");
+      const before = readFileSync(pkgPath);
+      // Right after the journal persists, foreign bytes land at the
+      // not-yet-created tmp and bak paths derived from the stamp.
+      const hook = [
+        "import os",
+        `pkg = Path(${JSON.stringify(pkgPath.replace(/\\/g, "/"))})`,
+        `pkg.with_name(pkg.name + '.bak-' + stamp).write_bytes(b'FOREIGN USER DATA')`,
+        `pkg.with_name(pkg.name + '.tmp-' + stamp).write_bytes(b'FOREIGN TMP DATA')`,
+      ].join("\n");
+      const r = edit(vscode, "zig", { SNIPPET_SYNC_TEST_JOURNAL_HOOK: hook });
+      expect(r.code).toBe(1);
+      expect(r.err).toContain("occupied");
+      // Both foreign files are preserved byte-for-byte; nothing was
+      // truncated, overwritten, or deleted.
+      const bak = readdirSync(snippets).find((f) => f.startsWith("package.json.bak-"));
+      const tmp = readdirSync(snippets).find((f) => f.startsWith("package.json.tmp-"));
+      expect(bak).toBeDefined();
+      expect(tmp).toBeDefined();
+      expect(readFileSync(join(snippets, bak!), "utf8")).toBe("FOREIGN USER DATA");
+      expect(readFileSync(join(snippets, tmp!), "utf8")).toBe("FOREIGN TMP DATA");
+      // The manifest is byte-identical and no snippet was created.
+      expect(readFileSync(pkgPath)).toEqual(before);
+      expect(existsSync(join(vscode, "zig.json"))).toBe(false);
+      expect(existsSync(join(snippets, "package.json.txn"))).toBe(false);
+    });
+  });
+
+  test("the checkout update lock serializes edits against a cooperative sync", async () => {
+    await withTempAsync(async (root) => {
+      const { vscode, repo } = makeGitSource(root);
+      const gitdir = join(repo, ".git");
+      const lockdir = join(gitdir, "dotfiles-update.lock");
+      // A cooperative writer (same contract as pc-setup's sync) holds
+      // the checkout lock for ~3s: the edit must wait, then proceed.
+      const holder = Bun.spawn([PYTHON!, "-c",
+        "import os,time,sys;" +
+        `os.mkdir(${JSON.stringify(lockdir.replace(/\\/g, "/"))});` +
+        `open(${JSON.stringify((lockdir + "/pid").replace(/\\/g, "/"))},'w').write(str(os.getpid()));` +
+        "time.sleep(3)"], { stdout: "ignore", stderr: "ignore" });
+      await Bun.sleep(400);
+      const started = Date.now();
+      const r = await result(editAsync(vscode, "zig"));
+      const elapsed = Date.now() - started;
+      expect(r.code).toBe(0);
+      expect(elapsed).toBeGreaterThanOrEqual(2000);
+      expect(existsSync(join(vscode, "zig.json"))).toBe(true);
+      const deadPid = holder.pid;
+      await holder.exited;
+      // After the holder exits its pid is dead: the lock is reclaimed
+      // immediately rather than waited out.
+      const stale = Bun.spawnSync([PYTHON!, "-c",
+        "import os;" +
+        `os.makedirs(${JSON.stringify(lockdir.replace(/\\/g, "/"))}, exist_ok=True);` +
+        `open(${JSON.stringify((lockdir + "/pid").replace(/\\/g, "/"))},'w').write(${JSON.stringify(String(deadPid))})`],
+        { stdout: "ignore", stderr: "ignore" });
+      expect(stale.exitCode).toBe(0);
+      const quick = edit(vscode, "go");
+      expect(quick.code).toBe(0);
+      expect(existsSync(join(vscode, "go.json"))).toBe(true);
+      expect(existsSync(lockdir)).toBe(false);
+    });
+  }, 60_000);
+
   // -- OS-level manifest lock (ADR-0033 round 7): flock/msvcrt, released
   // by the kernel on process death. A live writer is NEVER broken —
   // not even past the old 30s stale threshold — and a crashed writer
