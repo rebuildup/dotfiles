@@ -411,9 +411,11 @@ export function pathsFor(home: string, repoRoot: string): Paths {
 // Deployment-entry guard (dotfiles#375): composing writes the real
 // ~/.claude/settings.json from this checkout's sources, so a linked git
 // worktree must not do it — git-dir differing from git-common-dir marks a
-// linked worktree. DOTFILES_DEPLOY_FROM_WORKTREE=1 is the explicit opt-in;
-// git being unavailable or failing keeps the historical behavior.
-function inLinkedWorktree(repoRoot: string): boolean {
+// linked worktree. DOTFILES_DEPLOY_FROM_WORKTREE=1 is the explicit opt-in.
+// Returns true/false when the checkout kind is verified, null when the
+// Git probe cannot decide — an unverifiable checkout is never permission
+// to mutate, so compose refuses it like a worktree.
+function checkoutKind(repoRoot: string): boolean | null {
   if (process.env.DOTFILES_DEPLOY_FROM_WORKTREE === "1") return false;
   try {
     const probe = (flag: string) =>
@@ -427,7 +429,7 @@ function inLinkedWorktree(repoRoot: string): boolean {
     };
     return canon(probe("--git-dir")) !== canon(probe("--git-common-dir"));
   } catch {
-    return false;
+    return null;
   }
 }
 
@@ -441,7 +443,8 @@ function main() {
   if (!home) throw new Error("HOME must be set");
   const repoRoot = resolve(fileURLToPath(import.meta.url), "..", "..");
 
-  if (inLinkedWorktree(repoRoot)) {
+  const kind = checkoutKind(repoRoot);
+  if (kind === true) {
     if (command === "compose") {
       console.error(`refusing to compose settings from a linked git worktree (${repoRoot}); run from the primary deployment clone or set DOTFILES_DEPLOY_FROM_WORKTREE=1`);
       process.exit(1);
@@ -450,6 +453,13 @@ function main() {
     // this worktree, so drift comparison here would be meaningless.
     console.log("skip    linked git worktree detected; settings check compares against the deployment checkout");
     return;
+  }
+  if (kind === null) {
+    if (command === "compose") {
+      console.error(`refusing to compose settings: cannot verify checkout kind (${repoRoot}); run from the primary deployment clone or set DOTFILES_DEPLOY_FROM_WORKTREE=1`);
+      process.exit(1);
+    }
+    console.log("notice  cannot verify checkout kind; check compares this checkout's sources");
   }
 
   const paths = pathsFor(home, repoRoot);

@@ -59,9 +59,10 @@ HOME_DIR = Path(os.environ.get("SNIPPET_SYNC_HOME", Path.home()))
 
 
 def _in_linked_worktree():
-    """True when this checkout is a linked git worktree (git-dir differs
-    from git-common-dir) — the deployment-entry guard from dotfiles#375:
-    ticket worktrees must not rewrite the live deployment."""
+    """True/False when the checkout kind is verified, None when the Git
+    probe cannot decide (git missing or erroring). A failed probe must
+    never count as permission to deploy: callers treat None as unknown
+    and refuse mutating commands unless explicitly opted in."""
     if os.environ.get("DOTFILES_DEPLOY_FROM_WORKTREE") == "1":
         return False
     try:
@@ -73,17 +74,20 @@ def _in_linked_worktree():
             ["git", "-C", str(REPO_ROOT), "rev-parse", "--git-common-dir"],
             capture_output=True, text=True, timeout=15,
         )
-        if gd.returncode != 0 or cd.returncode != 0:
-            return False
-        def resolve(p):
-            p = p.strip()
-            path = Path(p)
-            if not path.is_absolute():
-                path = REPO_ROOT / path
-            return path.resolve()
-        return resolve(gd.stdout) != resolve(cd.stdout)
     except (OSError, subprocess.SubprocessError):
-        return False
+        return None
+    if gd.returncode != 0 or cd.returncode != 0:
+        return None
+    def resolve(p):
+        p = p.strip()
+        path = Path(p)
+        if not path.is_absolute():
+            path = REPO_ROOT / path
+        return path.resolve()
+    try:
+        return resolve(gd.stdout) != resolve(cd.stdout)
+    except OSError:
+        return None
 
 # The previous deployment linked <editor>/User/snippets/<name>.json to
 # <repo>/home/snippets/<name>.json. The repo was historically checked out at
@@ -538,7 +542,19 @@ def main():
     cmd = sys.argv[1]
 
     worktree = _in_linked_worktree()
-    if worktree:
+    if worktree is None and cmd == "link":
+        # The checkout kind could not be verified (git unavailable or
+        # probe failed). Deployment is mutating, so fail closed: only an
+        # explicit opt-in may proceed from an unverified checkout.
+        print(
+            f"refusing to deploy snippets: cannot verify checkout kind ({REPO_ROOT}); "
+            "run from the primary deployment clone or set DOTFILES_DEPLOY_FROM_WORKTREE=1",
+            file=sys.stderr,
+        )
+        return 1
+    if worktree is None:
+        print("notice: cannot verify checkout kind; verify compares this checkout's payload")
+    elif worktree:
         if cmd == "link":
             print(
                 f"refusing to deploy snippets from a linked git worktree ({REPO_ROOT}); "

@@ -16,17 +16,27 @@
 
 import { describe, expect, test } from "bun:test";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { tmpdir, homedir } from "node:os";
 import { dirname, join } from "node:path";
 
 const REPO = dirname(dirname(realpathSync(import.meta.path)));
 const EDIT_LUA = join(REPO, "home", "vimfiles", "nvim", "lua", "dotfiles", "snippet_edit.lua");
 const SNIP_LUA = join(REPO, "home", "vimfiles", "nvim", "lua", "dotfiles", "snippets.lua");
 const NVIM = Bun.which("nvim");
-const LAZYSNIP = join(process.env.LOCALAPPDATA ?? "", "nvim-data", "lazy", "LuaSnip");
+// LuaSnip lives under Neovim's data directory, which differs per OS:
+// %LOCALAPPDATA%\nvim-data\lazy on Windows, ~/.local/share/nvim/lazy on
+// Linux, ~/Library/Application Support/nvim/lazy on macOS. LUASNIP_DIR
+// overrides for nonstandard installs.
+const LAZYSNIP =
+  process.env.LUASNIP_DIR ??
+  [
+    process.env.LOCALAPPDATA && join(process.env.LOCALAPPDATA, "nvim-data", "lazy", "LuaSnip"),
+    join(homedir(), ".local", "share", "nvim", "lazy", "LuaSnip"),
+    join(homedir(), "Library", "Application Support", "nvim", "lazy", "LuaSnip"),
+  ].find((p): p is string => typeof p === "string" && existsSync(p));
 
 const describeNvim = NVIM && existsSync(EDIT_LUA) ? describe : describe.skip;
-const describeLoader = NVIM && existsSync(SNIP_LUA) && existsSync(LAZYSNIP) ? describe : describe.skip;
+const describeLoader = NVIM && existsSync(SNIP_LUA) && LAZYSNIP !== undefined && existsSync(LAZYSNIP) ? describe : describe.skip;
 
 function withTemp(fn: (root: string) => void) {
   const root = realpathSync.native(mkdtempSync(join(tmpdir(), "snippet-edit-")));
@@ -249,6 +259,12 @@ elseif scenario == "invalid" then
   check(count("bad") == 0, "invalid file contributes no snippets")
   check(notified("bad%.json"), "invalid path notified: " .. table.concat(notices, "|"))
   check(count("rust") == 1, "other snippets survive the invalid file")
+  -- A directory named *.json matches the glob but cannot be read; it
+  -- must be reported without aborting every other file's load.
+  vim.fn.mkdir(dir .. "/dirbad.json", "p")
+  S.reload()
+  check(count("rust") == 1, "unreadable entry does not abort other files")
+  check(notified("dirbad"), "unreadable path notified: " .. table.concat(notices, "|"))
 elseif scenario == "real" then
   -- Read-only proof against the repository's actual canonical directory:
   -- every tracked file loads under its stem filetype, the static aliases
@@ -312,7 +328,7 @@ function runLoader(vscode: string, scenario: string, extraEnv: Record<string, st
       ...process.env,
       SNIPMOD: SNIP_LUA,
       EDITMOD: EDIT_LUA,
-      LAZYSNIP,
+      LAZYSNIP: LAZYSNIP ?? "",
       SNIPDIR: vscode,
       DOTFILES_SNIPPETS_DIR: vscode,
       SCENARIO: scenario,
@@ -367,7 +383,7 @@ describeLoader("snippets.lua canonical-directory loader", () => {
         env: {
           ...process.env,
           SNIPMOD: SNIP_LUA,
-          LAZYSNIP,
+          LAZYSNIP: LAZYSNIP ?? "",
           SNIPDIR: real,
           DOTFILES_SNIPPETS_DIR: real,
           SCENARIO: "real",
