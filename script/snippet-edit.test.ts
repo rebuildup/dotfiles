@@ -1,17 +1,17 @@
 #!/usr/bin/env bun
 /**
- * Contract tests for :SnippetEdit / :SnippetReload (dotfiles#360 re-audit
- * rounds 6-7): script/snippet-sync.py is the SINGLE updater of
- * home/snippets/package.json and the vscode/ files — snippet_edit.lua is
- * a thin adapter that resolves Python + the script and invokes the normal
- * command. The edit transaction (register + create under the OS-level
- * manifest lock, rolled back together) and every failure-injection case
- * are exercised end-to-end through the real adapter in headless nvim.
+ * Contract tests for :SnippetEdit / :SnippetReload under the dotfiles#360
+ * final contract: there is no manifest and no Python. snippet_edit.lua
+ * opens the canonical home/snippets/vscode/<lang>.json in a normal edit
+ * buffer (an absent file becomes an unsaved empty-object buffer that only
+ * :write persists); snippets.lua enumerates the directory read-only and
+ * registers through LuaSnip's public API with session-scoped keys.
  *
  * Everything runs against throwaway directories through
- * `nvim --headless -u NONE -l` with SNIPPET_SYNC_SOURCE pointing at the
- * fixture; the real HOME, repo manifest, and deployment are never
- * touched. Skipped when nvim is not on PATH.
+ * `nvim --headless -u NONE -l` with DOTFILES_SNIPPETS_DIR pointing at the
+ * fixture; the real HOME, repo, and deployment are never touched. Loader
+ * scenarios additionally need a real LuaSnip checkout (skipped without
+ * one). Snippet-edit scenarios are skipped when nvim is not on PATH.
  */
 
 import { describe, expect, test } from "bun:test";
@@ -20,13 +20,13 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 
 const REPO = dirname(dirname(realpathSync(import.meta.path)));
-const MODULE_LUA = join(REPO, "home", "vimfiles", "nvim", "lua", "dotfiles", "snippet_edit.lua");
-const SYNC_PY = join(REPO, "script", "snippet-sync.py");
+const EDIT_LUA = join(REPO, "home", "vimfiles", "nvim", "lua", "dotfiles", "snippet_edit.lua");
+const SNIP_LUA = join(REPO, "home", "vimfiles", "nvim", "lua", "dotfiles", "snippets.lua");
 const NVIM = Bun.which("nvim");
 const LAZYSNIP = join(process.env.LOCALAPPDATA ?? "", "nvim-data", "lazy", "LuaSnip");
-const PYTHON = Bun.which("python3") ?? Bun.which("python");
 
-const describeNvim = NVIM && PYTHON && existsSync(MODULE_LUA) && existsSync(SYNC_PY) ? describe : describe.skip;
+const describeNvim = NVIM && existsSync(EDIT_LUA) ? describe : describe.skip;
+const describeLoader = NVIM && existsSync(SNIP_LUA) && existsSync(LAZYSNIP) ? describe : describe.skip;
 
 function withTemp(fn: (root: string) => void) {
   const root = realpathSync.native(mkdtempSync(join(tmpdir(), "snippet-edit-")));
@@ -37,132 +37,69 @@ function withTemp(fn: (root: string) => void) {
   }
 }
 
-/** Fixture snippets root: package.json manifest + vscode/ payload dir. */
-function makeRoot(root: string) {
-  const snippets = join(root, "snippets");
-  mkdirSync(join(snippets, "vscode"), { recursive: true });
-  writeFileSync(join(snippets, "vscode", "cpp.json"), '{"cpp":{}}\n');
-  writeFileSync(join(snippets, "package.json"), JSON.stringify({
-    contributes: { snippets: [
-      { language: "cpp", path: "./vscode/cpp.json" },
-      // Alias entry: two languages share one file — registration is by path.
-      { language: "c", path: "./vscode/cpp.json" },
-    ] },
-  }, null, 2));
-  return snippets;
+/** Fixture canonical snippet directory: <root>/vscode/*.json. */
+function makeVscode(root: string) {
+  const vscode = join(root, "vscode");
+  mkdirSync(vscode, { recursive: true });
+  writeFileSync(join(vscode, "rust.json"), '{"rustfn":{"prefix":"rustfn","body":["fn main() {","\\t$0","}"],"description":"test fn"}}\n');
+  writeFileSync(join(vscode, "cpp.json"), '{"cppinc":{"prefix":"cppinc","body":["#include <$1>"],"description":"inc"}}\n');
+  writeFileSync(join(vscode, "typescript.json"), '{"tsfn":{"prefix":"tsfn","body":["const x = 1;"],"description":"ts"}}\n');
+  return vscode;
 }
 
 const RUNNER = `
-local M = dofile(os.getenv("MOD"))
-local root = os.getenv("ROOT")
+local edit = dofile(os.getenv("EDITMOD"))
 local notices = {}
-local warns = 0
 vim.notify = function(msg, lvl)
   table.insert(notices, tostring(msg))
-  if lvl == vim.log.levels.WARN then warns = warns + 1 end
 end
 local scenario = os.getenv("SCENARIO")
 local fails = 0
 local function check(cond, label)
   if cond then print("ok   " .. label) else print("FAIL " .. label) fails = fails + 1 end
 end
-local function pkg()
-  return vim.fn.json_decode(table.concat(vim.fn.readfile(root .. "/package.json"), "\\n"))
-end
-local function registered(lang)
-  for _, e in ipairs(pkg().contributes.snippets) do
-    if e.path == "./vscode/" .. lang .. ".json" then return true end
-  end
-  return false
-end
-local function manifest_bytes()
-  local f = assert(io.open(root .. "/package.json", "rb"))
-  local d = f:read("*a")
-  f:close()
-  return d
-end
-local function leftovers()
-  local bad = {}
-  for _, f in ipairs(vim.fn.glob(root .. "/package.json.*", false, true)) do
-    local n = vim.fn.fnamemodify(f, ":t")
-    -- package.json.lock persists by design (OS-level lock); temp,
-    -- backup and restore siblings must never survive a transaction.
-    if not n:match("%.lock$") then bad[#bad + 1] = n end
-  end
-  return table.concat(bad, ",")
-end
 local function notified(pat)
   for _, n in ipairs(notices) do if n:match(pat) then return true end end
   return false
 end
+local dir = os.getenv("SNIPDIR")
+local function path(lang) return dir .. "/" .. lang .. ".json" end
 
-if scenario == "edit-new" or scenario == "edit-only" then
-  check(M.edit("zig") == true, "edit returns true")
-  check(vim.fn.filereadable(root .. "/vscode/zig.json") == 1, "zig.json created")
-  check(table.concat(vim.fn.readfile(root .. "/vscode/zig.json"), "") == "{}", "snippet body is the empty template")
-  check(registered("zig"), "zig registered in manifest")
-  check(leftovers() == "", "no temp/backup leftovers: " .. leftovers())
-  M.edit("zig")
-  local n = 0
-  for _, e in ipairs(pkg().contributes.snippets) do
-    if e.path == "./vscode/zig.json" then n = n + 1 end
-  end
-  check(n == 1, "second edit does not duplicate the entry")
-elseif scenario == "edit-badmanifest" then
-  vim.fn.writefile({ "this is not json {{{" }, root .. "/package.json")
-  local before = vim.fn.readfile(root .. "/package.json")
-  check(M.edit("zig") == false, "edit refused")
-  check(vim.fn.filereadable(root .. "/vscode/zig.json") == 0, "no file created on refusal")
-  check(table.concat(vim.fn.readfile(root .. "/package.json"), "\\n") == table.concat(before, "\\n"), "manifest untouched")
-  check(notified("manifest"), "reason notified: " .. table.concat(notices, "|"))
+if scenario == "edit-new" then
+  check(edit.edit("zig") == true, "edit returns true")
+  check(vim.fn.filereadable(path("zig")) == 0, "no file created before :write")
+  local buf = vim.api.nvim_get_current_buf()
+  check(vim.api.nvim_buf_get_name(buf):gsub("\\\\", "/"):match("zig%.json$") ~= nil, "buffer is named for zig.json")
+  check(table.concat(vim.api.nvim_buf_get_lines(buf, 0, -1, false), "\\n") == "{}", "buffer holds an empty JSON object")
+  check(vim.bo[buf].filetype == "json", "buffer filetype is json")
+  -- Abandoning the buffer without :write must leave the disk untouched.
+  vim.cmd("bwipeout!")
+  check(vim.fn.filereadable(path("zig")) == 0, "no file after abandoning the buffer")
+elseif scenario == "edit-write" then
+  check(edit.edit("zig") == true, "edit returns true")
+  vim.api.nvim_buf_set_lines(0, 0, -1, false, { '{"zt":{"prefix":"zt","body":["x"],"description":"t"}}' })
+  vim.cmd("silent write")
+  check(vim.fn.filereadable(path("zig")) == 1, "file created by standard :write")
+  check(vim.fn.readfile(path("zig"))[1]:match('"zt"') ~= nil, "written content is the user's")
+elseif scenario == "edit-existing" then
+  check(edit.edit("rust") == true, "edit returns true")
+  local lines = vim.api.nvim_buf_get_lines(0, 0, -1, false)
+  check(lines[1]:match('"rustfn"') ~= nil, "existing file content loaded")
+  check(vim.fn.filereadable(path("rust")) == 1, "existing file still on disk")
 elseif scenario == "edit-badlang" then
-  check(M.edit("bad lang!") == false, "invalid language refused")
-  check(vim.fn.filereadable(root .. "/vscode/bad lang!.json") == 0, "no file created")
+  check(edit.edit("bad lang!") == false, "invalid language refused")
+  check(edit.edit("../escape") == false, "path traversal refused")
+  check(edit.edit("") == false, "empty language refused")
   check(notified("invalid language"), "reason notified: " .. table.concat(notices, "|"))
-elseif scenario == "edit-existing-unregistered" then
-  vim.fn.writefile({ '{"manual":{}}' }, root .. "/vscode/manual.json")
-  check(M.edit("manual") == true, "edit returns true")
-  check(vim.fn.readfile(root .. "/vscode/manual.json")[1] == '{"manual":{}}', "existing content preserved")
-  check(registered("manual"), "existing file got registered")
-elseif scenario == "ensure-all" then
-  vim.fn.writefile({ '{"ext":{}}' }, root .. "/vscode/ext.json")
-  local added = M.ensure_all_registered()
-  check(added == 1, "one new file registered, got " .. added)
-  check(registered("ext"), "external file registered")
-  check(M.ensure_all_registered() == 0, "second pass adds nothing")
-elseif scenario == "ensure-all-failnotify" then
-  vim.fn.writefile({ '{"ext":{}}' }, root .. "/vscode/ext.json")
-  local before = manifest_bytes()
-  check(M.ensure_all_registered() == 0, "nothing registered on write failure")
-  check(not registered("ext"), "ext not registered")
-  check(manifest_bytes() == before, "manifest byte-identical after failure")
-  check(warns > 0 and notified("manifest"), "WARN reason notified: " .. table.concat(notices, "|"))
-elseif scenario == "commitfail" or scenario == "writefail" or scenario == "partial" then
-  -- Failure injection lives in snippet-sync.py (SNIPPET_SYNC_TEST_* env):
-  -- the whole edit transaction must roll back — manifest byte-identical,
-  -- no snippet file, no dangling registration, reason notified.
-  local before = manifest_bytes()
-  check(M.edit("zig") == false, "edit refused on injected failure")
-  check(manifest_bytes() == before, "manifest byte-identical after failure")
-  check(vim.fn.filereadable(root .. "/vscode/zig.json") == 0, "no snippet file left")
-  check(not registered("zig"), "no dangling registration left")
-  check(notified("snippet"), "reason notified: " .. table.concat(notices, "|"))
-  check(leftovers() == "", "no temp/backup leftovers: " .. leftovers())
-elseif scenario == "nopython" then
-  check(M.edit("zig") == false, "edit refused without Python")
-  check(vim.fn.filereadable(root .. "/vscode/zig.json") == 0, "no file created")
-  check(manifest_bytes() ~= "", "manifest untouched")
-  check(notified("Python"), "reason notified: " .. table.concat(notices, "|"))
-elseif scenario == "noscript" then
-  check(M.edit("zig") == false, "edit refused without the sync script")
-  check(vim.fn.filereadable(root .. "/vscode/zig.json") == 0, "no file created")
-  check(notified("not readable"), "reason notified: " .. table.concat(notices, "|"))
-elseif scenario == "e2e-zig" then
-  -- zig.json already exists with real snippet content (written by the
-  -- test): edit must register it WITHOUT touching the body.
-  check(M.edit("zig") == true, "edit returns true")
-  check(registered("zig"), "zig registered")
-  check(vim.fn.readfile(root .. "/vscode/zig.json")[1]:match('"zt"') ~= nil, "snippet body preserved")
+  check(vim.fn.filereadable(path("bad lang!")) == 0, "no file created")
+elseif scenario == "edit-dir" then
+  vim.fn.mkdir(path("dlang"), "p")
+  check(edit.edit("dlang") == false, "directory at target refused")
+  check(notified("not a regular file"), "reason notified: " .. table.concat(notices, "|"))
+elseif scenario == "edit-nodir" then
+  vim.env.DOTFILES_SNIPPETS_DIR = dir .. "/missing"
+  check(edit.edit("zig") == false, "missing snippet directory refused")
+  check(notified("not found"), "reason notified: " .. table.concat(notices, "|"))
 else
   print("FAIL unknown scenario " .. scenario)
   fails = fails + 1
@@ -171,192 +108,200 @@ print(fails == 0 and "SCENARIO-OK" or "SCENARIO-FAIL")
 os.exit(fails == 0 and 0 or 1)
 `;
 
-function run(root: string, scenario: string, extraEnv: Record<string, string> = {}) {
+function runEdit(vscode: string, scenario: string, extraEnv: Record<string, string> = {}) {
+  const root = dirname(vscode);
   const runner = join(root, "runner.lua");
   writeFileSync(runner, RUNNER);
-  const snippets = root.endsWith("snippets") ? root : join(root, "snippets");
-  const env: Record<string, string> = {
-    ...process.env,
-    MOD: MODULE_LUA,
-    ROOT: snippets,
-    SCENARIO: scenario,
-    // The adapter's only payload selector: the fixture's vscode dir.
-    SNIPPET_SYNC_SOURCE: join(snippets, "vscode"),
-  };
-  // SNIPPET_SYNC_SCRIPT is deliberately unset unless a scenario overrides
-  // it: the adapter must find the script through module-path derivation
-  // (the real deployment path).
-  delete env.SNIPPET_SYNC_SCRIPT;
-  Object.assign(env, extraEnv);
   const r = Bun.spawnSync([NVIM!, "--headless", "-u", "NONE", "-l", runner], {
-    env,
+    env: {
+      ...process.env,
+      EDITMOD: EDIT_LUA,
+      SNIPDIR: vscode,
+      DOTFILES_SNIPPETS_DIR: vscode,
+      SCENARIO: scenario,
+      ...extraEnv,
+    },
     stdout: "pipe",
     stderr: "pipe",
   });
   return { code: r.exitCode, out: r.stdout.toString(), err: r.stderr.toString() };
 }
 
-function expectScenarioOk(r: { out: string; err: string }) {
-  expect(r.err).toBe("");
+function expectOk(r: { out: string; err: string }) {
+  // nvim --headless -l may emit blank lines on stderr around :write; only
+  // real diagnostics fail the scenario.
+  expect(r.err.trim()).toBe("");
   expect(r.out).toContain("SCENARIO-OK");
 }
 
-describeNvim("snippet_edit.lua adapter contract", () => {
-  test("edit registers a new language and creates the file via snippet-sync.py", () => {
+describeNvim("snippet_edit.lua edit-buffer contract", () => {
+  test("absent language opens an unsaved empty-object buffer; :write is the only save", () => {
     withTemp((root) => {
-      const snippets = makeRoot(root);
-      const r = run(snippets, "edit-new");
-      expectScenarioOk(r);
-      const pkg = JSON.parse(readFileSync(join(snippets, "package.json"), "utf8"));
-      expect(pkg.contributes.snippets).toContainEqual({ language: "zig", path: "./vscode/zig.json" });
+      const vscode = makeVscode(root);
+      expectOk(runEdit(vscode, "edit-new"));
+      expect(existsSync(join(vscode, "zig.json"))).toBe(false);
     });
   });
 
-  test("unregistrable manifest refuses before any file or registration change", () => {
+  test("standard :write persists exactly the user's content", () => {
     withTemp((root) => {
-      const snippets = makeRoot(root);
-      const r = run(snippets, "edit-badmanifest");
-      expectScenarioOk(r);
-      // The scenario corrupts the manifest itself; the contract is that
-      // edit leaves those exact bytes alone and creates nothing.
-      expect(readFileSync(join(snippets, "package.json"), "utf8")).toBe("this is not json {{{\n");
-      expect(existsSync(join(snippets, "vscode", "zig.json"))).toBe(false);
+      const vscode = makeVscode(root);
+      expectOk(runEdit(vscode, "edit-write"));
+      expect(readFileSync(join(vscode, "zig.json"), "utf8")).toContain('"zt"');
     });
   });
 
-  test("manifest commit failure rolls back byte-identical, no leftovers", () => {
+  test("existing canonical file opens in place, bytes untouched", () => {
     withTemp((root) => {
-      const snippets = makeRoot(root);
-      const manifest = readFileSync(join(snippets, "package.json"));
-      const r = run(snippets, "commitfail", { SNIPPET_SYNC_TEST_MANIFEST_COMMIT_FAIL: "1" });
-      expectScenarioOk(r);
-      expect(readFileSync(join(snippets, "package.json"))).toEqual(manifest);
-      expect(existsSync(join(snippets, "vscode", "zig.json"))).toBe(false);
+      const vscode = makeVscode(root);
+      const before = readFileSync(join(vscode, "rust.json"));
+      expectOk(runEdit(vscode, "edit-existing"));
+      expect(readFileSync(join(vscode, "rust.json"))).toEqual(before);
     });
   });
 
-  test("snippet write failure rolls back the registration — no dangling entry", () => {
+  test("invalid language names are refused before anything changes", () => {
     withTemp((root) => {
-      const snippets = makeRoot(root);
-      const manifest = readFileSync(join(snippets, "package.json"));
-      const r = run(snippets, "writefail", { SNIPPET_SYNC_TEST_SNIPPET_WRITE_FAIL: "1" });
-      expectScenarioOk(r);
-      expect(readFileSync(join(snippets, "package.json"))).toEqual(manifest);
-      expect(existsSync(join(snippets, "vscode", "zig.json"))).toBe(false);
+      const vscode = makeVscode(root);
+      expectOk(runEdit(vscode, "edit-badlang"));
     });
   });
 
-  test("partial snippet write is cleaned up and the registration rolled back", () => {
+  test("a directory at the canonical path is refused", () => {
     withTemp((root) => {
-      const snippets = makeRoot(root);
-      const manifest = readFileSync(join(snippets, "package.json"));
-      const r = run(snippets, "partial", { SNIPPET_SYNC_TEST_SNIPPET_PARTIAL: "1" });
-      expectScenarioOk(r);
-      expect(readFileSync(join(snippets, "package.json"))).toEqual(manifest);
-      expect(existsSync(join(snippets, "vscode", "zig.json"))).toBe(false);
+      const vscode = makeVscode(root);
+      expectOk(runEdit(vscode, "edit-dir"));
     });
   });
 
-  test("missing Python refuses before any change, with the reason", () => {
+  test("a missing snippet directory is refused with the reason", () => {
     withTemp((root) => {
-      const snippets = makeRoot(root);
-      const manifest = readFileSync(join(snippets, "package.json"));
-      // No interpreter on PATH and no override: the adapter must refuse
-      // before snippet-sync.py can touch anything.
-      const r = run(snippets, "nopython", { PATH: join(root, "empty-path"), SNIPPET_SYNC_PYTHON: "" });
-      expectScenarioOk(r);
-      expect(readFileSync(join(snippets, "package.json"))).toEqual(manifest);
-      expect(existsSync(join(snippets, "vscode", "zig.json"))).toBe(false);
-    });
-  });
-
-  test("missing sync script refuses before any change, with the reason", () => {
-    withTemp((root) => {
-      const snippets = makeRoot(root);
-      const manifest = readFileSync(join(snippets, "package.json"));
-      const r = run(snippets, "noscript", { SNIPPET_SYNC_SCRIPT: join(root, "no-such-script.py") });
-      expectScenarioOk(r);
-      expect(readFileSync(join(snippets, "package.json"))).toEqual(manifest);
-      expect(existsSync(join(snippets, "vscode", "zig.json"))).toBe(false);
-    });
-  });
-
-  test("ensure_all_registered covers files that appeared by other paths", () => {
-    withTemp((root) => {
-      const snippets = makeRoot(root);
-      const r = run(snippets, "ensure-all");
-      expectScenarioOk(r);
-    });
-  });
-
-  test("ensure_all_registered notifies WARN when registration cannot be written", () => {
-    withTemp((root) => {
-      const snippets = makeRoot(root);
-      const r = run(snippets, "ensure-all-failnotify", { SNIPPET_SYNC_TEST_MANIFEST_COMMIT_FAIL: "1" });
-      expectScenarioOk(r);
-    });
-  });
-
-  test("invalid language is refused before file creation", () => {
-    withTemp((root) => {
-      makeRoot(root);
-      const r = run(join(root, "snippets"), "edit-badlang");
-      expectScenarioOk(r);
-    });
-  });
-
-  test("editing an existing unregistered file completes its registration", () => {
-    withTemp((root) => {
-      const snippets = makeRoot(root);
-      const r = run(snippets, "edit-existing-unregistered");
-      expectScenarioOk(r);
+      const vscode = makeVscode(root);
+      expectOk(runEdit(vscode, "edit-nodir"));
     });
   });
 });
 
-// End-to-end proof with the real LuaSnip from_vscode loader: an
-// unregistered snippet file is invisible, and the same file becomes
-// loadable once :SnippetEdit's registration lands in the manifest — the
-// exact :SnippetEdit -> :SnippetReload path with no deploy command.
-const describeLoader = NVIM && PYTHON && existsSync(LAZYSNIP) ? describe : describe.skip;
-
-describeLoader("from_vscode loader sees registered snippets only", () => {
-  const LOADER = `
+// End-to-end proof with the real LuaSnip: snippets.lua enumerates the
+// canonical directory, registers per-stem filetypes plus the static
+// aliases, replaces on reload, drops deleted files, duplicates nothing,
+// and reports invalid JSON without touching disk.
+const LOADER = `
 vim.opt.rtp:append(os.getenv("LAZYSNIP"))
 local ls = require("luasnip")
 ls.setup({})
-require("luasnip.loaders.from_vscode").load({ paths = { os.getenv("ROOT") } })
-local snips = ls.get_snippets("zig") or {}
-local n = 0
-for _ in pairs(snips) do n = n + 1 end
-print("zig-snippet-count=" .. n)
-os.exit(0)
+local S = dofile(os.getenv("SNIPMOD"))
+local notices = {}
+vim.notify = function(msg, lvl) table.insert(notices, tostring(msg)) end
+local dir = os.getenv("SNIPDIR")
+local fails = 0
+local function check(cond, label)
+  if cond then print("ok   " .. label) else print("FAIL " .. label) fails = fails + 1 end
+end
+local function count(ft)
+  local n = 0
+  for _ in pairs(ls.get_snippets(ft) or {}) do n = n + 1 end
+  return n
+end
+local function notified(pat)
+  for _, n in ipairs(notices) do if n:match(pat) then return true end end
+  return false
+end
+local scenario = os.getenv("SCENARIO")
+
+if scenario == "load" then
+  S.load()
+  check(count("rust") == 1, "rust.json loads under rust")
+  check(count("cpp") == 1, "cpp.json loads under cpp")
+  check(count("c") == 1, "cpp.json alias loads under c")
+  check(count("typescript") == 1, "typescript.json loads under typescript")
+  check(count("typescriptreact") == 1, "typescript alias loads under typescriptreact")
+  check(count("zig") == 0, "absent language has no snippets")
+  -- Real expansion through LuaSnip's engine, not just registration.
+  vim.cmd("enew!")
+  vim.bo.filetype = "rust"
+  ls.snip_expand(ls.get_snippets("rust")[1])
+  local lines = vim.api.nvim_buf_get_lines(0, 0, -1, false)
+  check(lines[1] == "fn main() {", "snippet body expands: " .. vim.inspect(lines))
+elseif scenario == "reload" then
+  S.load()
+  check(count("rust") == 1, "initial load")
+  -- A file appearing by any path (GUI editor, git pull) loads on reload.
+  local f = assert(io.open(dir .. "/zig.json", "w"))
+  f:write('{"zt":{"prefix":"zt","body":["zig!"],"description":"z"}}\\n')
+  f:close()
+  S.reload()
+  check(count("zig") == 1, "new file loads after reload")
+  S.reload()
+  check(count("zig") == 1, "repeated reload does not duplicate")
+  check(count("rust") == 1, "other filetypes untouched by reload")
+  os.remove(dir .. "/zig.json")
+  S.reload()
+  check(count("zig") == 0, "deleted file's snippets are removed")
+  check(count("rust") == 1, "surviving filetype still intact")
+elseif scenario == "invalid" then
+  S.load()
+  check(count("rust") == 1, "valid file still loads")
+  local f = assert(io.open(dir .. "/bad.json", "w"))
+  f:write("this is not json {{{\\n")
+  f:close()
+  S.reload()
+  check(count("bad") == 0, "invalid file contributes no snippets")
+  check(notified("bad%.json"), "invalid path notified: " .. table.concat(notices, "|"))
+  check(count("rust") == 1, "other snippets survive the invalid file")
+else
+  print("FAIL unknown scenario " .. scenario)
+  fails = fails + 1
+end
+print(fails == 0 and "SCENARIO-OK" or "SCENARIO-FAIL")
+os.exit(fails == 0 and 0 or 1)
 `;
 
-  function loadZig(root: string) {
-    const runner = join(root, "loader.lua");
-    writeFileSync(runner, LOADER);
-    const r = Bun.spawnSync([NVIM!, "--headless", "-u", "NONE", "-l", runner], {
-      env: { ...process.env, ROOT: root, LAZYSNIP },
-      stdout: "pipe",
-      stderr: "pipe",
-    });
-    return r.stdout.toString();
-  }
+function runLoader(vscode: string, scenario: string) {
+  const root = dirname(vscode);
+  const runner = join(root, "loader.lua");
+  writeFileSync(runner, LOADER);
+  const r = Bun.spawnSync([NVIM!, "--headless", "-u", "NONE", "-l", runner], {
+    env: {
+      ...process.env,
+      SNIPMOD: SNIP_LUA,
+      LAZYSNIP,
+      SNIPDIR: vscode,
+      DOTFILES_SNIPPETS_DIR: vscode,
+      SCENARIO: scenario,
+    },
+    stdout: "pipe",
+    stderr: "pipe",
+  });
+  return { code: r.exitCode, out: r.stdout.toString(), err: r.stderr.toString() };
+}
 
-  test("unregistered zig.json is invisible; after edit it loads", () => {
+describeLoader("snippets.lua canonical-directory loader", () => {
+  test("loads stems plus static aliases and expands a real snippet", () => {
     withTemp((root) => {
-      const snippets = makeRoot(root);
-      // The audit's counterexample: a :SnippetEdit-created file with no
-      // manifest entry — the old candidate left exactly this behind.
-      writeFileSync(join(snippets, "vscode", "zig.json"), '{"zt":{"prefix":"zt","body":["x"],"description":"t"}}\n');
-      expect(loadZig(snippets)).toContain("zig-snippet-count=0");
+      const vscode = makeVscode(root);
+      const r = runLoader(vscode, "load");
+      expect(r.err).toBe("");
+      expect(r.out).toContain("SCENARIO-OK");
+    });
+  });
 
-      // The fixed :SnippetEdit path registers the existing file without
-      // touching its body — no separate deploy command involved.
-      const r = run(snippets, "e2e-zig");
-      expectScenarioOk(r);
-      expect(loadZig(snippets)).toContain("zig-snippet-count=1");
+  test("reload adds, replaces without duplicates, and removes deleted files", () => {
+    withTemp((root) => {
+      const vscode = makeVscode(root);
+      const r = runLoader(vscode, "reload");
+      expect(r.err).toBe("");
+      expect(r.out).toContain("SCENARIO-OK");
+    });
+  });
+
+  test("invalid JSON is notified by path and never touches disk or other snippets", () => {
+    withTemp((root) => {
+      const vscode = makeVscode(root);
+      const r = runLoader(vscode, "invalid");
+      expect(r.err).toBe("");
+      expect(r.out).toContain("SCENARIO-OK");
+      expect(readFileSync(join(vscode, "bad.json"), "utf8")).toContain("not json");
     });
   });
 });
