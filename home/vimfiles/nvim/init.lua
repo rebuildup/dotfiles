@@ -803,11 +803,13 @@ map("n", "<leader>as", function() cargo_compete("submit") end, "Cargo compete su
 -- Snippet Management Commands
 -- =============================================================
 -- LuaSnip's from_vscode loader only reads files listed in
--- home/snippets/package.json contributes.snippets, so :SnippetEdit
--- completes the manifest registration BEFORE creating the file — an
--- unregistered snippet would load on the GUI editors but never here, and
--- a registration that cannot be written is refused with its reason
--- (dotfiles#360). :SnippetReload additionally registers any snippet file
+-- home/snippets/package.json contributes.snippets. snippet_edit.lua is
+-- a thin adapter: script/snippet-sync.py is the single updater and owns
+-- the whole :SnippetEdit transaction (register + create under the
+-- OS-level manifest lock, rolled back together on failure). An
+-- unregistered snippet would load on the GUI editors but never here,
+-- and any failure is refused with its reason before anything changes
+-- (dotfiles#360). :SnippetReload additionally syncs any snippet file
 -- that appeared by another path before loading.
 local snippet_edit_path = vim.fn.expand("~/vimfiles/nvim/lua/dotfiles/snippet_edit.lua")
 local snippet_edit = vim.fn.filereadable(snippet_edit_path) == 1 and dofile(snippet_edit_path) or nil
