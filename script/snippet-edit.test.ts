@@ -15,7 +15,7 @@
  */
 
 import { describe, expect, test } from "bun:test";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 
@@ -249,6 +249,52 @@ elseif scenario == "invalid" then
   check(count("bad") == 0, "invalid file contributes no snippets")
   check(notified("bad%.json"), "invalid path notified: " .. table.concat(notices, "|"))
   check(count("rust") == 1, "other snippets survive the invalid file")
+elseif scenario == "real" then
+  -- Read-only proof against the repository's actual canonical directory:
+  -- every tracked file loads under its stem filetype, the static aliases
+  -- resolve, and a real expansion works.
+  S.load()
+  local aliases = { typescript = "typescriptreact", javascript = "javascriptreact", cpp = "c" }
+  local stems = {}
+  for _, p in ipairs(vim.fn.glob(dir .. "/*.json", false, true)) do
+    local stem = vim.fn.fnamemodify(p, ":t:r")
+    stems[#stems + 1] = stem
+    check(count(stem) >= 1, "real file loads under stem: " .. stem)
+    local alias = aliases[stem]
+    if alias then check(count(alias) >= 1, "alias resolves: " .. stem .. " -> " .. alias) end
+  end
+  check(#stems >= 7, "all canonical files enumerated: " .. #stems)
+  vim.cmd("enew!")
+  vim.bo.filetype = "rust"
+  ls.snip_expand(ls.get_snippets("rust")[1])
+  local expanded = vim.api.nvim_buf_get_lines(0, 0, -1, false)
+  check(expanded[1] ~= nil and expanded[1] ~= "", "real rust snippet expands: " .. vim.inspect(expanded[1]))
+elseif scenario == "e2e" then
+  -- Full user path: :SnippetEdit opens a new language, standard :write
+  -- persists it, and :SnippetReload makes it expandable — no manifest,
+  -- no registration step.
+  local edit = dofile(os.getenv("EDITMOD"))
+  check(edit.edit("zig") == true, "SnippetEdit opens absent language")
+  vim.api.nvim_buf_set_lines(0, 0, -1, false, { '{"zt":{"prefix":"zt","body":["zig!"],"description":"z"}}' })
+  vim.cmd("silent write")
+  S.load()
+  check(count("zig") == 1, "saved file loads")
+  vim.cmd("enew!")
+  vim.bo.filetype = "zig"
+  ls.snip_expand(ls.get_snippets("zig")[1])
+  check(vim.api.nvim_buf_get_lines(0, 0, 1, false)[1] == "zig!", "new language snippet expands")
+elseif scenario == "friendly" then
+  -- friendly-snippets loads through from_vscode.load's package.json
+  -- manifest path — the same call init.lua makes. Our keyed session
+  -- replacements must neither remove nor duplicate it.
+  require("luasnip.loaders.from_vscode").load({ paths = { os.getenv("FBDIR") } })
+  local before = count("rust")
+  check(before == 1, "friendly-snippets snippet registered")
+  S.load()
+  check(count("rust") == before + 1, "ours adds without touching friendly: " .. count("rust"))
+  S.reload()
+  S.reload()
+  check(count("rust") == before + 1, "friendly survives our reloads: " .. count("rust"))
 else
   print("FAIL unknown scenario " .. scenario)
   fails = fails + 1
@@ -257,7 +303,7 @@ print(fails == 0 and "SCENARIO-OK" or "SCENARIO-FAIL")
 os.exit(fails == 0 and 0 or 1)
 `;
 
-function runLoader(vscode: string, scenario: string) {
+function runLoader(vscode: string, scenario: string, extraEnv: Record<string, string> = {}) {
   const root = dirname(vscode);
   const runner = join(root, "loader.lua");
   writeFileSync(runner, LOADER);
@@ -265,10 +311,12 @@ function runLoader(vscode: string, scenario: string) {
     env: {
       ...process.env,
       SNIPMOD: SNIP_LUA,
+      EDITMOD: EDIT_LUA,
       LAZYSNIP,
       SNIPDIR: vscode,
       DOTFILES_SNIPPETS_DIR: vscode,
       SCENARIO: scenario,
+      ...extraEnv,
     },
     stdout: "pipe",
     stderr: "pipe",
@@ -302,6 +350,72 @@ describeLoader("snippets.lua canonical-directory loader", () => {
       expect(r.err).toBe("");
       expect(r.out).toContain("SCENARIO-OK");
       expect(readFileSync(join(vscode, "bad.json"), "utf8")).toContain("not json");
+    });
+  });
+
+  test("the real canonical directory loads every file, aliases, and expands", () => {
+    // Read-only: the loader only enumerates; nothing in home/snippets/vscode
+    // may change. Point SNIPDIR at the repository payload itself.
+    const real = join(REPO, "home", "snippets", "vscode");
+    const before = new Map(
+      readdirSync(real).map((f) => [f, readFileSync(join(real, f))]),
+    );
+    const runner = join(tmpdir(), `loader-real-${process.pid}.lua`);
+    writeFileSync(runner, LOADER);
+    try {
+      const r = Bun.spawnSync([NVIM!, "--headless", "-u", "NONE", "-l", runner], {
+        env: {
+          ...process.env,
+          SNIPMOD: SNIP_LUA,
+          LAZYSNIP,
+          SNIPDIR: real,
+          DOTFILES_SNIPPETS_DIR: real,
+          SCENARIO: "real",
+        },
+        stdout: "pipe",
+        stderr: "pipe",
+      });
+      // nvim --headless -l may emit blank lines on stderr; only real
+      // diagnostics fail (same tolerance as expectOk).
+      expect(r.stderr.toString().trim()).toBe("");
+      expect(r.stdout.toString()).toContain("SCENARIO-OK");
+    } finally {
+      rmSync(runner, { force: true });
+    }
+    for (const [f, bytes] of before) {
+      expect(readFileSync(join(real, f))).toEqual(bytes);
+    }
+    expect(readdirSync(real).sort()).toEqual([...before.keys()].sort());
+  });
+
+  test(":SnippetEdit -> :write -> reload expands a brand-new language", () => {
+    withTemp((root) => {
+      const vscode = makeVscode(root);
+      const r = runLoader(vscode, "e2e");
+      expect(r.err.trim()).toBe("");
+      expect(r.out).toContain("SCENARIO-OK");
+      expect(readFileSync(join(vscode, "zig.json"), "utf8")).toContain('"zt"');
+    });
+  });
+
+  test("friendly-snippets (from_vscode.load) coexists across our reloads", () => {
+    withTemp((root) => {
+      const vscode = makeVscode(root);
+      // Mimic the friendly-snippets layout init.lua loads: a package.json
+      // manifest plus per-language files under its own root.
+      const fb = join(root, "friendly");
+      mkdirSync(join(fb, "snippets"), { recursive: true });
+      writeFileSync(
+        join(fb, "package.json"),
+        '{"contributes":{"snippets":[{"language":"rust","path":"snippets/rust.json"}]}}\n',
+      );
+      writeFileSync(
+        join(fb, "snippets", "rust.json"),
+        '{"ffn":{"prefix":"ffn","body":["friendly!"],"description":"f"}}\n',
+      );
+      const r = runLoader(vscode, "friendly", { FBDIR: fb });
+      expect(r.err).toBe("");
+      expect(r.out).toContain("SCENARIO-OK");
     });
   });
 });
