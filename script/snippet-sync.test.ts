@@ -343,6 +343,44 @@ describePy("snippet-sync.py directory deployment", () => {
     });
   });
 
+  test("re-audit round 6: register fails nonzero on an unreadable manifest, bytes preserved", () => {
+    withTemp((root) => {
+      const { snippets, vscode } = makeSource(root);
+      const pkgPath = join(snippets, "package.json");
+      // Malformed manifest: the old candidate printed "ok manifest
+      // cannot read ..." and exited 0 — a false success.
+      const broken = Buffer.from("{\"contributes\":{\"snippets\":\n");
+      writeFileSync(pkgPath, broken);
+      const r = sync(join(root, "home"), vscode, "darwin", undefined, "register");
+      expect(r.code).toBe(1);
+      expect(r.err).toContain("manifest");
+      expect(readFileSync(pkgPath)).toEqual(broken);
+      // A manifest path that is a directory is equally unreadable.
+      rmSync(pkgPath);
+      mkdirSync(pkgPath);
+      const r2 = sync(join(root, "home"), vscode, "darwin", undefined, "register");
+      expect(r2.code).toBe(1);
+    });
+  });
+
+  test("re-audit round 6: manifest commit failure preserves bytes, no leftovers, nonzero", () => {
+    withTemp((root) => {
+      const { snippets, vscode } = makeSource(root);
+      writeFileSync(join(vscode, "zig.json"), '{"x":3}\n');
+      const pkgPath = join(snippets, "package.json");
+      const before = readFileSync(pkgPath);
+      const r = sync(join(root, "home"), vscode, "darwin", undefined, "register", {
+        SNIPPET_SYNC_TEST_MANIFEST_COMMIT_FAIL: "1",
+      });
+      expect(r.code).toBe(1);
+      expect(r.err).toContain("manifest");
+      expect(readFileSync(pkgPath)).toEqual(before);
+      // No temp/backup/lock artifacts are left behind.
+      expect(readdirSync(snippets).filter((f) => f.startsWith("package.json.") && f !== "package.json")).toEqual([]);
+      expect(existsSync(join(vscode, "zig.json"))).toBe(true);
+    });
+  });
+
   test("re-audit: a foreign dir racing placement is never nested or lost", () => {
     withTemp((root) => {
       const home = join(root, "home");

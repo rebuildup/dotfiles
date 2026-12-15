@@ -39,16 +39,21 @@ Test hooks (not part of the contract):
                                   move-aside, before the final link
                                   (target = `target`)
     SNIPPET_SYNC_TEST_RESTORE_FAIL  make the post-failure move-back fail
+    SNIPPET_SYNC_TEST_MANIFEST_COMMIT_FAIL  make the manifest commit
+                                  rename fail (verified-write contract test)
 """
 
+import contextlib
 import json
 import os
 import platform
+import random
 import re
 import shutil
 import stat
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -543,45 +548,185 @@ def _manifest_problems():
     return problems
 
 
+class _ManifestError(Exception):
+    """The LuaSnip manifest could not be read or updated safely."""
+
+
+_MANIFEST_LOCK_STALE_S = 30
+_MANIFEST_LOCK_WAIT_S = 3
+
+
+@contextlib.contextmanager
+def _manifest_lock(pkg):
+    """Exclusive <pkg>.lock shared with snippet_edit.lua (ADR-0033):
+    created with O_EXCL, broken only when stale, waited on briefly —
+    never stolen from a live writer."""
+    lock = pkg.with_name(pkg.name + ".lock")
+    deadline = time.monotonic() + _MANIFEST_LOCK_WAIT_S
+    while True:
+        try:
+            fd = os.open(lock, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+        except FileExistsError:
+            try:
+                if time.time() - lock.stat().st_mtime > _MANIFEST_LOCK_STALE_S:
+                    lock.unlink(missing_ok=True)
+                    continue
+            except OSError:
+                pass
+            if time.monotonic() >= deadline:
+                raise _ManifestError(f"manifest is locked by another writer ({lock})")
+            time.sleep(0.02)
+        except OSError as exc:
+            raise _ManifestError(f"cannot create manifest lock {lock}: {exc}")
+        else:
+            os.close(fd)
+            break
+    try:
+        yield
+    finally:
+        try:
+            lock.unlink()
+        except OSError:
+            pass
+
+
+def _write_manifest_verified(pkg, content, orig):
+    """Replace pkg's bytes with `content` atomically (ADR-0033 contract
+    shared with snippet_edit.lua): sibling temp write + byte verify,
+    preservation copy of the current bytes at .bak, os.replace commit,
+    committed-byte re-read, then backup removal. Any failure leaves the
+    original untouched or restores it; when even the restore fails the
+    preserved location is reported. Returns (ok, message, preserved)."""
+    stamp = f"{os.getpid()}-{time.time_ns()}-{random.randint(0, 10**8)}"
+    tmp = pkg.with_name(f"{pkg.name}.tmp-{stamp}")
+    bak = pkg.with_name(f"{pkg.name}.bak-{stamp}")
+    # The .bak copy is deleted on every path except the one that reports
+    # it as the preserved original.
+    keep_bak = False
+    try:
+        try:
+            tmp.write_bytes(content)
+        except OSError as exc:
+            return False, f"temp write failed: {exc}", None
+        try:
+            if tmp.read_bytes() != content:
+                return False, "temp write verification failed", None
+        except OSError as exc:
+            return False, f"temp write verification failed: {exc}", None
+
+        have_bak = False
+        if orig is not None:
+            try:
+                bak.write_bytes(orig)
+                if bak.read_bytes() != orig:
+                    return False, "backup verification failed", None
+            except OSError as exc:
+                return False, f"backup write failed: {exc}", None
+            have_bak = True
+
+        try:
+            if os.environ.get("SNIPPET_SYNC_TEST_MANIFEST_COMMIT_FAIL"):
+                raise OSError("injected commit failure")
+            os.replace(tmp, pkg)
+        except OSError as exc:
+            return False, f"commit rename failed: {exc}", None
+
+        try:
+            committed = pkg.read_bytes()
+        except OSError:
+            committed = None
+        if committed == content:
+            return True, "", None
+
+        restored = False
+        if orig is None:
+            try:
+                pkg.unlink()
+                restored = True
+            except OSError:
+                pass
+        else:
+            rtmp = pkg.with_name(f"{pkg.name}.restore-{stamp}")
+            try:
+                rtmp.write_bytes(orig)
+                os.replace(rtmp, pkg)
+                restored = pkg.read_bytes() == orig
+            except OSError:
+                restored = False
+            finally:
+                rtmp.unlink(missing_ok=True)
+        if restored:
+            return False, "committed content verification failed; original restored", None
+        keep_bak = have_bak
+        return (
+            False,
+            "committed content verification failed and restore failed",
+            str(bak) if have_bak else None,
+        )
+    finally:
+        tmp.unlink(missing_ok=True)
+        if not keep_bak:
+            bak.unlink(missing_ok=True)
+
+
 def _register_manifest():
     """Sync contributes.snippets with the snippet files (dotfiles#360
-    re-audit): :SnippetEdit can create a new <language>.json that Neovim
-    never loads because nothing registers it. This is the canonical fix —
-    every file keeps at least its stem-language entry, existing entries
+    re-audit) under the shared manifest lock and verified write. Every
+    file keeps at least its stem-language entry, existing entries
     (including aliases sharing one file) are preserved while their file
     exists, and entries whose file is gone are dropped. Returns
-    (changed, message)."""
+    (changed, message); raises _ManifestError when the manifest cannot
+    be read or safely updated — callers must treat that as failure, not
+    success."""
     pkg = SOURCE_DIR.parent / "package.json"
-    try:
-        data, entries = _manifest_entries(pkg)
-    except (OSError, ValueError) as exc:
-        return False, f"cannot read snippet manifest {pkg}: {exc}"
-    files = {p.stem: p.name for p in SOURCE_DIR.glob("*.json")}
-    kept = []
-    covered = set()
-    for entry in entries:
+    with _manifest_lock(pkg):
         try:
-            name = Path(entry["path"]).name
-        except (KeyError, TypeError):
-            continue
-        if name in files.values():
-            kept.append(entry)
-            covered.add(Path(name).stem)
-    added = []
-    for stem in sorted(files):
-        if stem not in covered:
-            added.append({"language": stem, "path": f"./vscode/{files[stem]}"})
-    if not added:
-        # Nothing to add, but stale entries pointing at deleted files must
-        # still be pruned for the manifest to match the file set.
-        stale = len(entries) - len(kept)
-        if stale == 0:
+            raw = pkg.read_bytes()
+        except OSError as exc:
+            raise _ManifestError(f"cannot read snippet manifest {pkg}: {exc}")
+        try:
+            data = json.loads(raw)
+        except ValueError as exc:
+            raise _ManifestError(f"cannot parse snippet manifest {pkg}: {exc}")
+        entries = (
+            data.get("contributes", {}).get("snippets")
+            if isinstance(data, dict)
+            else None
+        )
+        if not isinstance(entries, list):
+            raise _ManifestError(f"contributes.snippets is not a list in {pkg}")
+        files = {p.stem: p.name for p in SOURCE_DIR.glob("*.json")}
+        kept = []
+        covered = set()
+        for entry in entries:
+            try:
+                name = Path(entry["path"]).name
+            except (KeyError, TypeError, AttributeError):
+                continue
+            if name in files.values():
+                kept.append(entry)
+                covered.add(Path(name).stem)
+        added = []
+        for stem in sorted(files):
+            if stem not in covered:
+                added.append({"language": stem, "path": f"./vscode/{files[stem]}"})
+        if not added:
+            # Nothing to add, but stale entries pointing at deleted files
+            # must still be pruned for the manifest to match the file set.
+            stale = len(entries) - len(kept)
+            if stale == 0:
+                return False, "manifest already matches snippet files"
+        new_entries = kept + added
+        if new_entries == entries:
             return False, "manifest already matches snippet files"
-    new_entries = kept + added
-    if new_entries == entries:
-        return False, "manifest already matches snippet files"
-    data["contributes"]["snippets"] = new_entries
-    pkg.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+        data["contributes"]["snippets"] = new_entries
+        content = (json.dumps(data, indent=2) + "\n").encode("utf-8")
+        ok, message, preserved = _write_manifest_verified(pkg, content, raw)
+        if not ok:
+            detail = f"cannot write snippet manifest {pkg}: {message}"
+            if preserved:
+                detail += f" (original preserved at {preserved})"
+            raise _ManifestError(detail)
     parts = []
     if added:
         parts.append(f"registered {', '.join(e['language'] for e in added)}")
@@ -604,7 +749,11 @@ def main():
         if not SOURCE_DIR.is_dir():
             print("snippet payload absent; nothing to do")
             return 0
-        changed, message = _register_manifest()
+        try:
+            changed, message = _register_manifest()
+        except _ManifestError as exc:
+            print(f"error     manifest  {exc}", file=sys.stderr)
+            return 1
         print(f"{'updated' if changed else 'ok      '} manifest  {message}")
         return 0
 
@@ -634,9 +783,13 @@ def main():
         # the manifest does not know about; link completes the registration
         # itself so an edited snippet is never left silently unloaded
         # (dotfiles#360 re-audit).
-        changed, message = _register_manifest()
-        if changed:
-            print(f"manifest  updated       {message}")
+        try:
+            changed, message = _register_manifest()
+        except _ManifestError as exc:
+            print(f"manifest  {'':15}  {exc}", file=sys.stderr)
+        else:
+            if changed:
+                print(f"manifest  updated       {message}")
         manifest_problems = _manifest_problems()
     for problem in manifest_problems:
         print(f"manifest  {'':15}  {problem}", file=sys.stderr)
