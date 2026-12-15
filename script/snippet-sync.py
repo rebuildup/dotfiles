@@ -56,6 +56,13 @@ Test hooks (not part of the contract):
                                   rename fail (verified-write contract test)
     SNIPPET_SYNC_TEST_SNIPPET_WRITE_FAIL  fail the edit snippet write
     SNIPPET_SYNC_TEST_SNIPPET_PARTIAL     write partial bytes then fail
+    SNIPPET_SYNC_TEST_SHORT_WRITE         force 1-byte staging writes
+    SNIPPET_SYNC_TEST_PUBLISH_HOOK  python code evaluated after the
+                                  staging file verifies, before os.link
+                                  (canonical = `canonical`)
+    SNIPPET_SYNC_TEST_KILL_AT       journal|manifest|staging|publish|
+                                  retire — hard-exit at that persistence
+                                  boundary (crash-recovery tests)
     SNIPPET_SYNC_TEST_LOCK_HOLD   seconds to sleep inside the manifest
                                   lock during `edit` (concurrency tests)
 """
@@ -557,11 +564,22 @@ def _manifest_problems():
         registered = {Path(entry["path"]).name for entry in entries}
     except (OSError, ValueError, AttributeError, KeyError, TypeError) as exc:
         return [f"cannot read snippet manifest {pkg}: {exc}"]
-    files = {p.name for p in SOURCE_DIR.glob("*.json")}
+    files = set()
+    for p in SOURCE_DIR.glob("*.json"):
+        if p.is_file():
+            files.add(p.name)
+        else:
+            problems.append(f"{p.name} is not a regular file in {SOURCE_DIR}")
     for name in sorted(files - registered):
         problems.append(f"{name} is not registered in package.json contributes.snippets")
     for name in sorted(registered - files):
         problems.append(f"contributes.snippets entry {name} has no file in {SOURCE_DIR}")
+    jpath = pkg.with_name(pkg.name + ".txn")
+    if os.path.lexists(jpath):
+        problems.append(
+            f"interrupted edit transaction recorded at {jpath}; "
+            "run snippet-sync.py edit/register to recover"
+        )
     return problems
 
 
@@ -640,7 +658,7 @@ def _manifest_lock(pkg):
         os.close(fd)
 
 
-def _write_manifest_verified(pkg, content, orig, keep_backup=False):
+def _write_manifest_verified(pkg, content, orig, keep_backup=False, stamp=None):
     """Replace pkg's bytes with `content` atomically (ADR-0033 contract
     shared with snippet_edit.lua): sibling temp write + byte verify,
     preservation copy of the current bytes at .bak, os.replace commit,
@@ -648,10 +666,11 @@ def _write_manifest_verified(pkg, content, orig, keep_backup=False):
     set, in which case the .bak path is returned on success so the caller
     can keep the original preserved until its whole transaction commits.
     Any failure leaves the original untouched or restores it; when even
-    the restore fails the preserved location is reported. Returns
-    (ok, message, artifact) where artifact is the .bak path when it must
-    be kept or reported."""
-    stamp = f"{os.getpid()}-{time.time_ns()}-{random.randint(0, 10**8)}"
+    the restore fails the preserved location is reported. `stamp` lets a
+    caller predict the artifact names (the edit journal records them
+    before the write begins). Returns (ok, message, artifact) where
+    artifact is the .bak path when it must be kept or reported."""
+    stamp = stamp or f"{os.getpid()}-{time.time_ns()}-{random.randint(0, 10**8)}"
     tmp = pkg.with_name(f"{pkg.name}.tmp-{stamp}")
     bak = pkg.with_name(f"{pkg.name}.bak-{stamp}")
     # The .bak copy is deleted on every path except the one that reports
@@ -737,6 +756,7 @@ def _register_manifest():
     success."""
     pkg = SOURCE_DIR.parent / "package.json"
     with _manifest_lock(pkg):
+        _recover_transactions(pkg)
         try:
             raw = pkg.read_bytes()
         except OSError as exc:
@@ -752,7 +772,9 @@ def _register_manifest():
         )
         if not isinstance(entries, list):
             raise _ManifestError(f"contributes.snippets is not a list in {pkg}")
-        files = {p.stem: p.name for p in SOURCE_DIR.glob("*.json")}
+        # Only regular files count as snippet payloads — a directory or
+        # dangling symlink named *.json is drift, not a snippet.
+        files = {p.stem: p.name for p in SOURCE_DIR.glob("*.json") if p.is_file()}
         kept = []
         covered = set()
         for entry in entries:
@@ -830,13 +852,250 @@ def _manifest_with_entry(data, entries, lang):
     return data, True
 
 
+_SNIPPET_BODY = b"{}\n"
+
+
+def _uniq_stamp():
+    return f"{os.getpid()}-{time.time_ns()}-{random.randint(0, 10**8)}"
+
+
+def _txn_journal(pkg):
+    return pkg.with_name(pkg.name + ".txn")
+
+
+def _write_bytes_atomic(path, content):
+    """Atomically replace `path` with `content` via a sibling temp +
+    os.replace — used for the small transaction journal only."""
+    tmp = path.with_name(f"{path.name}.tmp-{_uniq_stamp()}")
+    try:
+        tmp.write_bytes(content)
+        os.replace(tmp, path)
+    finally:
+        tmp.unlink(missing_ok=True)
+
+
+def _kill_point(name):
+    """Test hook: SNIPPET_SYNC_TEST_KILL_AT=<name> hard-exits the process
+    at a named persistence boundary — no cleanup runs and the OS releases
+    the manifest lock, exactly like SIGKILL."""
+    if os.environ.get("SNIPPET_SYNC_TEST_KILL_AT") == name:
+        os._exit(97)
+
+
+def _snippet_target_state(path):
+    """'absent' | 'file' | 'invalid'. lexists keeps a dangling symlink or
+    directory distinct from a real file — only a regular file is a valid
+    snippet target."""
+    if not os.path.lexists(path):
+        return "absent"
+    if os.path.isfile(path):
+        return "file"
+    return "invalid"
+
+
+def _entries_have_path(entries, lang):
+    want = f"./vscode/{lang}.json"
+    for entry in entries:
+        try:
+            if entry.get("path") == want:
+                return True
+        except AttributeError:
+            continue
+    return False
+
+
+def _write_journal(jpath, rec):
+    _write_bytes_atomic(jpath, (json.dumps(rec, indent=2) + "\n").encode("utf-8"))
+
+
+def _read_journal(jpath):
+    try:
+        rec = json.loads(jpath.read_bytes())
+    except (OSError, ValueError) as exc:
+        raise _ManifestError(f"cannot read edit journal {jpath}: {exc} (preserved)")
+    if not isinstance(rec, dict) or not all(
+        k in rec for k in ("lang", "pkg", "snippet", "staging")
+    ):
+        raise _ManifestError(f"edit journal {jpath} is malformed (preserved)")
+    return rec
+
+
+def _cleanup_txn_artifacts(jpath, rec, extra=(), remove_bak=True):
+    """Remove only artifacts the journal itself records — ownership is
+    proven by the record, never by guessing at file contents."""
+    paths = [jpath, Path(rec["staging"]), *extra]
+    if remove_bak and rec.get("bak"):
+        paths.append(Path(rec["bak"]))
+    for p in paths:
+        try:
+            p.unlink()
+        except OSError:
+            pass
+
+
+def _publish_snippet(staging, canonical, content):
+    """Publish `content` at `canonical` atomically and without
+    overwriting: the bytes are written COMPLETELY to a unique staging
+    sibling (short writes looped, fsynced, read back and verified), then
+    exposed via os.link — which fails EEXIST instead of clobbering. The
+    canonical path therefore only ever contains complete verified
+    content; a crash can leave an inert uniquely-named staging file but
+    never a partial snippet, and cleanup never has to guess at bytes.
+    Returns 'published' or 'exists' (a foreign file won the path).
+    Raises _ManifestError on I/O failure."""
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0)
+    try:
+        fd = os.open(staging, flags, 0o644)
+    except OSError as exc:
+        raise _ManifestError(f"cannot create staging file {staging}: {exc}")
+    try:
+        view = memoryview(content)
+        while view:
+            if os.environ.get("SNIPPET_SYNC_TEST_SNIPPET_PARTIAL"):
+                os.write(fd, b'{"partial"')
+                raise OSError("injected partial write")
+            if os.environ.get("SNIPPET_SYNC_TEST_SNIPPET_WRITE_FAIL"):
+                raise OSError("injected snippet write failure")
+            chunk = view[:1] if os.environ.get("SNIPPET_SYNC_TEST_SHORT_WRITE") else view
+            n = os.write(fd, chunk)
+            if n <= 0:
+                raise OSError("write made no progress")
+            view = view[n:]
+        os.fsync(fd)
+    except OSError as exc:
+        try:
+            os.close(fd)
+        except OSError:
+            pass
+        staging.unlink(missing_ok=True)
+        raise _ManifestError(f"cannot write staging file {staging}: {exc}")
+    try:
+        os.close(fd)
+    except OSError as exc:
+        staging.unlink(missing_ok=True)
+        raise _ManifestError(f"cannot finalize staging file {staging}: {exc}")
+    try:
+        committed = staging.read_bytes()
+    except OSError as exc:
+        staging.unlink(missing_ok=True)
+        raise _ManifestError(f"cannot verify staging file {staging}: {exc}")
+    if committed != content:
+        staging.unlink(missing_ok=True)
+        raise _ManifestError(f"staging verification failed: {staging}")
+    _kill_point("staging")
+    # Test hook: runs after the staging file is verified, before publish.
+    hook = os.environ.get("SNIPPET_SYNC_TEST_PUBLISH_HOOK")
+    if hook:
+        try:
+            exec(hook, {"os": os, "Path": Path, "canonical": canonical})
+        except Exception:
+            pass
+    try:
+        os.link(staging, canonical)
+    except FileExistsError:
+        staging.unlink(missing_ok=True)
+        return "exists"
+    except OSError as exc:
+        staging.unlink(missing_ok=True)
+        raise _ManifestError(f"cannot publish {canonical}: {exc}")
+    staging.unlink(missing_ok=True)
+    return "published"
+
+
+def _recover_transactions(pkg):
+    """Converge or refuse any interrupted edit transaction recorded in
+    <pkg>.txn. Runs inside _manifest_lock before normal work. Progress is
+    derived from the journal record plus the ACTUAL manifest/file state —
+    never from content guesses: forward-complete when safe, roll back to
+    the preserved original when the target is unusable, and refuse
+    non-destructively (naming preserved paths) when neither is provable.
+    Raises _ManifestError on any refusal."""
+    jpath = _txn_journal(pkg)
+    if not os.path.lexists(jpath):
+        return
+    rec = _read_journal(jpath)
+    lang = rec["lang"]
+    pkg_rec = Path(rec["pkg"])
+    snippet = Path(rec["snippet"])
+    staging_rec = Path(rec["staging"])
+    try:
+        raw, data, entries = _read_manifest_locked(pkg_rec)
+    except _ManifestError as exc:
+        raise _ManifestError(
+            f"cannot recover interrupted edit for '{lang}': {exc}; "
+            f"preserved at {jpath}" + (f" and {rec['bak']}" if rec.get("bak") else "")
+        )
+    registered = _entries_have_path(entries, lang)
+    target = _snippet_target_state(snippet)
+    if target == "invalid":
+        # Forward completion is impossible; restore the preserved
+        # original manifest when the registration had committed, then
+        # refuse — the foreign target is never touched.
+        rolled = ""
+        if registered and rec.get("bak") and Path(rec["bak"]).is_file():
+            try:
+                orig = Path(rec["bak"]).read_bytes()
+            except OSError:
+                orig = None
+            if orig is not None:
+                try:
+                    current = pkg_rec.read_bytes()
+                except OSError:
+                    current = None
+                ok, message, artifact = _write_manifest_verified(pkg_rec, orig, current)
+                if not ok:
+                    raise _ManifestError(
+                        f"cannot recover interrupted edit for '{lang}': "
+                        f"{snippet} is not a regular file and manifest rollback "
+                        f"failed: {message}; preserved at {jpath} and {rec['bak'] or artifact}"
+                    )
+                rolled = "; registration rolled back to the preserved original"
+        _cleanup_txn_artifacts(jpath, rec)
+        raise _ManifestError(
+            f"recovered interrupted edit for '{lang}': {snippet} is not a "
+            f"regular file and was left untouched{rolled}"
+        )
+    # Forward converge: ensure the registration, then ensure the file.
+    if not registered:
+        data, _ = _manifest_with_entry(data, entries, lang)
+        content = (json.dumps(data, indent=2) + "\n").encode("utf-8")
+        ok, message, artifact = _write_manifest_verified(pkg_rec, content, raw)
+        if not ok:
+            raise _ManifestError(
+                f"cannot recover interrupted edit for '{lang}': {message}; "
+                f"preserved at {jpath}" + (f" and {artifact}" if artifact else "")
+            )
+    extra = []
+    if target == "absent":
+        # The recorded staging path may hold a partial write from the
+        # crashed attempt — publish through a fresh unique staging name
+        # and clean the recorded one (journal-proven ownership).
+        staging = staging_rec
+        if os.path.lexists(staging):
+            staging = snippet.with_name(f"{snippet.name}.new-{_uniq_stamp()}")
+            extra.append(staging_rec)
+        try:
+            _publish_snippet(staging, snippet, _SNIPPET_BODY)
+        except _ManifestError as exc:
+            raise _ManifestError(
+                f"cannot recover interrupted edit for '{lang}': {exc}; "
+                f"preserved at {jpath}"
+            )
+        # 'exists' means a foreign file won the path: it is a regular
+        # file, so registered + present is the consistent end state.
+    _cleanup_txn_artifacts(jpath, rec, extra=extra)
+
+
 def _snippet_edit(lang):
     """The single :SnippetEdit transaction (ADR-0033): under the manifest
-    lock, register <lang> in contributes.snippets AND create
-    vscode/<lang>.json — never overwriting an existing file (a foreign
-    file that appears mid-transaction wins; we open it instead).
-    Returns the snippet file path. Raises _ManifestError on any failure;
-    the pre-edit manifest bytes and any pre-existing file are preserved."""
+    lock, recover any interrupted transaction, then register <lang> in
+    contributes.snippets AND publish vscode/<lang>.json — a staging file
+    is written completely, verified, and exposed by hardlink so the
+    canonical path only ever holds finished bytes and foreign files are
+    never overwritten. A two-boundary change (register + create) first
+    records a journal so any interruption converges or refuses safely on
+    the next entry. Returns the snippet file path. Raises _ManifestError
+    on any failure; pre-existing files and foreign data are preserved."""
     if not _SNIPPET_LANG.match(lang):
         raise _ManifestError(f"invalid language '{lang}'")
     pkg = SOURCE_DIR.parent / "package.json"
@@ -845,107 +1104,87 @@ def _snippet_edit(lang):
         hold = os.environ.get("SNIPPET_SYNC_TEST_LOCK_HOLD")
         if hold:
             time.sleep(float(hold))
+        _recover_transactions(pkg)
+        target = _snippet_target_state(snippet)
+        if target == "invalid":
+            raise _ManifestError(
+                f"cannot edit {snippet}: path exists but is not a regular file"
+            )
         raw, data, entries = _read_manifest_locked(pkg)
         data, added = _manifest_with_entry(data, entries, lang)
+        need_create = target == "absent"
+        if not added and not need_create:
+            return snippet  # registered and present — nothing to do
+        journal = None
         bak = None
+        staging = None
+        if need_create:
+            # File creation is a second persistence boundary after the
+            # manifest commit: record every artifact path up front so an
+            # interrupted transaction is recoverable from the journal.
+            stamp = _uniq_stamp()
+            staging = snippet.with_name(f"{snippet.name}.new-{stamp}")
+            journal = _txn_journal(pkg)
+            rec = {
+                "lang": lang,
+                "pkg": str(pkg),
+                "snippet": str(snippet),
+                "staging": str(staging),
+                "bak": str(pkg.with_name(f"{pkg.name}.bak-{stamp}")) if added else None,
+            }
+            try:
+                _write_journal(journal, rec)
+            except OSError as exc:
+                raise _ManifestError(f"cannot write edit journal {journal}: {exc}")
+            _kill_point("journal")
         if added:
             content = (json.dumps(data, indent=2) + "\n").encode("utf-8")
-            # keep_backup: the original bytes stay preserved until the
-            # WHOLE edit transaction (registration + file creation)
-            # commits, not just the manifest write.
             ok, message, artifact = _write_manifest_verified(
-                pkg, content, raw, keep_backup=True
+                pkg, content, raw, keep_backup=need_create, stamp=stamp if need_create else None
             )
             if not ok:
+                if journal:
+                    _remove_quiet(journal)
                 raise _ManifestError(
                     f"cannot write snippet manifest {pkg}: {message}"
                     + (f" (original preserved at {artifact})" if artifact else "")
                 )
             bak = artifact
-        # Create the snippet file without ever overwriting: O_EXCL makes
-        # a racing foreign file win the path instead of being clobbered.
-        try:
-            # O_BINARY: on Windows os.open defaults to text mode and would
-            # translate the payload's \n into \r\n, failing verification.
-            fd = os.open(
-                snippet,
-                os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0),
-                0o644,
-            )
-        except FileExistsError:
-            pass  # already exists — ours or foreign; never touch it
-        except OSError as exc:
-            raise _ManifestError(_edit_failure(snippet, exc, added, pkg, raw, bak))
-        else:
+            _kill_point("manifest")
+        if need_create:
             try:
-                if os.environ.get("SNIPPET_SYNC_TEST_SNIPPET_PARTIAL"):
-                    os.write(fd, b'{"partial"')
-                    raise OSError("injected partial write")
-                if os.environ.get("SNIPPET_SYNC_TEST_SNIPPET_WRITE_FAIL"):
-                    raise OSError("injected snippet write failure")
-                if os.write(fd, b"{}\n") != 3:
-                    raise OSError("short write")
-            except OSError as exc:
-                os.close(fd)
-                _remove_own_snippet_artifact(snippet)
-                raise _ManifestError(_edit_failure(snippet, exc, added, pkg, raw, bak))
-            try:
-                os.close(fd)
-            except OSError as exc:
-                _remove_own_snippet_artifact(snippet)
-                raise _ManifestError(_edit_failure(snippet, exc, added, pkg, raw, bak))
-            try:
-                committed = snippet.read_bytes()
-            except OSError:
-                committed = None
-            if committed != b"{}\n":
-                _remove_own_snippet_artifact(snippet)
-                raise _ManifestError(
-                    _edit_failure(snippet, OSError("verification failed"), added, pkg, raw, bak)
-                )
-        # Transaction committed: registration + file are consistent.
+                result = _publish_snippet(staging, snippet, _SNIPPET_BODY)
+            except _ManifestError as exc:
+                rb = _rollback_manifest(pkg, raw, bak) if added else None
+                if journal:
+                    _remove_quiet(journal)
+                msg = f"cannot complete edit of {snippet}: {exc}"
+                if rb:
+                    msg += f"; manifest rollback failed: {rb}"
+                raise _ManifestError(msg)
+            _kill_point("publish")
+            if result == "exists" and _snippet_target_state(snippet) == "invalid":
+                rb = _rollback_manifest(pkg, raw, bak) if added else None
+                if journal:
+                    _remove_quiet(journal)
+                msg = f"cannot complete edit of {snippet}: path is not a regular file"
+                if rb:
+                    msg += f"; manifest rollback failed: {rb}"
+                raise _ManifestError(msg)
+        # Transaction committed: registration and file are consistent.
+        _kill_point("retire")
         if bak:
-            try:
-                Path(bak).unlink()
-            except OSError:
-                pass
+            _remove_quiet(bak)
+        if journal:
+            _remove_quiet(journal)
     return snippet
-
-
-def _remove_own_snippet_artifact(snippet):
-    """Delete the snippet file only when it still holds bytes this
-    transaction could have written (empty or the injected partial
-    marker). Anything else may be a foreign writer's data — leave it."""
-    try:
-        data = snippet.read_bytes()
-    except OSError:
-        return
-    if data in (b"", b'{"partial"', b"{}\n"):
-        try:
-            snippet.unlink()
-        except OSError:
-            pass
-
-
-def _edit_failure(snippet, exc, added, pkg, raw, bak):
-    """Compose the edit failure message, rolling the registration back
-    first when this transaction added it. A rollback failure is appended
-    to — never substituted for — the original reason, and the preserved
-    .bak path is always named."""
-    msg = f"cannot complete edit of {snippet}: {exc}"
-    if added:
-        rb = _rollback_manifest(pkg, raw, bak)
-        if rb:
-            msg += f"; manifest rollback failed: {rb}"
-    return msg
 
 
 def _rollback_manifest(pkg, raw, bak):
     """Restore the pre-edit manifest bytes after a failed edit
-    transaction. Returns None on verified success (the .bak preservation
-    copy is then removed); on failure returns a reason string and `bak`
-    is left in place so the original bytes stay recoverable at a path
-    the caller reports."""
+    transaction. `raw` is the original content, `bak` its preservation
+    copy. Returns None on verified success (bak then removed); on failure
+    returns a reason string and the preserved location stays reported."""
     try:
         current = pkg.read_bytes()
     except OSError:
@@ -954,10 +1193,7 @@ def _rollback_manifest(pkg, raw, bak):
     if not ok:
         return f"{message}; original preserved at {bak or artifact or pkg}"
     if bak:
-        try:
-            Path(bak).unlink()
-        except OSError:
-            pass
+        _remove_quiet(bak)
     return None
 
 
