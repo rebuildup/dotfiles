@@ -36,7 +36,7 @@ const LAZYSNIP =
   ].find((p): p is string => typeof p === "string" && existsSync(p));
 
 const describeNvim = NVIM && existsSync(EDIT_LUA) ? describe : describe.skip;
-const describeLoader = NVIM && existsSync(SNIP_LUA) && existsSync(LAZYSNIP) ? describe : describe.skip;
+const describeLoader = NVIM && existsSync(SNIP_LUA) && LAZYSNIP !== undefined && existsSync(LAZYSNIP) ? describe : describe.skip;
 
 function withTemp(fn: (root: string) => void) {
   const root = realpathSync.native(mkdtempSync(join(tmpdir(), "snippet-edit-")));
@@ -328,7 +328,7 @@ function runLoader(vscode: string, scenario: string, extraEnv: Record<string, st
       ...process.env,
       SNIPMOD: SNIP_LUA,
       EDITMOD: EDIT_LUA,
-      LAZYSNIP,
+      LAZYSNIP: LAZYSNIP ?? "",
       SNIPDIR: vscode,
       DOTFILES_SNIPPETS_DIR: vscode,
       SCENARIO: scenario,
@@ -383,7 +383,7 @@ describeLoader("snippets.lua canonical-directory loader", () => {
         env: {
           ...process.env,
           SNIPMOD: SNIP_LUA,
-          LAZYSNIP,
+          LAZYSNIP: LAZYSNIP ?? "",
           SNIPDIR: real,
           DOTFILES_SNIPPETS_DIR: real,
           SCENARIO: "real",
