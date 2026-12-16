@@ -1,5 +1,5 @@
 #!/usr/bin/env bun
-import { copyFileSync, lstatSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { constants, copyFileSync, lstatSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -50,7 +50,7 @@ function main() {
   const state = join(home, ".config", "dotfiles", "agent-hooks");
   const targets = [
     { path: join(home, ".gemini", "config", "hooks.json"), rule: "agy.json", compose: composeAgy, empty: "{}\n" },
-    { path: join(process.env.CODEX_HOME || join(home, ".codex"), "hooks.json"), rule: "codex.json", compose: composeCodex, empty: "{}\n" },
+    { path: join(home, ".codex", "hooks.json"), rule: "codex.json", compose: composeCodex, empty: "{}\n" },
     { path: join(home, ".vibe", "hooks.toml"), rule: "vibe.toml", compose: composeVibe, empty: "" },
   ];
   for (const target of targets) {
@@ -74,7 +74,7 @@ function main() {
     mkdirSync(dirname(target.path), { recursive: true });
     if (present) {
       mkdirSync(state, { recursive: true });
-      copyFileSync(target.path, join(state, target.rule + "." + Date.now() + "." + process.pid + ".bak"));
+      copyFileSync(target.path, join(state, target.rule + "." + Date.now() + "." + process.pid + ".bak"), constants.COPYFILE_EXCL);
     }
     const temporary = target.path + ".tmp-" + process.pid;
     writeFileSync(temporary, next, { mode: 0o600, flag: "wx" });
