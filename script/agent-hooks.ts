@@ -3,14 +3,14 @@ import { constants, copyFileSync, lstatSync, mkdirSync, readFileSync, renameSync
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { checkoutKind, merge, stable } from "./claude-settings";
+import { type Json, checkoutKind, merge, stable } from "./claude-settings";
 
 const root = resolve(fileURLToPath(import.meta.url), "..", "..");
 const payload = join(root, "home", "guard");
 
 export function composeCodex(current: string, desired: string): string {
-  const live = JSON.parse(current);
-  const rule = JSON.parse(desired);
+  const live = JSON.parse(current) as Json;
+  const rule = JSON.parse(desired) as Json;
   if (!live || typeof live !== "object" || Array.isArray(live) ||
       (live.hooks !== undefined && (!live.hooks || typeof live.hooks !== "object" || Array.isArray(live.hooks))) ||
       (live.hooks?.PreToolUse !== undefined && !Array.isArray(live.hooks.PreToolUse))) {
@@ -21,15 +21,17 @@ export function composeCodex(current: string, desired: string): string {
 }
 
 export function composeAgy(current: string, desired: string): string {
-  const live = JSON.parse(current);
-  const rule = JSON.parse(desired);
+  const live = JSON.parse(current) as Json;
+  const rule = JSON.parse(desired) as Json;
   if (!live || typeof live !== "object" || Array.isArray(live)) throw new Error("Invalid Antigravity hooks configuration");
-  for (const [name, value] of Object.entries(rule)) {
-    if (Object.prototype.hasOwnProperty.call(live, name) && stable(live[name]) !== stable(value as Parameters<typeof stable>[0])) {
+  const liveObj = live as Record<string, Json>;
+  const ruleObj = rule as Record<string, Json>;
+  for (const [name, value] of Object.entries(ruleObj)) {
+    if (Object.prototype.hasOwnProperty.call(liveObj, name) && stable(liveObj[name]) !== stable(value)) {
       throw new Error(`Existing Antigravity hook ${name} differs from dotfiles`);
     }
   }
-  const next = { ...live, ...rule };
+  const next = { ...liveObj, ...ruleObj };
   return stable(next) === stable(live) ? current : JSON.stringify(next, null, 2) + "\n";
 }
 
