@@ -139,6 +139,7 @@ export interface Paths {
   overlay: string;
   target: string;
   stateFile: string;
+  guardPath?: string;
 }
 
 export interface Plan {
@@ -191,7 +192,10 @@ export function plan(paths: Paths): Plan {
       reason: `shared baseline missing: ${paths.shared} (run: git submodule update --init agent-config/claude)`,
     };
   }
-  const shared = readJsonFile(paths.shared, "shared baseline");
+  const baseline = readJsonFile(paths.shared, "shared baseline");
+  const guardPath = paths.guardPath;
+  const guard = { hooks: { PreToolUse: [{ matcher: "Write|Edit|MultiEdit|Bash|PowerShell", hooks: [{ type: "command", command: "bun", args: [guardPath, "--hook"], onFailure: "block", timeout: 5 }] }] } };
+  const shared = guardPath ? merge(baseline, guard as Json) : baseline;
   if (!isObj(shared)) throw new Error(`shared baseline must be a JSON object: ${paths.shared}`);
 
   const overlayRaw: Json = existsSync(paths.overlay) ? readJsonFile(paths.overlay, "overlay") : {};
@@ -319,6 +323,9 @@ export function plan(paths: Paths): Plan {
   }
 
   const effective = merge(shared, overlayAfter ?? overlay);
+  if (guardPath && isObj(effective) && effective.disableAllHooks === true) {
+    throw new Error("disableAllHooks conflicts with the required workspace guard");
+  }
   const effText = `${JSON.stringify(effective, null, 2)}\n`;
 
   const upToDate =
@@ -405,6 +412,7 @@ export function pathsFor(home: string, repoRoot: string): Paths {
     overlay: join(stateDir, "settings.local.json"),
     target: join(home, ".claude", "settings.json"),
     stateFile: join(stateDir, "settings.generated.sha256"),
+    guardPath: join(repoRoot, "home", "guard", "agent-guard.mjs"),
   };
 }
 
