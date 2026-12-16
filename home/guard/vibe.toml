@@ -1,0 +1,7 @@
+[[hooks]]
+name = "dotfiles-workspace-guard"
+type = "pre_tool"
+command = 'bun "$HOME/.config/dotfiles/agent-guard.mjs" --hook'
+timeout = 5
+strict = true
+description = "Reject unauthorized workspace writes before tool execution."

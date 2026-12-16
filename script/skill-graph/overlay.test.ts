@@ -64,6 +64,7 @@ async function run(
     XDG_CONFIG_HOME: join(f.home, ".config"),
     XDG_STATE_HOME: join(f.home, ".local", "state"),
     XDG_DATA_HOME: join(f.home, ".local", "share"),
+    MISE_DATA_DIR: join(f.home, ".local", "share", "mise"),
     // Never leak a launcher-set override into the step under test.
     SKILL_GRAPH_BIN: "",
     PATH: cli ? `${f.bin}:/usr/bin:/bin` : "/usr/bin:/bin",

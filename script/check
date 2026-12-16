@@ -88,4 +88,8 @@ else
   fi
 fi
 
+if [[ -f "$source_root/guard/agent-guard.mjs" ]] && ! managed_in_linked_worktree "$repo_root"; then
+  bun "$repo_root/script/agent-hooks.ts" check || status=1
+fi
+
 exit "$status"

@@ -158,7 +158,7 @@ See [agent launcher](docs/agent-launcher.md). For example `agent list`, `agent c
 
 ## Workspace placement
 
-Personal placement defaults are maintained in [workspace-policy.md](home/config/workspace-policy.md) and linked into `~/.config/dotfiles/workspace-policy.md`. These are flexible preferences, not a sandbox or path allowlist. Agent-specific instruction entrypoints reference this shared policy rather than duplicate its content (ADR-0005); they are managed under `home/` as `~/.claude/CLAUDE.md`, `~/.codex/AGENTS.md`, `~/.config/opencode/AGENTS.md`, and `~/.pi/agent/AGENTS.md`.
+Personal placement defaults are maintained in [workspace-policy.md](home/config/workspace-policy.md) and linked into `~/.config/dotfiles/workspace-policy.md`. The placement rules are mandatory for agent work. The shared pre-tool guard under `home/guard/` is distributed by the existing manifest for OpenCode, Pi and Oh My Pi. The existing Claude composer adds its PreToolUse registration; link/check compose Codex, Vibe and Antigravity hook files while preserving other hooks. DSH's pinned `dsh-config` submodule mounts the same Claude-compatible command hook through `@deepseek-ai/dsh-hooks-claude-code` at its home-level `cordis.patch.yml` for every profile, reading the manifest-linked `~/.config/dotfiles/agent-guard-dsh.json` with structured deny output. It is an early rejection layer, not filesystem containment. Existing conflicting or foreign-symlink settings are reported rather than replaced; Codex user hooks require review/trust before they run. Verify the actual tool call on each installed harness rather than assuming a link means enforcement. Codex uses the standard HOME configuration; non-default config roots/profiles need explicit adoption. Shell checks recognize conspicuous literal destinations, not arbitrary interpreter or subprocess side effects. Agent-specific instruction entrypoints reference this shared policy rather than duplicate its content (ADR-0005); they are managed under `home/` as `~/.claude/CLAUDE.md`, `~/.codex/AGENTS.md`, `~/.config/opencode/AGENTS.md`, and `~/.pi/agent/AGENTS.md`.
 
 ## Agent configuration
 
@@ -239,8 +239,8 @@ symlinks, and guard rules read it directly, so ticket development must not
 switch its branch. Develop in a linked git worktree instead:
 
 ```bash
-git -C ~/.dotfiles worktree add ~/Desktop/dotfiles-<issue> -b <issue> release-0-2-0
-cd ~/Desktop/dotfiles-<issue>
+git -C ~/.dotfiles worktree add ~/.dotfiles/.tmp/worktrees/<issue> -b <issue> release-0-2-0
+cd ~/.dotfiles/.tmp/worktrees/<issue>
 ```
 
 Deployment entries (`script/link`, `script/bootstrap`, `script/link.ps1`,

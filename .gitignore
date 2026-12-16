@@ -1,5 +1,6 @@
 .DS_Store
 Thumbs.db
+/.tmp/
 
 # Composer-owned Claude settings backups. These are created by
 # script/claude-settings.ts when migrating from a pre-0.3.0 install that

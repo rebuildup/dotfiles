@@ -175,6 +175,69 @@ describeWin("link.ps1 (Windows adoption adapter)", () => {
     });
   });
 
+  test("-Only applies just the selected manifest entry", () => {
+    withTemp((root) => {
+      const repo = makeRepo(root, { initSubmodule: true });
+      const home = join(root, "home");
+      mkdirSync(home);
+      const r = link(repo, home, "-Apply", "-Only", ".dsh");
+      expect(r.code).toBe(0);
+      expect(isLink(join(home, ".dsh"))).toBe(true);
+      expect(existsSync(join(home, ".gitconfig"))).toBe(false);
+      expect(existsSync(join(home, ".local", "bin", "agent"))).toBe(false);
+      expect(r.out).not.toContain("snippets:");
+    });
+  });
+
+  test("hook composers do not run when the deployed guard is unusable", () => {
+    withTemp((root) => {
+      const repo = makeRepo(root, { initSubmodule: true });
+      mkdirSync(join(repo, "home", "guard"), { recursive: true });
+      writeFileSync(join(repo, "home", "guard", "agent-guard.mjs"), "export {}\n");
+      writeFileSync(join(repo, "home", "manifest"), readFileSync(join(repo, "home", "manifest"), "utf8") +
+        ".config/dotfiles/agent-guard.mjs\tguard/agent-guard.mjs\n");
+      mkdirSync(join(repo, "script"), { recursive: true });
+      writeFileSync(join(repo, "script", "agent-hooks.ts"),
+        'import { writeFileSync } from "node:fs"; writeFileSync(process.env.HOME + "/composed", "yes");\n');
+      writeFileSync(join(repo, "script", "claude-settings.ts"),
+        'import { writeFileSync } from "node:fs"; writeFileSync(process.env.HOME + "/claude-composed", "yes");\n');
+      const home = join(root, "home");
+      mkdirSync(join(home, ".config", "dotfiles"), { recursive: true });
+      writeFileSync(join(home, ".config", "dotfiles", "agent-guard.mjs"), "user-owned\n");
+
+      const r = link(repo, home, "-Apply", "-Only", ".config/dotfiles/agent-guard.mjs");
+      expect(r.code).toBe(1);
+      expect(r.out).toContain("deployed shared guard is missing, unreadable, or differs");
+      expect(existsSync(join(home, "composed"))).toBe(false);
+      expect(existsSync(join(home, "claude-composed"))).toBe(false);
+      expect(readFileSync(join(home, ".config", "dotfiles", "agent-guard.mjs"), "utf8")).toBe("user-owned\n");
+    });
+  });
+
+  test("hook composers run after the selected guard is readable and matches source", () => {
+    withTemp((root) => {
+      const repo = makeRepo(root, { initSubmodule: true });
+      mkdirSync(join(repo, "home", "guard"), { recursive: true });
+      writeFileSync(join(repo, "home", "guard", "agent-guard.mjs"), "export const ready = true;\n");
+      writeFileSync(join(repo, "home", "manifest"), readFileSync(join(repo, "home", "manifest"), "utf8") +
+        ".config/dotfiles/agent-guard.mjs\tguard/agent-guard.mjs\n");
+      mkdirSync(join(repo, "script"), { recursive: true });
+      writeFileSync(join(repo, "script", "agent-hooks.ts"),
+        'import { writeFileSync } from "node:fs"; writeFileSync(process.env.HOME + "/composed", "yes");\n');
+      writeFileSync(join(repo, "script", "claude-settings.ts"),
+        'import { writeFileSync } from "node:fs"; writeFileSync(process.env.HOME + "/claude-composed", "yes");\n');
+      const home = join(root, "home");
+      mkdirSync(home);
+
+      const r = link(repo, home, "-Apply", "-Only", ".config/dotfiles/agent-guard.mjs");
+      expect(r.code).toBe(0);
+      expect(isLink(join(home, ".config", "dotfiles", "agent-guard.mjs"))).toBe(true);
+      expect(readFileSync(join(home, ".config", "dotfiles", "agent-guard.mjs"), "utf8")).toBe("export const ready = true;\n");
+      expect(readFileSync(join(home, "composed"), "utf8")).toBe("yes");
+      expect(readFileSync(join(home, "claude-composed"), "utf8")).toBe("yes");
+    });
+  });
+
   test("never replaces an existing differing file; reports a conflict and keeps its data", () => {
     withTemp((root) => {
       const repo = makeRepo(root, { initSubmodule: true });
