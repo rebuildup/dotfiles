@@ -20,6 +20,14 @@ export function composeCodex(current: string, desired: string): string {
   return stable(next) === stable(live) ? current : JSON.stringify(next, null, 2) + "\n";
 }
 
+export function composeAgy(current: string, desired: string): string {
+  const live = JSON.parse(current);
+  const rule = JSON.parse(desired);
+  if (!live || typeof live !== "object" || Array.isArray(live)) throw new Error("Invalid Antigravity hooks configuration");
+  const next = { ...live, ...rule };
+  return stable(next) === stable(live) ? current : JSON.stringify(next, null, 2) + "\n";
+}
+
 export function composeVibe(current: string, desired: string): string {
   const live = Bun.TOML.parse(current) as { hooks?: Array<{ name: string }> };
   const rules = Bun.TOML.parse(desired) as { hooks: Array<{ name: string }> };
@@ -41,6 +49,7 @@ function main() {
   const home = process.env.HOME || homedir();
   const state = join(home, ".config", "dotfiles", "agent-hooks");
   const targets = [
+    { path: join(home, ".gemini", "config", "hooks.json"), rule: "agy.json", compose: composeAgy, empty: "{}\n" },
     { path: join(process.env.CODEX_HOME || join(home, ".codex"), "hooks.json"), rule: "codex.json", compose: composeCodex, empty: "{}\n" },
     { path: join(home, ".vibe", "hooks.toml"), rule: "vibe.toml", compose: composeVibe, empty: "" },
   ];
@@ -54,7 +63,12 @@ function main() {
       if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
     }
     const current = present ? readFileSync(target.path, "utf8") : target.empty;
-    const next = target.compose(current, readFileSync(join(payload, target.rule), "utf8"));
+    let desired = readFileSync(join(payload, target.rule), "utf8");
+    if (target.rule === "agy.json") {
+      const command = process.platform === "win32" ? 'bun "%USERPROFILE%/.config/dotfiles/agent-guard.mjs" --agy' : 'bun "$HOME/.config/dotfiles/agent-guard.mjs" --agy';
+      desired = desired.replace('"__GUARD_COMMAND__"', JSON.stringify(command));
+    }
+    const next = target.compose(current, desired);
     if (present && next === current) { console.log("ok      " + target.path); continue; }
     if (mode === "check") { console.error("drift   " + target.path); process.exitCode = 1; continue; }
     mkdirSync(dirname(target.path), { recursive: true });
