@@ -1,8 +1,8 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { mkdirSync, mkdtempSync, rmSync, symlinkSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 import { check, protectedPath } from "./agent-guard.mjs";
 
 test("protected Windows paths, WSL mount and home", () => {
@@ -14,7 +14,9 @@ test("protected Windows paths, WSL mount and home", () => {
 });
 
 test("ordinary source and scratch writes; direct escape and patch targets", () => {
-  const root = mkdtempSync(join(tmpdir(), "agent-guard-"));
+  const scratch = resolve(dirname(fileURLToPath(import.meta.url)), "../..", ".tmp", "runs");
+  mkdirSync(scratch, { recursive: true });
+  const root = mkdtempSync(join(scratch, "agent-guard-"));
   try {
     const home = join(root, "home");
     const repo = join(root, "repo");
