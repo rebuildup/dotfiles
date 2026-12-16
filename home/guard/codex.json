@@ -1,0 +1,17 @@
+{
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "Bash|apply_patch",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "bun \"$HOME/.config/dotfiles/agent-guard.mjs\" --hook",
+            "commandWindows": "bun \"$env:USERPROFILE/.config/dotfiles/agent-guard.mjs\" --hook",
+            "timeout": 5
+          }
+        ]
+      }
+    ]
+  }
+}

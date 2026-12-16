@@ -1,0 +1,27 @@
+import { test, expect } from "bun:test";
+import { composeAgy, composeCodex, composeVibe } from "./agent-hooks";
+
+test("Codex keeps Herdr and other hook entries and appends guard exactly once", () => {
+  const current = JSON.stringify({ hooks: { PreToolUse: [{ matcher: "Bash", hooks: [{ command: "existing" }] }], SessionStart: [{ hooks: [{ command: "Herdr" }] }] } });
+  const rule = JSON.stringify({ hooks: { PreToolUse: [{ matcher: "Bash", hooks: [{ command: "guard" }] }] } });
+  const result = composeCodex(current, rule);
+  expect(JSON.parse(result).hooks.PreToolUse).toHaveLength(2);
+  expect(JSON.parse(result).hooks.SessionStart).toEqual(JSON.parse(current).hooks.SessionStart);
+  expect(composeCodex(result, rule)).toBe(result);
+});
+
+test("Vibe preserves existing TOML and appends guard exactly once", () => {
+  const current = '[[hooks]]\nname = "existing"\ntype = "pre_tool"\ncommand = "existing"\n';
+  const rule = '[[hooks]]\nname = "guard"\ntype = "pre_tool"\ncommand = "guard"\n';
+  const result = composeVibe(current, rule);
+  expect(result.startsWith(current.trimEnd())).toBe(true);
+  expect(composeVibe(result, rule)).toBe(result);
+});
+
+test("Antigravity keeps other named hooks and replaces only the managed rule", () => {
+  const existing = JSON.stringify({ other: { enabled: true } });
+  const rule = JSON.stringify({ "dotfiles-workspace-guard": { enabled: true } });
+  const result = composeAgy(existing, rule);
+  expect(JSON.parse(result).other.enabled).toBe(true);
+  expect(composeAgy(result, rule)).toBe(result);
+});
