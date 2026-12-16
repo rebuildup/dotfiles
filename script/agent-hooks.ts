@@ -25,7 +25,7 @@ export function composeAgy(current: string, desired: string): string {
   const rule = JSON.parse(desired);
   if (!live || typeof live !== "object" || Array.isArray(live)) throw new Error("Invalid Antigravity hooks configuration");
   for (const [name, value] of Object.entries(rule)) {
-    if (Object.prototype.hasOwnProperty.call(live, name) && stable(live[name]) !== stable(value)) {
+    if (Object.prototype.hasOwnProperty.call(live, name) && stable(live[name]) !== stable(value as Parameters<typeof stable>[0])) {
       throw new Error(`Existing Antigravity hook ${name} differs from dotfiles`);
     }
   }

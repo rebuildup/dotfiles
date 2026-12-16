@@ -185,6 +185,12 @@ test("Pi adapts apply_patch payloads and checks nested rename destinations", () 
     const blocked = { toolName: "edit", input: { input: "*** Begin Patch\n*** Add File: ../outside.txt\n+hello\n*** End Patch\n" } };
     assert.equal(checkPiEvent(check, allowed, repo), undefined);
     assert.ok(checkPiEvent(check, blocked, repo));
+    assert.equal(checkPiEvent(check, { toolName: "edit", input: { input: "[src/file.ts#ABCD]\nPUT 1.=1:\n+const x = 1;\n" } }, repo), undefined);
+    assert.ok(checkPiEvent(check, { toolName: "edit", input: { input: "[src/file.ts#ABCD]\nPUT 1.=1:\n+x\nMV ../outside.ts\n" } }, repo));
+    assert.equal(checkPiEvent(check, { toolName: "edit", input: { paths: ["src/one.ts", "src/two.ts"] } }, repo), undefined);
+    assert.ok(checkPiEvent(check, { toolName: "edit", input: { paths: ["src/one.ts", "../outside.ts"] } }, repo));
+    assert.ok(checkPiEvent(check, { toolName: "edit", input: { input: "*** Edit File: ../outside.ts\n*** Find\nx\n*** Replace\ny\n" } }, repo));
+    assert.ok(checkPiEvent(check, { toolName: "edit", input: { input: "unrecognized edit payload" } }, repo));
     assert.ok(checkPiEvent(check, { toolName: "edit", input: { path: "src/file.txt", edits: [{ rename: "../outside.txt" }] } }, repo));
     assert.equal(checkPiEvent(check, { toolName: "edit", input: { path: "src/file.txt", edits: [{ rename: "src/renamed.txt" }] } }, repo), undefined);
   } finally { rmSync(root, { recursive: true, force: true }); }
