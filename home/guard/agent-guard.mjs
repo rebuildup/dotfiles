@@ -35,9 +35,10 @@ export function protectedPath(value, cwd, home = homedir(), env = process.env) {
   const win = /^[a-z]:|^\\\\/i.test(raw);
   if (win && !win32.isAbsolute(raw)) return true;
   if (/^(?:\\\\[?.]\\|\/\/[?.]\/)/.test(raw)) return true;
-  const lexical = win ? win32.normalize(raw) : resolve(cwd, raw);
+  const mount = /^\/mnt\/[a-z](?:\/|$)/i.test(raw);
+  const lexical = win ? win32.normalize(raw) : mount ? raw : resolve(cwd, raw);
   const candidates = [lexical];
-  if (!win || process.platform === "win32") {
+  if (!(mount && process.platform === "win32") && (!win || process.platform === "win32")) {
     try { candidates.push(physical(lexical)); } catch { return true; }
   }
   const h = normalized(home);
@@ -72,6 +73,11 @@ export function check(tool, input, cwd, home = homedir()) {
     }
     if (paths.length === 0) return "Workspace write blocked: missing target path.";
   }
+  if (name === "str_replace_editor") {
+    if (input.command === "view") return;
+    if (typeof input.path === "string") paths.push(input.path);
+    else return "Workspace write blocked: missing target path.";
+  }
   if (name === "apply_patch" || name === "patch") {
     const patch = input.command ?? input.patchText ?? input.patch;
     if (typeof patch !== "string") return "Workspace write blocked: missing patch.";
@@ -89,7 +95,7 @@ export function check(tool, input, cwd, home = homedir()) {
       }
     } catch { return denied; }
   }
-  if (/^(bash|shell|powershell|exec_command|process_start)$/.test(name)) {
+  if (/^(bash|shell|powershell|pwsh|exec_command|process_start)$/.test(name)) {
     const command = input.command;
     if (typeof command !== "string") return "Workspace write blocked: missing command.";
     // Only an early check for explicit destinations. Do not treat token matching
@@ -108,6 +114,12 @@ export function check(tool, input, cwd, home = homedir()) {
 }
 if (process.argv[2] === "--hook" || process.argv[2] === "--agy") {
   const agy = process.argv[2] === "--agy";
+  const dsh = process.argv.slice(2).includes("--dsh");
+  const deny = (reason) => {
+    if (agy) console.log(JSON.stringify({ decision: "deny", reason }));
+    else if (dsh) console.log(JSON.stringify({ hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "deny", permissionDecisionReason: reason } }));
+    else { console.error(reason); process.exitCode = 2; }
+  };
   try {
     let raw = "";
     for await (const chunk of process.stdin) raw += chunk.toString();
@@ -123,12 +135,10 @@ if (process.argv[2] === "--hook" || process.argv[2] === "--agy") {
       const reason = check(event.tool_name, event.tool_input, event.cwd);
       if (reason) {
         if (event.hook_event_name === "pre_tool") console.log(JSON.stringify({ decision: "deny", reason }));
-        else { console.error(reason); process.exitCode = 2; }
+        else deny(reason);
       }
     }
   } catch {
-    const reason = "Workspace write guard could not evaluate the tool call.";
-    if (agy) console.log(JSON.stringify({ decision: "deny", reason }));
-    else { console.error(reason); process.exitCode = 2; }
+    deny("Workspace write guard could not evaluate the tool call.");
   }
 }

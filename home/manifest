@@ -36,6 +36,7 @@ AppData/Local/Programs/Vim/_vimrc	vim/windows-vimrc
 vimfiles	vimfiles
 .dsh	.dsh
 .config/dotfiles/agent-guard.mjs	guard/agent-guard.mjs
+.config/dotfiles/agent-guard-dsh.json	guard/dsh.json
 .config/opencode/plugins/workspace-guard.js	guard/opencode.js
 .pi/agent/extensions/workspace-guard.js	guard/pi.js
 .omp/agent/extensions/workspace-guard.js	guard/pi.js

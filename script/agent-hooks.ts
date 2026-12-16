@@ -76,9 +76,9 @@ function main() {
       mkdirSync(state, { recursive: true });
       copyFileSync(target.path, join(state, target.rule + "." + Date.now() + "." + process.pid + ".bak"), constants.COPYFILE_EXCL);
     }
-    const temporary = target.path + ".tmp-" + process.pid;
-    writeFileSync(temporary, next, { mode: 0o600, flag: "wx" });
-    renameSync(temporary, target.path);
+    const tempPath = target.path + ".tmp-" + process.pid;
+    writeFileSync(tempPath, next, { mode: 0o600, flag: "wx" });
+    renameSync(tempPath, target.path);
     console.log("write   " + target.path);
   }
 }
