@@ -12,6 +12,7 @@ import { describe, test } from "bun:test";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
+import { loadBoundaryState } from "./agent/session0";
 
 const REPO = dirname(dirname(realpathSync(import.meta.path)));
 const AGENT_CMD = join(REPO, "script", "agent.cmd");
@@ -19,6 +20,12 @@ const ENTRYPOINT_PS1 = join(REPO, "script", "agent-entrypoint.ps1");
 const PWSH = Bun.which("pwsh") || "pwsh";
 
 const describeWin = process.platform !== "win32" ? describe.skip : describe;
+
+// Exec routes relocate into the session-0 sshd whenever the boundary is
+// deployed (pc-setup#520), and the svc-agent identity cannot see this
+// test's temp-dir stub harness — entry-point tests that spawn a real
+// exec route only work where the boundary was never armed (legacy).
+const execRoute = loadBoundaryState() === "legacy" ? test : test.skip;
 
 const ARGV_CAPTURE = `@echo off
 > "%AGENT_TEST_OUT%" echo %*
@@ -121,7 +128,7 @@ describeWin("native agent entry point (agent.cmd)", () => {
     }),
   );
 
-  test(
+  execRoute(
     "agent_cmd_forwards_args_verbatim",
     withFixture((f) => {
       const run = f.cmd(`"${AGENT_CMD}" win p1 -- alpha "a b" "& echo injected"`);
@@ -131,7 +138,7 @@ describeWin("native agent entry point (agent.cmd)", () => {
     }),
   );
 
-  test(
+  execRoute(
     "agent_cmd_propagates_exit_codes",
     withFixture((f) => {
       const usage = f.cmd(`"${AGENT_CMD}" win --model x`);
@@ -179,13 +186,20 @@ describeWin("agent-entrypoint.ps1 registration", () => {
   );
 
   test(
-    "installed_shim_runs_list_check_args_and_exit_code",
+    "installed_shim_runs_list_and_check",
     withFixture((f) => {
       check(f.entrypoint("install", [f.binDir, f.stub]).exitCode === 0, "install failed");
       const list = f.cmd("agent list", [f.binDir, f.stub]);
       check(list.exitCode === 0 && text(list.stdout).includes("win.p1"), `agent list via shim: ${text(list.stderr)}`);
       const chk = f.cmd("agent check", [f.binDir, f.stub]);
       check(chk.exitCode === 0 && text(chk.stdout).includes("config OK"), `agent check via shim: ${text(chk.stderr)}`);
+    }),
+  );
+
+  execRoute(
+    "installed_shim_forwards_exec_route_args_and_exit_code",
+    withFixture((f) => {
+      check(f.entrypoint("install", [f.binDir, f.stub]).exitCode === 0, "install failed");
       const run = f.cmd(`agent win p1 -- one "two three"`, [f.binDir, f.stub]);
       check(run.exitCode === 0 && f.captured() === `one "two three"`, `argv via shim: ${f.captured()}`);
       const bad = f.cmd("agent win --model x", [f.binDir, f.stub]);

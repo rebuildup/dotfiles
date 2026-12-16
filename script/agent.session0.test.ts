@@ -57,7 +57,7 @@ describe("loadBoundaryState", () => {
   test("absent policy file -> legacy (never deployed)", () => {
     const { policy, dir } = tmpdirWith({});
     try {
-      expect(loadBoundaryState(policy)).toBe("legacy");
+      expect(loadBoundaryState(policy, () => false)).toBe("legacy");
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
@@ -68,7 +68,7 @@ describe("loadBoundaryState", () => {
       "boundary.json": JSON.stringify({ version: 1, state: "armed" }),
     });
     try {
-      expect(loadBoundaryState(policy)).toBe("armed");
+      expect(loadBoundaryState(policy, () => false)).toBe("armed");
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
@@ -79,7 +79,7 @@ describe("loadBoundaryState", () => {
       "boundary.json": JSON.stringify({ version: 1, state: "halted" }),
     });
     try {
-      expect(loadBoundaryState(policy)).toBe("halted");
+      expect(loadBoundaryState(policy, () => false)).toBe("halted");
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
@@ -91,7 +91,7 @@ describe("loadBoundaryState", () => {
     // error on a present policy path must not reopen the legacy route.
     const dir = mkdtempSync(join(tmpdir(), "boundary-"));
     try {
-      expect(loadBoundaryState(dir)).toBe("halted");
+      expect(loadBoundaryState(dir, () => false)).toBe("halted");
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
@@ -100,7 +100,7 @@ describe("loadBoundaryState", () => {
   test("malformed JSON -> halted (fail closed, never legacy)", () => {
     const { policy, dir } = tmpdirWith({ "boundary.json": "{not json" });
     try {
-      expect(loadBoundaryState(policy)).toBe("halted");
+      expect(loadBoundaryState(policy, () => false)).toBe("halted");
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
@@ -115,10 +115,47 @@ describe("loadBoundaryState", () => {
     ]) {
       const { policy, dir } = tmpdirWith({ "boundary.json": content });
       try {
-        expect(loadBoundaryState(policy)).toBe("halted");
+        expect(loadBoundaryState(policy, () => false)).toBe("halted");
       } finally {
         rmSync(dir, { recursive: true, force: true });
       }
+    }
+  });
+
+  test("absent policy + deployment marker -> halted (pc-setup#550)", () => {
+    // boundary.json deleted AFTER -Activate: the registry marker proves
+    // the boundary was deployed, so the missing policy file is a fault
+    // and must fail closed — never silently reopen the legacy route.
+    const { policy, dir } = tmpdirWith({});
+    try {
+      expect(loadBoundaryState(policy, () => true)).toBe("halted");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("deployment probe is not consulted when policy file exists", () => {
+    // An existing boundary.json is authoritative on its own; the
+    // registry probe must not run (or affect the result) for present
+    // files — including the malformed -> halted path.
+    const exploding = () => {
+      throw new Error("probe must not be consulted");
+    };
+    const { policy, dir } = tmpdirWith({
+      "boundary.json": JSON.stringify({ version: 1, state: "armed" }),
+    });
+    try {
+      expect(loadBoundaryState(policy, exploding)).toBe("armed");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+    const { policy: bad, dir: dir2 } = tmpdirWith({
+      "boundary.json": "{not json",
+    });
+    try {
+      expect(loadBoundaryState(bad, exploding)).toBe("halted");
+    } finally {
+      rmSync(dir2, { recursive: true, force: true });
     }
   });
 });

@@ -20,7 +20,14 @@
  * read-only access, so unelevated tampering is impossible):
  *
  *   boundary.json — deployment policy marker. Three states:
- *     absent          -> "legacy": boundary never deployed, local exec
+ *     absent + no deployment marker -> "legacy": boundary never
+ *                          deployed, local exec permitted
+ *     absent + deployment marker  -> "halted": boundary WAS deployed
+ *                          (pc-setup#550) but the policy file was lost
+ *                          (e.g. C:\ProgramData\pc-setup deleted). File
+ *                          absence is ambiguous, so a registry marker
+ *                          outside ProgramData decides: deletion must
+ *                          fail CLOSED, never silently reopen session-1.
  *     {"state":"armed"}  -> relocation required; armed.json must be valid
  *     {"state":"halted"} -> safe stop: exec routes are REFUSED (never a
  *                          silent return to the legacy session-1 route)
@@ -70,6 +77,15 @@ export const SESSION0_POLICY_PATH =
 
 /** Exit code for boundary refusals (shared with agent-remote.ts). */
 export const EXIT_BOUNDARY_REFUSED = 42;
+
+/** Registry deployment marker written by pc-setup arm-session0.ps1
+ * -Activate (value Deployed=1 under HKLM\SOFTWARE\pc-setup\exec-identity)
+ * and removed only by -Retire. It lives outside C:\ProgramData so a
+ * wholesale deletion of the exec-identity directory cannot erase the
+ * record that the boundary was ever deployed (pc-setup#550). */
+const SESSION0_DEPLOYED_KEY =
+  "HKLM\\SOFTWARE\\pc-setup\\exec-identity";
+const SESSION0_DEPLOYED_VALUE = "Deployed";
 
 export interface Session0Armed {
   version: number;
@@ -150,9 +166,39 @@ function isExecRoute(argv: string[], launcherBase: string): boolean {
 export type BoundaryState = "legacy" | "armed" | "halted";
 
 /**
- * Read the deployment policy marker. Pure file→state mapping, no
- * platform gate (callers decide when it applies):
- *   - file absent            -> "legacy" (never deployed)
+ * Whether the session-0 boundary was ever activated on this machine.
+ * Reads the HKLM deployment marker via reg.exe (no registry API in
+ * Bun). Only consulted when boundary.json is absent — an existing
+ * policy file is authoritative on its own. Fail-safe direction: any
+ * probe error returns false, which preserves the pre-marker legacy
+ * behavior for machines that were never deployed; machines armed
+ * before the marker existed keep working via their boundary.json and
+ * only lose fail-closed protection if ProgramData is wiped before
+ * they re-run arm-session0.ps1 -Activate.
+ */
+export function loadDeployedMarker(): boolean {
+  if (process.platform !== "win32") return false;
+  const r = spawnSync(
+    "reg.exe",
+    [
+      "query",
+      SESSION0_DEPLOYED_KEY,
+      "/v",
+      SESSION0_DEPLOYED_VALUE,
+    ],
+    { encoding: "utf8", timeout: 10000 },
+  );
+  if (r.status !== 0) return false;
+  return /Deployed\s+REG_DWORD\s+0x1/i.test(r.stdout || "");
+}
+
+/**
+ * Read the deployment policy marker. Pure file→state mapping plus the
+ * registry deployment probe on the absent-file path (callers decide
+ * when it applies):
+ *   - file absent, no deployment marker -> "legacy" (never deployed)
+ *   - file absent, deployment marker    -> "halted" (deployed, policy
+ *     lost — pc-setup#550 fail-open fix; never silently legacy)
  *   - {"state":"armed"}      -> "armed"
  *   - {"state":"halted"}     -> "halted" (safe stop)
  *   - anything else          -> "halted" (fail closed: a present but
@@ -161,19 +207,27 @@ export type BoundaryState = "legacy" | "armed" | "halted";
  */
 export function loadBoundaryState(
   policyPath: string = SESSION0_POLICY_PATH,
+  isDeployed: () => boolean = loadDeployedMarker,
 ): BoundaryState {
   let raw: string;
   try {
     raw = readFileSync(policyPath, "utf8");
   } catch (err) {
-    // ENOENT = never deployed -> legacy. Any other read failure on an
-    // existing policy file (EACCES, EIO, ...) is a deployed-boundary
-    // fault: fail closed as halted rather than reopening local exec.
-    if ((err as NodeJS.ErrnoException)?.code === "ENOENT") return "legacy";
+    // ENOENT is ambiguous: never deployed OR deployed-then-lost. The
+    // registry marker (written at -Activate, removed only at -Retire)
+    // disambiguates — its presence means the boundary was deployed, so
+    // a missing policy file is a fault, not an opt-out. Any other read
+    // failure on an existing policy file (EACCES, EIO, ...) is a
+    // deployed-boundary fault: fail closed as halted.
+    if ((err as NodeJS.ErrnoException)?.code === "ENOENT") {
+      return isDeployed() ? "halted" : "legacy";
+    }
     return "halted";
   }
   try {
-    const p = JSON.parse(raw) as { state?: unknown };
+    const p = JSON.parse(
+      raw.charCodeAt(0) === 0xfeff ? raw.slice(1) : raw,
+    ) as { state?: unknown };
     if (p && typeof p === "object" && p.state === "armed") return "armed";
     return "halted";
   } catch {
@@ -199,7 +253,10 @@ export function loadSession0Armed(
   }
   let parsed: unknown;
   try {
-    parsed = JSON.parse(raw);
+    // Strip a UTF-8 BOM: pc-setup writes these files with PS5.1
+    // Set-Content -Encoding utf8, which emits one, and JSON.parse
+    // rejects it (pc-setup#550 — every armed boundary read as halted).
+    parsed = JSON.parse(raw.charCodeAt(0) === 0xfeff ? raw.slice(1) : raw);
   } catch {
     return null;
   }
