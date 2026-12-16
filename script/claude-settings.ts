@@ -423,7 +423,7 @@ export function pathsFor(home: string, repoRoot: string): Paths {
 // Returns true/false when the checkout kind is verified, null when the
 // Git probe cannot decide — an unverifiable checkout is never permission
 // to mutate, so compose refuses it like a worktree.
-function checkoutKind(repoRoot: string): boolean | null {
+export function checkoutKind(repoRoot: string): boolean | null {
   if (process.env.DOTFILES_DEPLOY_FROM_WORKTREE === "1") return false;
   try {
     const probe = (flag: string) =>
