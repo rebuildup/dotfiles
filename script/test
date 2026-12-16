@@ -658,6 +658,15 @@ done < "$repo_root/script/bun-tests.txt"
   bun test "${bun_test_files[@]}"
 )
 
+# Common agent write-guard policy: the Node test suite owns the direct
+# allowed/denied path matrix, Windows/WSL lexical cases, symlink escapes and
+# the ordinary git/read controls. A skipped check is not a passed check.
+if ! command -v node >/dev/null 2>&1; then
+  printf 'node not found; the agent-guard test suite cannot be skipped\n' >&2
+  exit 1
+fi
+node --test "$repo_root/home/guard/agent-guard.test.mjs"
+
 # Static gates shared with CI (same file list, single owner:
 # script/shell-files.txt). These fail loudly when the tool is missing —
 # a skipped check is not a passed check.

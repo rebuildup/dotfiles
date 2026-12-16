@@ -43,12 +43,15 @@ export function protectedPath(value, cwd, home = homedir(), env = process.env) {
   }
   const h = normalized(home);
   const desktops = [join(home, "Desktop"), ...[env.OneDrive, env.OneDriveConsumer, env.OneDriveCommercial, env.XDG_DESKTOP_DIR].filter(Boolean).map(p => p === env.XDG_DESKTOP_DIR ? expanded(p, home) : join(p, "Desktop"))].map(normalized);
+  const temps = ["/tmp", "/private/tmp", "/var/tmp", "/private/var/tmp",
+    ...[env.TMPDIR, env.TMP, env.TEMP].filter(Boolean).map(p => expanded(p, home))].map(normalized).filter(p => p.length > 1);
   return candidates.some(path => {
     const p = normalized(path);
     if (/^d:(?:\/|$)|^\/mnt\/d(?:\/|$)/.test(p)) return true;
     if (/^[a-z]:\/?[^/]*$|^\/mnt\/[a-z](?:\/[^/]*)?$/.test(p)) return true;
     if (p === h || p.startsWith(h + "/") && !p.slice(h.length + 1).includes("/")) return true;
     if (desktops.some(d => p === d || p.startsWith(d + "/"))) return true;
+    if (temps.some(t => p === t || p.startsWith(t + "/"))) return true;
     return /^(?:[a-z]:|\/mnt\/[a-z])\/users\/[^/]+(?:\/(?:onedrive[^/]*\/)?desktop(?:\/|$)|\/[^/]+$|$)/.test(p);
   });
 }
@@ -62,13 +65,60 @@ function projectRoot(cwd) {
   }
 }
 const denied = "Workspace write blocked. Use the authorized project and its .tmp directory; do not write to drive roots, D:, Desktop, or the user home root.";
+const allowedDevices = new Set(["/dev/null", "/dev/stdout", "/dev/stderr"]);
+const shellTools = /^(?:bash|shell|powershell|pwsh|exec_command|process_start)$/;
+const writeCommand = /^(?:mkdir|md|touch|cp|copy|mv|move|rm|del|ren|tee|install|new-item|set-content|add-content|out-file|copy-item|move-item|remove-item|expand-archive|rmdir)$/i;
+function shellDestinations(command) {
+  const compiler = /(?:^|\s)(?:gcc|cc|clang|clang\+\+|g\+\+|rustc|go|ld|zig)(?:\s|$)/.test(command);
+  const tokens = command.match(/"[^"\r\n]*"|'[^'\r\n]*'|&&|\|\||\d*>>?|[;|\n]|[^\s;&|<>"']+/g) ?? [];
+  const targets = [];
+  let segment = [];
+  const unquote = (token) => token.replace(/^["']|["']$/g, "");
+  const processSegment = (words) => {
+    let start = 0;
+    while (start < words.length && /^[A-Za-z_][A-Za-z0-9_]*=/.test(words[start])) start++;
+    if (words[start]?.toLowerCase() === "sudo") {
+      start++;
+      while (start < words.length && words[start].startsWith("-")) start++;
+    }
+    const argv = words.slice(start);
+    const first = (argv[0] ?? "").toLowerCase();
+    const gitWrite = first === "git" && argv.some(token => /^(?:clone|worktree)$/.test(token));
+    if (writeCommand.test(first) || gitWrite) {
+      for (const word of argv.slice(1)) {
+        const value = unquote(word);
+        if (!value || value.startsWith("-")) continue;
+        targets.push(value);
+      }
+    }
+  };
+  for (let index = 0; index < tokens.length; index++) {
+    const token = tokens[index];
+    if (/^(?:&&|\|\||[;|\n])$/.test(token)) {
+      processSegment(segment);
+      segment = [];
+    } else if (/^\d*>>?$/.test(token)) {
+      const next = tokens[index + 1];
+      if (next && !/^(?:&&|\|\||\d*>>?|[;|\n])$/.test(next)) {
+        targets.push(unquote(next));
+        index++;
+      }
+    } else if ((token === "--output" || (token === "-o" && compiler)) && tokens[index + 1]) {
+      targets.push(unquote(tokens[++index]));
+    } else if (token.startsWith("--output=")) {
+      targets.push(unquote(token.slice("--output=".length)));
+    } else segment.push(token);
+  }
+  processSegment(segment);
+  return targets.map(token => unquote(token).replace(/^[^=]+=/, "")).filter(Boolean);
+}
 export function check(tool, input, cwd, home = homedir()) {
   if (!input || typeof input !== "object") return;
   const name = tool.toLowerCase().replace(/^file_system\./, "");
   const workdir = typeof input.workdir === "string" ? resolve(cwd, input.workdir) : cwd;
   const paths = [];
-  if (/^(?:write|edit|multiedit|multi_edit|write_file|edit_file|create_file|delete_file|move_file|copy_file|rename)$/.test(name)) {
-    for (const key of ["file_path", "filePath", "path", "destination", "source", "newPath", "oldPath"]) {
+  if (/^(?:write|edit|multiedit|multi_edit|notebookedit|notebook_edit|write_file|edit_file|create_file|delete_file|move_file|copy_file|rename)$/.test(name)) {
+    for (const key of ["file_path", "filePath", "path", "notebook_path", "notebookPath", "destination", "source", "newPath", "oldPath"]) {
       if (typeof input[key] === "string") paths.push(input[key]);
     }
     if (paths.length === 0) return "Workspace write blocked: missing target path.";
@@ -95,20 +145,24 @@ export function check(tool, input, cwd, home = homedir()) {
       }
     } catch { return denied; }
   }
-  if (/^(bash|shell|powershell|pwsh|exec_command|process_start)$/.test(name)) {
+  if (shellTools.test(name)) {
     const command = input.command;
     if (typeof command !== "string") return "Workspace write blocked: missing command.";
     // Only an early check for explicit destinations. Do not treat token matching
     // as a parser for a shell, script, tool, or arbitrary subprocess.
-    const writes = /(^|[\s;&|])(?:mkdir|md|touch|cp|copy|mv|move|rm|del|ren|tee|install|new-item|set-content|add-content|out-file|copy-item|move-item|remove-item|expand-archive|git\s+clone|git\s+worktree\s+add)\b|(?:^|[^<])>|--output\b|(?:^|\s)-o\s/i;
-    if (writes.test(command)) {
-      if (protectedPath(join(workdir, '.guard-probe'), cwd, home)) return denied;
-      const tokens = command.match(/"[^"\r\n]*"|'[^'\r\n]*'|[^\s;&|<>"']+/g) ?? [];
-      for (const token of tokens) {
-        const path = token.replace(/^["']|["']$/g, "").replace(/^[^=]+=/, "");
-        if (/^(?:[a-z]:|[\\/]|~(?:[\\/]|$)|\.{1,2}[\\/]|%USERPROFILE%|\$\{?HOME\}?|\$env:USERPROFILE)/i.test(path)
-          && protectedPath(path, workdir, home)) return denied;
-      }
+    const writes = /(^|[\s;&|])(?:mkdir|md|touch|cp|copy|mv|move|rm|del|ren|tee|install|new-item|set-content|add-content|out-file|copy-item|move-item|remove-item|expand-archive|git\s+clone|git\s+worktree\s+add)\b/i;
+    const destinations = shellDestinations(command);
+    if (writes.test(command) || destinations.length) {
+      try {
+        const root = projectRoot(workdir);
+        if (dirname(root) === root || protectedPath(join(root, ".guard-probe"), cwd, home)) return denied;
+        for (const path of destinations) {
+          const target = expanded(path, home);
+          if (process.platform !== "win32" && /^[a-z]:|^\\\\/i.test(target)) return denied;
+          if (allowedDevices.has(normalized(target))) continue;
+          if (protectedPath(target, workdir, home) || !within(root, physical(resolve(workdir, target)))) return denied;
+        }
+      } catch { return denied; }
     }
   }
 }
