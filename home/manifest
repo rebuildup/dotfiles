@@ -41,3 +41,4 @@ vimfiles	vimfiles
 .pi/agent/extensions/workspace-guard.js	guard/pi.js
 .omp/agent/extensions/workspace-guard.js	guard/pi.js
 .omp/agent/AGENTS.md	instructions/pi.md
+.vibe/hooks.toml	guard/vibe.toml
