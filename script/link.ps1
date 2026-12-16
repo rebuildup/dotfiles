@@ -864,6 +864,20 @@ if (Test-Path -LiteralPath $snippetSource -PathType Container) {
     }
 }
 
+if ($Apply -and (Test-Path -LiteralPath (Join-Path $SourceRoot 'guard\agent-guard.mjs'))) {
+    $previousHome = $env:HOME
+    try {
+        $env:HOME = $HomeDir
+        & bun (Join-Path $RepoRoot 'script\claude-settings.ts') compose
+        if ($LASTEXITCODE -ne 0) { $failed++ }
+    }
+    catch {
+        Write-Host ("error      Claude settings: {0}" -f $_.Exception.Message)
+        $failed++
+    }
+    finally { $env:HOME = $previousHome }
+}
+
 if (-not $Apply) {
     Write-Host 'plan only; nothing was changed. Re-run with -Apply to link absent entries.'
     exit 0
