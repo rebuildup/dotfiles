@@ -63,7 +63,7 @@ function projectRoot(cwd) {
 const denied = "Workspace write blocked. Use the authorized project and its .tmp directory; do not write to drive roots, D:, Desktop, or the user home root.";
 export function check(tool, input, cwd, home = homedir()) {
   if (!input || typeof input !== "object") return;
-  const name = tool.toLowerCase();
+  const name = tool.toLowerCase().replace(/^file_system\./, "");
   const workdir = typeof input.workdir === "string" ? resolve(cwd, input.workdir) : cwd;
   const paths = [];
   if (/^(?:write|edit|multiedit|multi_edit|write_file|edit_file|create_file|delete_file|move_file|copy_file|rename)$/.test(name)) {
@@ -81,6 +81,7 @@ export function check(tool, input, cwd, home = homedir()) {
   if (paths.length) {
     try {
       const root = projectRoot(cwd);
+      if (dirname(root) === root || protectedPath(join(root, ".guard-probe"), cwd, home)) return denied;
       for (const path of paths) {
         const target = expanded(path, home);
         if (process.platform !== 'win32' && /^[a-z]:|^\\\\/i.test(target)) return denied;
@@ -88,7 +89,7 @@ export function check(tool, input, cwd, home = homedir()) {
       }
     } catch { return denied; }
   }
-  if (/^(bash|shell|powershell|exec_command)$/.test(name)) {
+  if (/^(bash|shell|powershell|exec_command|process_start)$/.test(name)) {
     const command = input.command;
     if (typeof command !== "string") return "Workspace write blocked: missing command.";
     // Only an early check for explicit destinations. Do not treat token matching
@@ -107,10 +108,15 @@ export function check(tool, input, cwd, home = homedir()) {
 }
 if (process.argv[2] === "--hook") {
   try {
-    const event = JSON.parse(await new Response(process.stdin).text());
-    if (event.hook_event_name !== "PreToolUse" || typeof event.tool_name !== "string" || typeof event.cwd !== "string") throw new Error("invalid hook event");
+    let raw = "";
+    for await (const chunk of process.stdin) raw += chunk.toString();
+    const event = JSON.parse(raw);
+    if (!["PreToolUse", "pre_tool"].includes(event.hook_event_name) || typeof event.tool_name !== "string" || typeof event.cwd !== "string") throw new Error("invalid hook event");
     const reason = check(event.tool_name, event.tool_input, event.cwd);
-    if (reason) { console.error(reason); process.exitCode = 2; }
+    if (reason) {
+      if (event.hook_event_name === "pre_tool") console.log(JSON.stringify({ decision: "deny", reason }));
+      else { console.error(reason); process.exitCode = 2; }
+    }
   } catch {
     console.error("Workspace write guard could not evaluate the tool call.");
     process.exitCode = 2;
