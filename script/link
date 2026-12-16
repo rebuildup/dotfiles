@@ -194,4 +194,8 @@ while IFS= read -r -d '' entry; do
   status=1
 done < <(sources)
 
+if [[ "$status" -eq 0 && -f "$source_root/guard/agent-guard.mjs" ]]; then
+  bun "$repo_root/script/agent-hooks.ts" compose || status=1
+fi
+
 exit "$status"
