@@ -868,6 +868,8 @@ if ($Apply -and (Test-Path -LiteralPath (Join-Path $SourceRoot 'guard\agent-guar
     $previousHome = $env:HOME
     try {
         $env:HOME = $HomeDir
+        & bun (Join-Path $RepoRoot 'script\agent-hooks.ts') compose
+        if ($LASTEXITCODE -ne 0) { $failed++ }
         & bun (Join-Path $RepoRoot 'script\claude-settings.ts') compose
         if ($LASTEXITCODE -ne 0) { $failed++ }
     }
