@@ -158,7 +158,7 @@ See [agent launcher](docs/agent-launcher.md). For example `agent list`, `agent c
 
 ## Workspace placement
 
-Personal placement defaults are maintained in [workspace-policy.md](home/config/workspace-policy.md) and linked into `~/.config/dotfiles/workspace-policy.md`. These are flexible preferences, not a sandbox or path allowlist. Agent-specific instruction entrypoints reference this shared policy rather than duplicate its content (ADR-0005); they are managed under `home/` as `~/.claude/CLAUDE.md`, `~/.codex/AGENTS.md`, `~/.config/opencode/AGENTS.md`, and `~/.pi/agent/AGENTS.md`.
+Personal placement defaults are maintained in [workspace-policy.md](home/config/workspace-policy.md) and linked into `~/.config/dotfiles/workspace-policy.md`. The placement rules are mandatory for agent work. The shared pre-tool guard under `home/guard/` is linked by the existing manifest for Codex, OpenCode, Pi and Oh My Pi; the Claude settings composer adds its PreToolUse registration. It is an early rejection layer, not filesystem containment. Existing unmanaged settings conflicts remain visible; Codex user hooks require review/trust before they run. Verify the actual tool call on each installed harness rather than assuming a link means enforcement. Agent-specific instruction entrypoints reference this shared policy rather than duplicate its content (ADR-0005); they are managed under `home/` as `~/.claude/CLAUDE.md`, `~/.codex/AGENTS.md`, `~/.config/opencode/AGENTS.md`, and `~/.pi/agent/AGENTS.md`.
 
 ## Agent configuration
 
@@ -239,8 +239,8 @@ symlinks, and guard rules read it directly, so ticket development must not
 switch its branch. Develop in a linked git worktree instead:
 
 ```bash
-git -C ~/.dotfiles worktree add ~/Desktop/dotfiles-<issue> -b <issue> release-0-2-0
-cd ~/Desktop/dotfiles-<issue>
+git -C ~/.dotfiles worktree add ~/.dotfiles/.tmp/worktrees/<issue> -b <issue> release-0-2-0
+cd ~/.dotfiles/.tmp/worktrees/<issue>
 ```
 
 Deployment entries (`script/link`, `script/bootstrap`, `script/link.ps1`,
