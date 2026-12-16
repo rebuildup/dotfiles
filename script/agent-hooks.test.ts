@@ -1,5 +1,35 @@
 import { test, expect } from "bun:test";
+import { readFileSync } from "node:fs";
 import { composeAgy, composeCodex, composeVibe } from "./agent-hooks";
+
+test("Codex Windows guard command uses cmd.exe environment expansion", () => {
+  const rule = JSON.parse(readFileSync(new URL("../home/guard/codex.json", import.meta.url), "utf8"));
+  expect(rule.hooks.PreToolUse[0].hooks[0].commandWindows).toBe(
+    'bun "%USERPROFILE%/.config/dotfiles/agent-guard.mjs" --hook',
+  );
+});
+
+test("Codex replaces the previous Windows guard while preserving unrelated hooks", () => {
+  const rule = JSON.parse(readFileSync(new URL("../home/guard/codex.json", import.meta.url), "utf8"));
+  const managed = rule.hooks.PreToolUse[0];
+  const previousGuard = {
+    ...managed.hooks[0],
+    commandWindows: 'bun "$env:USERPROFILE/.config/dotfiles/agent-guard.mjs" --hook',
+  };
+  const current = JSON.stringify({
+    hooks: {
+      PreToolUse: [{ ...managed, hooks: [previousGuard, { type: "command", command: "preserve" }] }],
+      SessionStart: [{ hooks: [{ command: "Herdr" }] }],
+    },
+  });
+  const result = composeCodex(current, JSON.stringify(rule));
+  const parsed = JSON.parse(result);
+  expect(parsed.hooks.PreToolUse).toHaveLength(2);
+  expect(parsed.hooks.PreToolUse[0].hooks).toEqual([{ type: "command", command: "preserve" }]);
+  expect(parsed.hooks.PreToolUse[1]).toEqual(managed);
+  expect(parsed.hooks.SessionStart).toEqual([{ hooks: [{ command: "Herdr" }] }]);
+  expect(result).toBe(composeCodex(result, JSON.stringify(rule)));
+});
 
 test("Codex keeps Herdr and other hook entries and appends guard exactly once", () => {
   const current = JSON.stringify({ hooks: { PreToolUse: [{ matcher: "Bash", hooks: [{ command: "existing" }] }], SessionStart: [{ hooks: [{ command: "Herdr" }] }] } });
