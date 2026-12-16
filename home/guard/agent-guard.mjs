@@ -106,19 +106,29 @@ export function check(tool, input, cwd, home = homedir()) {
     }
   }
 }
-if (process.argv[2] === "--hook") {
+if (process.argv[2] === "--hook" || process.argv[2] === "--agy") {
+  const agy = process.argv[2] === "--agy";
   try {
     let raw = "";
     for await (const chunk of process.stdin) raw += chunk.toString();
     const event = JSON.parse(raw);
-    if (!["PreToolUse", "pre_tool"].includes(event.hook_event_name) || typeof event.tool_name !== "string" || typeof event.cwd !== "string") throw new Error("invalid hook event");
-    const reason = check(event.tool_name, event.tool_input, event.cwd);
-    if (reason) {
-      if (event.hook_event_name === "pre_tool") console.log(JSON.stringify({ decision: "deny", reason }));
-      else { console.error(reason); process.exitCode = 2; }
+    if (agy) {
+      if (event.hookEventName !== "PreToolUse" || typeof event.cwd !== "string" || typeof event.toolCall?.name !== "string") throw new Error("invalid Antigravity hook event");
+      const args = event.toolCall.args;
+      const name = event.toolCall.name;
+      const reason = check(name === "run_command" ? "shell" : name, { ...args, path: args?.Path, command: args?.CommandLine }, event.cwd || homedir());
+      console.log(JSON.stringify(reason ? { decision: "deny", reason } : { decision: "allow" }));
+    } else {
+      if (!["PreToolUse", "pre_tool"].includes(event.hook_event_name) || typeof event.tool_name !== "string" || typeof event.cwd !== "string") throw new Error("invalid hook event");
+      const reason = check(event.tool_name, event.tool_input, event.cwd);
+      if (reason) {
+        if (event.hook_event_name === "pre_tool") console.log(JSON.stringify({ decision: "deny", reason }));
+        else { console.error(reason); process.exitCode = 2; }
+      }
     }
   } catch {
-    console.error("Workspace write guard could not evaluate the tool call.");
-    process.exitCode = 2;
+    const reason = "Workspace write guard could not evaluate the tool call.";
+    if (agy) console.log(JSON.stringify({ decision: "deny", reason }));
+    else { console.error(reason); process.exitCode = 2; }
   }
 }
