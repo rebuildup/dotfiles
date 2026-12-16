@@ -1,5 +1,5 @@
 import { test, expect } from "bun:test";
-import { composeCodex, composeVibe } from "./agent-hooks";
+import { composeAgy, composeCodex, composeVibe } from "./agent-hooks";
 
 test("Codex keeps Herdr and other hook entries and appends guard exactly once", () => {
   const current = JSON.stringify({ hooks: { PreToolUse: [{ matcher: "Bash", hooks: [{ command: "existing" }] }], SessionStart: [{ hooks: [{ command: "Herdr" }] }] } });
@@ -16,4 +16,12 @@ test("Vibe preserves existing TOML and appends guard exactly once", () => {
   const result = composeVibe(current, rule);
   expect(result.startsWith(current.trimEnd())).toBe(true);
   expect(composeVibe(result, rule)).toBe(result);
+});
+
+test("Antigravity keeps other named hooks and replaces only the managed rule", () => {
+  const existing = JSON.stringify({ other: { enabled: true } });
+  const rule = JSON.stringify({ "dotfiles-workspace-guard": { enabled: true } });
+  const result = composeAgy(existing, rule);
+  expect(JSON.parse(result).other.enabled).toBe(true);
+  expect(composeAgy(result, rule)).toBe(result);
 });
