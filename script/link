@@ -196,6 +196,9 @@ done < <(sources)
 
 if [[ "$status" -eq 0 && -f "$source_root/guard/agent-guard.mjs" ]]; then
   bun "$repo_root/script/agent-hooks.ts" compose || status=1
+  if [[ -f "$repo_root/agent-config/claude/settings.json" ]]; then
+    bun "$repo_root/script/claude-settings.ts" compose || status=1
+  fi
 fi
 
 exit "$status"
