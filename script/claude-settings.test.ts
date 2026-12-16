@@ -376,6 +376,7 @@ test("canonical pre-tool guard survives overlay composition without duplicating 
   p.guardPath = join(p.root, "agent-guard.mjs");
   compose(p);
   const hook = read(p.target).hooks.PreToolUse[0];
+  expect(hook.matcher).toContain("NotebookEdit");
   expect(hook.hooks[0].args).toEqual([p.guardPath, "--hook"]);
   expect(hook.hooks[0].onFailure).toBe("block");
   expect(plan(p).status).toBe("ok");

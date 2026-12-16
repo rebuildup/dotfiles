@@ -3,6 +3,7 @@
 #
 #   link.ps1            plan only: report what would happen, change nothing
 #   link.ps1 -Apply     create symlinks for entries whose target is absent
+#   link.ps1 -Apply -Only <manifest destination>...  apply only selected entries
 #
 # This is NOT a port of script/link. The bash script assumes a fresh HOME and
 # aborts on any conflict; a Windows machine that already has a .gitconfig,
@@ -28,7 +29,8 @@
 param(
     [switch]$Apply,
     [string]$HomeDir = $HOME,
-    [string]$RepoRoot = ''
+    [string]$RepoRoot = '',
+    [string[]]$Only = @()
 )
 
 Set-StrictMode -Version Latest
@@ -211,6 +213,23 @@ foreach ($entry in $entries) {
         }
     }
 }
+
+# A scoped apply uses the same validated manifest and linker, but limits the
+# transaction to explicitly named destinations. This lets an operator deploy
+# one owned unit without applying unrelated application configuration.
+$onlyPaths = @{}
+if ($Only.Count -gt 0) {
+    foreach ($selection in $Only) {
+        $normalized = $selection -replace '\\', '/'
+        if (-not (Test-SafeRelativePath $normalized) -or -not $seenDests.ContainsKey($normalized)) {
+            [Console]::Error.WriteLine("unknown or unsafe manifest destination in -Only: '$selection'")
+            exit 1
+        }
+        $onlyPaths[$normalized] = $true
+    }
+    $entries = @($entries | Where-Object { $onlyPaths.ContainsKey($_.Relative) })
+}
+$composeHooks = ($Only.Count -eq 0) -or $onlyPaths.ContainsKey('.config/dotfiles/agent-guard.mjs')
 
 # home/manifest.retired lists destinations managed by earlier manifest
 # revisions. Nothing here is linked; the map only proves that leftover
@@ -835,7 +854,7 @@ if ($Apply) {
 # without home/snippets/vscode untouched; a missing interpreter or a nonzero
 # result is an error in -Apply mode, never a silent skip.
 $snippetSource = Join-Path $SourceRoot 'snippets\vscode'
-if (Test-Path -LiteralPath $snippetSource -PathType Container) {
+if ($Only.Count -eq 0 -and (Test-Path -LiteralPath $snippetSource -PathType Container)) {
     $snippetPy = Join-Path $RepoRoot 'script\snippet-sync.py'
     $pythonCmd = Find-PythonCommand
     if (-not $pythonCmd) {
@@ -864,7 +883,20 @@ if (Test-Path -LiteralPath $snippetSource -PathType Container) {
     }
 }
 
-if ($Apply -and (Test-Path -LiteralPath (Join-Path $SourceRoot 'guard\agent-guard.mjs'))) {
+if ($Apply -and $composeHooks -and (Test-Path -LiteralPath (Join-Path $SourceRoot 'guard\agent-guard.mjs'))) {
+    $guardSource = Join-Path $SourceRoot 'guard\agent-guard.mjs'
+    $guardTarget = Join-Path $HomeDir '.config\dotfiles\agent-guard.mjs'
+    $guardReady = $false
+    try {
+        $guardReady = (Test-Path -LiteralPath $guardTarget -PathType Leaf) -and
+            ((Get-FileHash -LiteralPath $guardTarget -ErrorAction Stop).Hash -eq (Get-FileHash -LiteralPath $guardSource -ErrorAction Stop).Hash)
+    }
+    catch { $guardReady = $false }
+    if (-not $guardReady) {
+        Write-Host 'error      agent hooks: deployed shared guard is missing, unreadable, or differs from the source; hook configuration was not composed'
+        $failed++
+    }
+    else {
     $previousHome = $env:HOME
     try {
         $env:HOME = $HomeDir
@@ -878,6 +910,7 @@ if ($Apply -and (Test-Path -LiteralPath (Join-Path $SourceRoot 'guard\agent-guar
         $failed++
     }
     finally { $env:HOME = $previousHome }
+    }
 }
 
 if (-not $Apply) {

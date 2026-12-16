@@ -194,7 +194,7 @@ export function plan(paths: Paths): Plan {
   }
   const baseline = readJsonFile(paths.shared, "shared baseline");
   const guardPath = paths.guardPath;
-  const guard = { hooks: { PreToolUse: [{ matcher: "Write|Edit|MultiEdit|Bash|PowerShell", hooks: [{ type: "command", command: "bun", args: [guardPath, "--hook"], onFailure: "block", timeout: 5 }] }] } };
+  const guard = { hooks: { PreToolUse: [{ matcher: "Write|Edit|MultiEdit|NotebookEdit|Bash|PowerShell", hooks: [{ type: "command", command: "bun", args: [guardPath, "--hook"], onFailure: "block", timeout: 5 }] }] } };
   const shared = guardPath ? merge(baseline, guard as Json) : baseline;
   if (!isObj(shared)) throw new Error(`shared baseline must be a JSON object: ${paths.shared}`);
 

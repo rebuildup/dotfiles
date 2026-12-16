@@ -1,5 +1,5 @@
 #!/usr/bin/env bun
-import { constants, copyFileSync, lstatSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { constants, copyFileSync, lstatSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -24,6 +24,11 @@ export function composeAgy(current: string, desired: string): string {
   const live = JSON.parse(current);
   const rule = JSON.parse(desired);
   if (!live || typeof live !== "object" || Array.isArray(live)) throw new Error("Invalid Antigravity hooks configuration");
+  for (const [name, value] of Object.entries(rule)) {
+    if (Object.prototype.hasOwnProperty.call(live, name) && stable(live[name]) !== stable(value)) {
+      throw new Error(`Existing Antigravity hook ${name} differs from dotfiles`);
+    }
+  }
   const next = { ...live, ...rule };
   return stable(next) === stable(live) ? current : JSON.stringify(next, null, 2) + "\n";
 }
@@ -37,7 +42,11 @@ export function composeVibe(current: string, desired: string): string {
     if (existing.length === 1 && JSON.stringify(existing[0]) === JSON.stringify(rules.hooks[0])) return current;
     throw new Error("Existing Vibe workspace guard differs from dotfiles");
   }
-  const next = current.trimEnd() + (current.trim() ? "\n\n" : "") + desired;
+  const emptyHooks = /^([ \t]*)hooks[ \t]*=[ \t]*\[[ \t]*\][ \t]*(#.*)?$/m;
+  const base = emptyHooks.test(current)
+    ? current.replace(emptyHooks, (_line, indent: string, comment?: string) => comment ? `${indent}${comment}` : "")
+    : current;
+  const next = base.trimEnd() + (base.trim() ? "\n\n" : "") + desired;
   Bun.TOML.parse(next);
   return next;
 }
@@ -72,13 +81,24 @@ function main() {
     if (present && next === current) { console.log("ok      " + target.path); continue; }
     if (mode === "check") { console.error("drift   " + target.path); process.exitCode = 1; continue; }
     mkdirSync(dirname(target.path), { recursive: true });
-    if (present) {
-      mkdirSync(state, { recursive: true });
-      copyFileSync(target.path, join(state, target.rule + "." + Date.now() + "." + process.pid + ".bak"), constants.COPYFILE_EXCL);
-    }
     const tempPath = target.path + ".tmp-" + process.pid;
     writeFileSync(tempPath, next, { mode: 0o600, flag: "wx" });
-    renameSync(tempPath, target.path);
+    try {
+      if (present && readFileSync(target.path, "utf8") !== current) {
+        throw new Error("Hook settings changed during composition; refusing to replace the newer version");
+      }
+      if (present) {
+        mkdirSync(state, { recursive: true });
+        copyFileSync(target.path, join(state, target.rule + "." + Date.now() + "." + process.pid + ".bak"), constants.COPYFILE_EXCL);
+      }
+      if (present && readFileSync(target.path, "utf8") !== current) {
+        throw new Error("Hook settings changed before publish; backup was kept and the newer version was not replaced");
+      }
+      renameSync(tempPath, target.path);
+    } catch (error) {
+      try { rmSync(tempPath); } catch { }
+      throw error;
+    }
     console.log("write   " + target.path);
   }
 }

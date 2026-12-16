@@ -18,10 +18,19 @@ test("Vibe preserves existing TOML and appends guard exactly once", () => {
   expect(composeVibe(result, rule)).toBe(result);
 });
 
+test("Vibe replaces an empty static hooks array with the managed hook table", () => {
+  const rule = '[[hooks]]\nname = "guard"\ntype = "pre_tool"\ncommand = "guard"\n';
+  const result = composeVibe("hooks = []\n", rule);
+  expect(Bun.TOML.parse(result)).toEqual(Bun.TOML.parse(rule));
+  expect(composeVibe(result, rule)).toBe(result);
+});
+
 test("Antigravity keeps other named hooks and replaces only the managed rule", () => {
   const existing = JSON.stringify({ other: { enabled: true } });
   const rule = JSON.stringify({ "dotfiles-workspace-guard": { enabled: true } });
   const result = composeAgy(existing, rule);
   expect(JSON.parse(result).other.enabled).toBe(true);
   expect(composeAgy(result, rule)).toBe(result);
+  const conflict = JSON.stringify({ "dotfiles-workspace-guard": { enabled: false } });
+  expect(() => composeAgy(conflict, rule)).toThrow("differs from dotfiles");
 });

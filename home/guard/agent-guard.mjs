@@ -68,6 +68,8 @@ const denied = "Workspace write blocked. Use the authorized project and its .tmp
 const allowedDevices = new Set(["/dev/null", "/dev/stdout", "/dev/stderr"]);
 const shellTools = /^(?:bash|shell|powershell|pwsh|exec_command|process_start)$/;
 const writeCommand = /^(?:mkdir|md|touch|cp|copy|mv|move|rm|del|ren|tee|install|new-item|set-content|add-content|out-file|copy-item|move-item|remove-item|expand-archive|rmdir)$/i;
+const copyCommands = new Set(["cp", "copy", "copy-item"]);
+const moveCommands = new Set(["mv", "move", "move-item", "ren"]);
 function shellDestinations(command) {
   const compiler = /(?:^|\s)(?:gcc|cc|clang|clang\+\+|g\+\+|rustc|go|ld|zig)(?:\s|$)/.test(command);
   const tokens = command.match(/"[^"\r\n]*"|'[^'\r\n]*'|&&|\|\||\d*>>?|[;|\n]|[^\s;&|<>"']+/g) ?? [];
@@ -84,7 +86,31 @@ function shellDestinations(command) {
     const argv = words.slice(start);
     const first = (argv[0] ?? "").toLowerCase();
     const gitWrite = first === "git" && argv.some(token => /^(?:clone|worktree)$/.test(token));
-    if (writeCommand.test(first) || gitWrite) {
+    if (copyCommands.has(first)) {
+      let destination;
+      for (let index = 1; index < argv.length; index++) {
+        const option = argv[index].toLowerCase();
+        if (["-destination", "-dest", "--target-directory", "-t"].includes(option) && argv[index + 1]) {
+          destination = argv[index + 1];
+          break;
+        }
+        for (const prefix of ["-destination=", "--target-directory=", "-t="]) {
+          if (option.startsWith(prefix)) {
+            destination = argv[index].slice(prefix.length);
+            break;
+          }
+        }
+        if (destination) break;
+      }
+      if (!destination) destination = argv.slice(1).filter(word => !word.startsWith("-")).at(-1);
+      if (destination) targets.push(unquote(destination));
+    } else if (moveCommands.has(first)) {
+      for (const word of argv.slice(1)) {
+        const value = unquote(word);
+        if (!value || value.startsWith("-")) continue;
+        targets.push(value);
+      }
+    } else if ((writeCommand.test(first) && !copyCommands.has(first) && !moveCommands.has(first)) || gitWrite) {
       for (const word of argv.slice(1)) {
         const value = unquote(word);
         if (!value || value.startsWith("-")) continue;
@@ -118,7 +144,10 @@ export function check(tool, input, cwd, home = homedir()) {
   const workdir = typeof input.workdir === "string" ? resolve(cwd, input.workdir) : cwd;
   const paths = [];
   if (/^(?:write|edit|multiedit|multi_edit|notebookedit|notebook_edit|write_file|edit_file|create_file|delete_file|move_file|copy_file|rename)$/.test(name)) {
-    for (const key of ["file_path", "filePath", "path", "notebook_path", "notebookPath", "destination", "source", "newPath", "oldPath"]) {
+    const keys = name === "copy_file"
+      ? ["file_path", "filePath", "path", "notebook_path", "notebookPath", "destination", "newPath"]
+      : ["file_path", "filePath", "path", "notebook_path", "notebookPath", "destination", "source", "newPath", "oldPath"];
+    for (const key of keys) {
       if (typeof input[key] === "string") paths.push(input[key]);
     }
     if (paths.length === 0) return "Workspace write blocked: missing target path.";
@@ -154,7 +183,7 @@ export function check(tool, input, cwd, home = homedir()) {
     const destinations = shellDestinations(command);
     if (writes.test(command) || destinations.length) {
       try {
-        const root = projectRoot(workdir);
+        const root = projectRoot(cwd);
         if (dirname(root) === root || protectedPath(join(root, ".guard-probe"), cwd, home)) return denied;
         for (const path of destinations) {
           const target = expanded(path, home);
@@ -175,9 +204,9 @@ if (process.argv[2] === "--hook" || process.argv[2] === "--agy") {
     else { console.error(reason); process.exitCode = 2; }
   };
   try {
-    let raw = "";
-    for await (const chunk of process.stdin) raw += chunk.toString();
-    const event = JSON.parse(raw);
+    const chunks = [];
+    for await (const chunk of process.stdin) chunks.push(Buffer.from(chunk));
+    const event = JSON.parse(Buffer.concat(chunks).toString("utf8"));
     if (agy) {
       if (event.hookEventName !== "PreToolUse" || typeof event.cwd !== "string" || typeof event.toolCall?.name !== "string") throw new Error("invalid Antigravity hook event");
       const args = event.toolCall.args;

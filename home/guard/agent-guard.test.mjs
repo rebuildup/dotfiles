@@ -1,20 +1,30 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { execFileSync, spawnSync } from "node:child_process";
+import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, rmSync, symlinkSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
+import { tmpdir } from "node:os";
 import { fileURLToPath } from "node:url";
 import { check, protectedPath } from "./agent-guard.mjs";
+import { checkPiEvent } from "./pi.js";
 
 const guardPath = fileURLToPath(new URL("./agent-guard.mjs", import.meta.url));
 
 test("protected Windows paths, WSL mount and home", () => {
   const home = "C:\\Users\\example";
-  for (const path of ["C:\\junk.txt", "D:\\some\\file", "/mnt/d/file", "C:\\Users\\example\\junk.txt", "C:\\Users\\example\\Desktop\\file", "C:\\Users\\example\\OneDrive - School\\Desktop\\file", "/tmp/scratch.txt", "/private/tmp/scratch.txt", "/var/tmp/scratch.txt"]) {
+  for (const path of ["C:\\junk.txt", "D:\\some\\file", "/mnt/d/file", "C:\\Users\\example\\junk.txt", "C:\\Users\\example\\Desktop\\file", "C:\\Users\\example\\OneDrive - School\\Desktop\\file"]) {
     assert.equal(protectedPath(path, process.cwd(), home), true, path);
   }
+  assert.equal(protectedPath(join(tmpdir(), "scratch.txt"), process.cwd(), home), true);
   assert.equal(protectedPath("C:\\Users\\example\\work\\repo\\src\\file", process.cwd(), home), false);
-  assert.equal(protectedPath("/Users/example/.tmp/scratch.txt", process.cwd(), "/Users/example"), false);
+  if (process.platform === "win32") {
+    assert.equal(protectedPath("C:\\Users\\example\\work\\repo\\.tmp\\scratch.txt", process.cwd(), home), false);
+  } else {
+    for (const path of ["/tmp/scratch.txt", "/private/tmp/scratch.txt", "/var/tmp/scratch.txt"]) {
+      assert.equal(protectedPath(path, process.cwd(), home), true, path);
+    }
+    assert.equal(protectedPath("/Users/example/.tmp/scratch.txt", process.cwd(), "/Users/example"), false);
+  }
 });
 
 test("ordinary source and scratch writes; direct escape and patch targets", () => {
@@ -24,11 +34,13 @@ test("ordinary source and scratch writes; direct escape and patch targets", () =
   try {
     const home = join(root, "home");
     const repo = join(root, "repo");
+    const otherRepo = join(root, "other-repo");
     mkdirSync(home);
     mkdirSync(repo);
+    mkdirSync(otherRepo);
     mkdirSync(join(home, "Desktop"));
     // Keep fixture roots independent of the surrounding dotfiles worktree repo.
-    for (const dir of [home, repo]) execFileSync("git", ["init", "-q", dir], { stdio: "ignore", windowsHide: true });
+    for (const dir of [home, repo, otherRepo]) execFileSync("git", ["init", "-q", dir], { stdio: "ignore", windowsHide: true });
     assert.equal(check("Write", { file_path: "src/test.ts" }, repo, home), undefined);
     assert.equal(check("write", { filePath: ".tmp/runs/one/test.txt" }, repo, home), undefined);
     assert.ok(check("Edit", { file_path: "../outside" }, repo, home));
@@ -44,6 +56,14 @@ test("ordinary source and scratch writes; direct escape and patch targets", () =
     // Shell destinations must stay inside the project and avoid OS temp,
     // while read-only controls and benign redirections are not rejected.
     assert.ok(check("bash", { command: "touch ../outside.txt" }, repo, home));
+    assert.ok(check("bash", { command: "touch out.txt", workdir: otherRepo }, repo, home));
+    assert.ok(check("write", { file_path: "out.txt", workdir: otherRepo }, repo, home));
+    assert.equal(check("bash", { command: "cp ~/Desktop/report.txt ./report.txt" }, repo, home), undefined);
+    assert.equal(check("bash", { command: "cp -t src ~/Desktop/report.txt" }, repo, home), undefined);
+    assert.equal(check("pwsh", { command: 'Copy-Item -Path "$HOME\\Desktop\\report.txt" -Destination "src\\report.txt"' }, repo, home), undefined);
+    assert.equal(check("copy_file", { source: join(home, "Desktop", "report.txt"), destination: "src/report.txt" }, repo, home), undefined);
+    assert.ok(check("move_file", { source: join(home, "Desktop", "report.txt"), destination: "src/report.txt" }, repo, home));
+    assert.ok(check("bash", { command: "mv ~/Desktop/report.txt ./report.txt" }, repo, home));
     assert.ok(check("bash", { command: "echo hi > ../outside.txt" }, repo, home));
     assert.ok(check("bash", { command: "echo hi > \"../outside file.txt\"" }, repo, home));
     assert.ok(check("bash", { command: "mkdir ~/junk" }, repo, home));
@@ -118,4 +138,54 @@ test("hook CLI preserves exit 2 and supports DSH structured deny", () => {
   });
   assert.equal(allowed.status, 0);
   assert.equal(allowed.stdout.trim(), "");
+});
+
+test("hook CLI decodes split UTF-8 before evaluating paths", async () => {
+  const scratch = resolve(dirname(guardPath), "../..", ".tmp", "runs");
+  mkdirSync(scratch, { recursive: true });
+  const root = mkdtempSync(join(scratch, "agent-guard-utf8-"));
+  try {
+    const repo = join(root, "café-repo");
+    mkdirSync(repo);
+    execFileSync("git", ["init", "-q", repo], { stdio: "ignore", windowsHide: true });
+    const payload = Buffer.from(JSON.stringify({
+      hook_event_name: "PreToolUse",
+      cwd: repo,
+      tool_name: "Write",
+      tool_input: { file_path: join(repo, "allowed.txt") },
+    }), "utf8");
+    const accent = Buffer.from("café");
+    const first = payload.indexOf(accent);
+    const second = payload.indexOf(accent, first + accent.length);
+    assert.ok(second > first, "cwd and absolute target each contain a Unicode path segment");
+    const split = second + accent.indexOf(Buffer.from("é")) + 1;
+    const child = spawn(process.execPath, [guardPath, "--hook"], { windowsHide: true });
+    const stdout = [];
+    const stderr = [];
+    child.stdout.on("data", chunk => stdout.push(Buffer.from(chunk)));
+    child.stderr.on("data", chunk => stderr.push(Buffer.from(chunk)));
+    child.stdin.write(payload.subarray(0, split));
+    await new Promise(resolve => setTimeout(resolve, 25));
+    child.stdin.end(payload.subarray(split));
+    const status = await new Promise(resolve => child.on("close", resolve));
+    assert.equal(status, 0, Buffer.concat(stderr).toString("utf8"));
+    assert.equal(Buffer.concat(stdout).toString("utf8"), "");
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test("Pi adapts apply_patch payloads and checks nested rename destinations", () => {
+  const scratch = resolve(dirname(guardPath), "../..", ".tmp", "runs");
+  mkdirSync(scratch, { recursive: true });
+  const root = mkdtempSync(join(scratch, "agent-guard-pi-"));
+  try {
+    const repo = join(root, "repo");
+    mkdirSync(repo);
+    execFileSync("git", ["init", "-q", repo], { stdio: "ignore", windowsHide: true });
+    const allowed = { toolName: "edit", input: { input: "*** Begin Patch\n*** Add File: src/new.txt\n+hello\n*** End Patch\n" } };
+    const blocked = { toolName: "edit", input: { input: "*** Begin Patch\n*** Add File: ../outside.txt\n+hello\n*** End Patch\n" } };
+    assert.equal(checkPiEvent(check, allowed, repo), undefined);
+    assert.ok(checkPiEvent(check, blocked, repo));
+    assert.ok(checkPiEvent(check, { toolName: "edit", input: { path: "src/file.txt", edits: [{ rename: "../outside.txt" }] } }, repo));
+    assert.equal(checkPiEvent(check, { toolName: "edit", input: { path: "src/file.txt", edits: [{ rename: "src/renamed.txt" }] } }, repo), undefined);
+  } finally { rmSync(root, { recursive: true, force: true }); }
 });
