@@ -28,6 +28,9 @@ test("ordinary source and scratch writes; direct escape and patch targets", () =
     assert.ok(check("Bash", { command: "echo hi > \"D:\\test.txt\"" }, repo, home));
     assert.ok(check("shell", { command: "touch ~/Desktop/file" }, repo, home));
     assert.ok(check("bash", { command: "echo hi > ~/junk.txt" }, repo, home));
+    assert.ok(check("file_system.write_file", { path: "../outside" }, repo, home));
+    assert.ok(check("file_system.bash", { command: "touch ~/Desktop/file" }, repo, home));
+    assert.ok(check("Write", { file_path: "other/file" }, home, home));
     assert.equal(check("bash", { command: "git status" }, repo, home), undefined);
     assert.equal(check("bash", { command: "cat ~/Desktop/file" }, repo, home), undefined);
     if (process.platform !== "win32") {
