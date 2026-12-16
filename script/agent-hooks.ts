@@ -11,6 +11,11 @@ const payload = join(root, "home", "guard");
 export function composeCodex(current: string, desired: string): string {
   const live = JSON.parse(current) as Json;
   const rule = JSON.parse(desired) as Json;
+  if (!rule || typeof rule !== "object" || Array.isArray(rule) ||
+      !rule.hooks || typeof rule.hooks !== "object" || Array.isArray(rule.hooks) ||
+      !Array.isArray(rule.hooks.PreToolUse)) {
+    throw new Error("Invalid managed Codex hook rule");
+  }
   if (!live || typeof live !== "object" || Array.isArray(live) ||
       (live.hooks !== undefined && (!live.hooks || typeof live.hooks !== "object" || Array.isArray(live.hooks))) ||
       (live.hooks?.PreToolUse !== undefined && !Array.isArray(live.hooks.PreToolUse))) {
