@@ -35,3 +35,9 @@ AppData/Local/Programs/Vim/_vimrc	vim/windows-vimrc
 .vimrc	vim/posix-vimrc
 vimfiles	vimfiles
 .dsh	.dsh
+.config/dotfiles/agent-guard.mjs	guard/agent-guard.mjs
+.codex/hooks.json	guard/codex.json
+.config/opencode/plugins/workspace-guard.js	guard/opencode.js
+.pi/agent/extensions/workspace-guard.js	guard/pi.js
+.omp/agent/extensions/workspace-guard.js	guard/pi.js
+.omp/agent/AGENTS.md	instructions/pi.md
