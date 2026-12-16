@@ -10,10 +10,11 @@ const guardPath = fileURLToPath(new URL("./agent-guard.mjs", import.meta.url));
 
 test("protected Windows paths, WSL mount and home", () => {
   const home = "C:\\Users\\example";
-  for (const path of ["C:\\junk.txt", "D:\\some\\file", "/mnt/d/file", "C:\\Users\\example\\junk.txt", "C:\\Users\\example\\Desktop\\file", "C:\\Users\\example\\OneDrive - School\\Desktop\\file"]) {
+  for (const path of ["C:\\junk.txt", "D:\\some\\file", "/mnt/d/file", "C:\\Users\\example\\junk.txt", "C:\\Users\\example\\Desktop\\file", "C:\\Users\\example\\OneDrive - School\\Desktop\\file", "/tmp/scratch.txt", "/private/tmp/scratch.txt", "/var/tmp/scratch.txt"]) {
     assert.equal(protectedPath(path, process.cwd(), home), true, path);
   }
   assert.equal(protectedPath("C:\\Users\\example\\work\\repo\\src\\file", process.cwd(), home), false);
+  assert.equal(protectedPath("/Users/example/.tmp/scratch.txt", process.cwd(), "/Users/example"), false);
 });
 
 test("ordinary source and scratch writes; direct escape and patch targets", () => {
@@ -40,6 +41,25 @@ test("ordinary source and scratch writes; direct escape and patch targets", () =
     assert.ok(check("Write", { file_path: "other/file" }, home, home));
     assert.equal(check("bash", { command: "git status" }, repo, home), undefined);
     assert.equal(check("bash", { command: "cat ~/Desktop/file" }, repo, home), undefined);
+    // Shell destinations must stay inside the project and avoid OS temp,
+    // while read-only controls and benign redirections are not rejected.
+    assert.ok(check("bash", { command: "touch ../outside.txt" }, repo, home));
+    assert.ok(check("bash", { command: "echo hi > ../outside.txt" }, repo, home));
+    assert.ok(check("bash", { command: "echo hi > \"../outside file.txt\"" }, repo, home));
+    assert.ok(check("bash", { command: "mkdir ~/junk" }, repo, home));
+    assert.ok(check("bash", { command: "touch /tmp/guard-probe.txt" }, repo, home));
+    assert.ok(check("bash", { command: "echo hi > /tmp/guard-probe.txt" }, repo, home));
+    assert.ok(check("pwsh", { command: "Set-Content -Path $HOME/junk.txt -Value x" }, repo, home));
+    assert.ok(check("NotebookEdit", { notebook_path: "../outside.ipynb" }, repo, home));
+    assert.ok(check("NotebookEdit", { notebook_path: "/tmp/outside.ipynb" }, repo, home));
+    assert.equal(check("NotebookEdit", { notebook_path: "notebooks/demo.ipynb" }, repo, home), undefined);
+    assert.equal(check("shell", { command: "touch src/ok.txt" }, repo, home), undefined);
+    assert.equal(check("bash", { command: "echo hi > out.txt" }, repo, home), undefined);
+    assert.equal(check("bash", { command: "echo hi > /dev/null" }, repo, home), undefined);
+    assert.equal(check("bash", { command: "rg -o foo src/test.ts" }, repo, home), undefined);
+    assert.equal(check("bash", { command: "echo hi 2>&1" }, repo, home), undefined);
+    assert.equal(check("bash", { command: "go build -o bin/app ." }, repo, home), undefined);
+    assert.ok(check("bash", { command: "go build -o ../outside-app ." }, repo, home));
     // DSH tools: Windows pwsh shell and its str_replace_editor file tool.
     assert.ok(check("pwsh", { command: "Set-Content -Path $HOME/junk.txt -Value x" }, repo, home));
     assert.ok(check("pwsh", { command: "Write-Output x > C:\\junk.txt" }, repo, home));
