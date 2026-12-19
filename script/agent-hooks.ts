@@ -11,12 +11,47 @@ const payload = join(root, "home", "guard");
 export function composeCodex(current: string, desired: string): string {
   const live = JSON.parse(current) as Json;
   const rule = JSON.parse(desired) as Json;
+  if (!rule || typeof rule !== "object" || Array.isArray(rule) ||
+      !rule.hooks || typeof rule.hooks !== "object" || Array.isArray(rule.hooks) ||
+      !Array.isArray(rule.hooks.PreToolUse)) {
+    throw new Error("Invalid managed Codex hook rule");
+  }
   if (!live || typeof live !== "object" || Array.isArray(live) ||
       (live.hooks !== undefined && (!live.hooks || typeof live.hooks !== "object" || Array.isArray(live.hooks))) ||
       (live.hooks?.PreToolUse !== undefined && !Array.isArray(live.hooks.PreToolUse))) {
     throw new Error("Invalid Codex hooks configuration");
   }
-  const next = merge(live, rule);
+
+  const managedHooks = rule.hooks?.PreToolUse;
+  const managedEntry = Array.isArray(managedHooks) ? managedHooks[0] : undefined;
+  const managedEntryObject = managedEntry && typeof managedEntry === "object" && !Array.isArray(managedEntry)
+    ? managedEntry as Record<string, Json>
+    : undefined;
+  const managedEntryHooks = managedEntryObject?.hooks;
+  const managedHook = Array.isArray(managedEntryHooks) ? managedEntryHooks[0] : undefined;
+  if (!managedEntryObject || !managedHook || typeof managedHook !== "object" || Array.isArray(managedHook)) {
+    throw new Error("Invalid managed Codex hook rule");
+  }
+
+  const previousWindowsCommand = 'bun "$env:USERPROFILE/.config/dotfiles/agent-guard.mjs" --hook';
+  const previousHook: Json = { ...managedHook, commandWindows: previousWindowsCommand };
+  let base = live;
+  const preToolUse = live.hooks?.PreToolUse;
+  if (Array.isArray(preToolUse)) {
+    let migrated = false;
+    const entries = preToolUse.flatMap((entry): Json[] => {
+      if (!entry || typeof entry !== "object" || Array.isArray(entry) ||
+          entry.matcher !== managedEntryObject.matcher || !Array.isArray(entry.hooks)) return [entry];
+      const hooks = entry.hooks;
+      const remaining = hooks.filter((hook) => stable(hook) !== stable(previousHook));
+      if (remaining.length === hooks.length) return [entry];
+      migrated = true;
+      return remaining.length ? [{ ...entry, hooks: remaining }] : [];
+    });
+    if (migrated) base = { ...live, hooks: { ...live.hooks, PreToolUse: entries } };
+  }
+
+  const next = merge(base, rule);
   return stable(next) === stable(live) ? current : JSON.stringify(next, null, 2) + "\n";
 }
 
