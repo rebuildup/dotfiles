@@ -67,6 +67,16 @@
       "contract": "Agent Skills lifecycle link convention"
     },
     {
+      "path": "pv/generated/**",
+      "reason": "pv/generated/ is a flat archive of generated per-comp spec modules emitted by tools/analysis/convert-dump.ts; the NN- filename prefix is the ordering contract and grouping would break the generator's output layout.",
+      "contract": "generated spec module archive layout"
+    },
+    {
+      "path": "verification/**",
+      "reason": "verification/ holds captured render-evidence frame sets grouped per scenario; the flat per-scenario listing is the evidence layout consumed by diff/compare tooling.",
+      "contract": "verification evidence archive layout"
+    },
+    {
       "path": "docs/verification/**",
       "reason": "Verification capture directories group tool-generated evidence artifacts per scenario; the capture tooling layout is the contract.",
       "contract": "verification evidence generation contract"

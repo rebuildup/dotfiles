@@ -23,6 +23,7 @@ vim.opt.shadafile = "NONE"
 vim.opt.updatetime = 300
 vim.opt.signcolumn = "yes"
 vim.opt.lazyredraw = false
+vim.opt.exrc = true
 
 -- リーダーキー
 vim.g.mapleader = " "
