@@ -6,7 +6,7 @@ import {join, resolve} from 'node:path';
 import {randomUUID} from 'node:crypto';
 import {errnoCode,isOneOf,isPlainObject} from './agent/contract.ts';
 
-export type Device = {id:string; label:string; os:'linux'|'macos'|'windows'; instanceId:string; host:string; port:number; user:string; hostKey:string; session:string};
+export type Device = {id:string; label:string; os:'linux'|'macos'|'windows'; instanceId:string; host:string; port:number; user:string; hostKey:string; session:string; proxyJump?:string};
 type Profile = {id:string; label:string; target:string; session:string; enabled:boolean};
 type Owned = Record<string,{profileId:string; node:Device}>;
 const marker='# Managed by dotfiles devices; source: Infisical /devices\n';
@@ -18,8 +18,11 @@ export function validateNode(value:unknown):Device {
  if(!isPlainObject(value)) throw Error('device must contain only the documented connection fields');
  const n=value;
  const keys=['id','label','os','instanceId','host','port','user','hostKey','session'];
- if(Object.keys(n).some(k=>!keys.includes(k)) || keys.some(k=>!(k in n))) throw Error('device must contain only the documented connection fields');
+ const optional=['proxyJump'];
+ if(Object.keys(n).some(k=>!keys.includes(k)&&!optional.includes(k)) || keys.some(k=>!(k in n))) throw Error('device must contain only the documented connection fields');
  const{id,label,os,instanceId,host,port,user,hostKey,session}=n;
+ const proxyJump=n['proxyJump'];
+ if(proxyJump!==undefined&&proxyJump!==null&&(typeof proxyJump!=='string'||!idPattern.test(proxyJump))) throw Error('invalid SSH proxy jump alias');
  if(typeof id!=='string'||!idPattern.test(id)||typeof label!=='string'||!label.trim()||/[\x00-\x1f\x7f]/.test(label)) throw Error('invalid device id/label');
  if(!isOneOf(os,['linux','macos','windows'] as const)||typeof instanceId!=='string'|| !/^[a-zA-Z0-9-]{8,64}$/.test(instanceId)) throw Error('invalid OS/instance identity');
  if(typeof host!=='string'|| !/^[a-zA-Z0-9][a-zA-Z0-9.:-]*$/.test(host) || typeof port!=='number'||!Number.isInteger(port)||port<1||port>65535) throw Error('invalid SSH address');
@@ -27,7 +30,9 @@ export function validateNode(value:unknown):Device {
  if(typeof hostKey!=='string'||!/^ssh-ed25519 [A-Za-z0-9+/]{68}$/.test(hostKey)) throw Error('expected verified ed25519 public host key (no comment)');
  const key=Buffer.from(hostKey.split(' ')[1],'base64');
  if(key.length!==51||key.subarray(0,19).toString('hex')!=='0000000b7373682d6564323535313900000020') throw Error('invalid ed25519 host key');
- return{id,label,os,instanceId,host,port,user,hostKey,session};
+ const device:Device={id,label,os,instanceId,host,port,user,hostKey,session};
+ if(proxyJump!==undefined&&proxyJump!==null)device.proxyJump=proxyJump as string;
+ return device;
 }
 export function validateRegistry(values:unknown[]):Device[] {
  const nodes=values.map(validateNode); const ids=new Set(), destinations=new Set(), labels=new Set(); const keys=new Map();
@@ -63,6 +68,8 @@ export function replaceManagedInclude(text:string,home:string,windows=platform()
 // remote server over ssh -L streamlocal forwarding, which ClearAllForwardings
 // would otherwise strip. Host key verification still resolves through the same
 // HostKeyAlias entry, so no second trust decision is introduced.
+// ProxyJump is emitted before ProxyCommand: OpenSSH lets the later keyword
+// clear the earlier proxy setting, so the order is load-bearing.
 function sshBlock(n:Device,home:string,alias:string,forwarding:boolean){
  return `Host ${alias}
   HostName ${n.host}
@@ -78,8 +85,8 @@ function sshBlock(n:Device,home:string,alias:string,forwarding:boolean){
   UpdateHostKeys no
   ForwardAgent no
   ForwardX11 no
-${forwarding?'':'  ClearAllForwardings yes\n'}  ProxyCommand none
-  ProxyJump none
+${forwarding?'':'  ClearAllForwardings yes\n'}  ProxyJump ${n.proxyJump??'none'}
+  ProxyCommand none
   PermitLocalCommand no
   ControlMaster no
   ControlPath none

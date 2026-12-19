@@ -356,6 +356,11 @@ OS側のSSH/経路セットアップは `pc-setup` が所有する。
 `os` は `linux` / `macos` / `windows`。
 instance ID は Linux `/etc/machine-id`、macOS `IOPlatformUUID`、
 Windows `HKLM:\SOFTWARE\Microsoft\Cryptography` の `MachineGuid`。
+任意フィールド `proxyJump` に ssh config エイリアス（例:
+`"proxyJump": "device-windows"`）を指定すると、そのホスト経由で
+接続する。直接経路が使えない egress 環境向けの恒久的な経路指定であり、
+利用者の `~/.ssh/config` で上書きする運用は managed Include の
+first-match 規則と衝突するため使わない。
 ホスト鍵は ed25519 公開鍵の先頭2フィールド。未知のネットワークから取得した
 `ssh-keyscan` の結果だけを信頼しない。register は構文を検査して発行し、
 同期・接続時に実体を検査する。ノードごとに `DEVICE_<ID>` を shared secret として保存する。

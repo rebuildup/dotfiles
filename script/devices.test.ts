@@ -20,6 +20,15 @@ test('pins dedicated SSH identity and host key; never inherits proxy or agent fo
  expect(text).toContain('ProxyCommand none');
  expect(text).toContain('ForwardAgent no');
 });
+test('optional proxyJump is validated as a local alias and rendered into the SSH block',()=>{
+ for(const patch of [{proxyJump:'Device Win'},{proxyJump:'a b'},{proxyJump:'$(id)'},{proxyJump:'x\nProxyCommand evil'},{proxyJump:22}]) expect(()=>validateNode({...node,...patch})).toThrow();
+ const jumped=validateNode({...node,proxyJump:'device-windows'});
+ expect(jumped.proxyJump).toBe('device-windows');
+ const text=renderSSH([jumped],'/home/user');
+ expect(text).toContain('ProxyJump device-windows');
+ expect(text.indexOf('ProxyJump device-windows')).toBeLessThan(text.indexOf('ProxyCommand none'));
+ expect(renderSSH([validateNode(node)],'/home/user')).toContain('ProxyJump none');
+});
 test('Windows remote identity command reads the registry MachineGuid',()=>{
  expect(identityCommand('windows')).toContain('HKLM:\\SOFTWARE\\Microsoft\\Cryptography');
  expect(identityCommand('windows')).toContain('MachineGuid');
