@@ -514,8 +514,35 @@ function probeCatalog(env: NodeJS.ProcessEnv, contentDir: string, ruleFileCount:
     const probeRepo = join(probeRoot, "repo");
     mkdirSync(probeConfig, { recursive: true });
     mkdirSync(probeRepo, { recursive: true });
-    const init = run("git", ["init", "-q"], env, probeRepo);
+    // Inherited repo-selection variables would redirect the probe's git
+    // commands (and guard's own git reads) at another repository — guard-sync
+    // can run inside a pre-commit hook environment where GIT_DIR /
+    // GIT_INDEX_FILE point at the audited repository. `current_dir` alone
+    // does not override them, so scrub them for every probe command.
+    const probeEnv: NodeJS.ProcessEnv = { ...env };
+    for (const key of [
+      "GIT_DIR",
+      "GIT_WORK_TREE",
+      "GIT_INDEX_FILE",
+      "GIT_OBJECT_DIRECTORY",
+      "GIT_COMMON_DIR",
+    ]) {
+      delete probeEnv[key];
+    }
+
+    const init = run("git", ["init", "-q"], probeEnv, probeRepo);
     if (init.code !== 0) throw new Error(`probe repo init failed: ${init.stderr.trim()}`);
+
+    // The probe repo must satisfy guard's repository ignore contracts
+    // (AG-TMP-001 requires a tracked `.gitignore` with a `.tmp/` rule,
+    // AG-SEC-001 the `.env` rule): guard 0.1.4 audits these fail-closed on
+    // every repository, and an empty throwaway repo would be rejected for
+    // its missing contract file rather than probed for catalog validity.
+    // This provisions the contract; it does not weaken any rule.
+    const probeGitignore = join(probeRepo, ".gitignore");
+    writeFileSync(probeGitignore, ".tmp/\n.env\n");
+    const add = run("git", ["add", ".gitignore"], probeEnv, probeRepo);
+    if (add.code !== 0) throw new Error(`probe repo .gitignore staging failed: ${add.stderr.trim()}`);
 
     const writeProbe = (minRules: number) => {
       writeJsonAtomic(join(probeConfig, CONFIG_FILE), {
@@ -526,7 +553,7 @@ function probeCatalog(env: NodeJS.ProcessEnv, contentDir: string, ruleFileCount:
         required: [{ path: contentDir, min_rules: minRules }],
       });
     };
-    const probeEnv = { ...env, GUARD_CONFIG_DIR: probeConfig };
+    probeEnv.GUARD_CONFIG_DIR = probeConfig;
 
     writeProbe(ruleFileCount);
     const pass = run("guard", ["check"], probeEnv, probeRepo);
