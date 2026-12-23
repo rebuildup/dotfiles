@@ -11,6 +11,14 @@
 set -euo pipefail
 
 secret_name="${1:?usage: infisical-key.sh SECRET_NAME}"
+# Old OMP custom-profile files can outlive the router entry. Do not let
+# the provider-specific key bridge resurrect canceled or pending routes.
+case "$secret_name" in
+  LOGFARE_API_KEY|MINIMAX_API_KEY|MINIMAX_M_PLAN_KEY|MINIMAX_TOKEN_PLAN_KEY|MISTRAL_API_KEY|OPENCODE_API_KEY)
+    printf 'infisical-key.sh: provider credential disabled for OMP\n' >&2
+    exit 1
+    ;;
+esac
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd -P)"
 # shellcheck source=config/infisical.sh
 source "$repo_root/config/infisical.sh"

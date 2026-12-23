@@ -2299,6 +2299,16 @@ export async function resumeTaskAttempt(
   if (attempt.status === "completed") {
     throw new ContractError("state", `task '${taskId}' already completed`);
   }
+  // A historical worker is not authorization to send another prompt. Preserve
+  // its task/session state, but refuse removed routes/models before any runtime
+  // probe, restart, journal mutation or prompt submission.
+  const routeId = formatRouteId(attempt.route);
+  const route = config.routes[routeId];
+  const provider = route && config.providers[route.provider];
+  if (!route || !provider || !config.harnesses[route.harness] ||
+      !(route.models ?? provider.models ?? []).includes(attempt.model)) {
+    throw new ContractError("identity", `task '${taskId}' cannot resume: route/model no longer configured (${routeId}/${attempt.model})`);
+  }
   const runtime = attemptRuntime(attempt);
   const adapter = runtimeAdapter(runtime);
   let resumeHandle = workerHandleOf(attempt);

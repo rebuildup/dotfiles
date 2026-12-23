@@ -20,6 +20,7 @@ import {
   captureWorkspaceBaseline,
   runTaskToCompletion,
   reconcileTaskEffects,
+  resumeTaskAttempt,
   gitOperationInProgress,
   taskWorkerName,
 } from "./agent/task.ts";
@@ -960,5 +961,20 @@ describe("taskWorkerName (dotfiles#283)", () => {
     expect(a).toContain("10c4f02c");
     expect(b).toContain("abcdef12");
     expect(a).not.toBe(b);
+  });
+});
+
+describe("resume route retirement", () => {
+  it("refuses prior attempts on retired routes before contacting runtime, preserving state", async () => {
+    const taskId = "retired-resume-" + randomUUID();
+    const attempt = { id: "a1", taskId, route: { harness: "omp", provider: "mistral" }, model: "zai-glm-5-3-flash", attemptNumber: 1, startedAt: new Date().toISOString(), status: "running" as const, generation: 1 };
+    const state = { descriptor: { id: taskId, class: "simple" as const, route: "omp.mistral", model: attempt.model, prompt: "old", acceptanceCriteria: [] }, history: [attempt], currentAttempt: attempt };
+    saveTaskState(taskId, state);
+    try {
+      await expect(resumeTaskAttempt({ ...MOCK_CONFIG, routes: {} }, taskId, "continue")).rejects.toThrow(/route\/model no longer configured/);
+      expect(loadTaskState(taskId)).toEqual(state);
+    } finally {
+      rmSync(join(agentStateDir(), "tasks", taskId + ".json"), { force: true });
+    }
   });
 });
