@@ -118,6 +118,8 @@ export interface RouteCatalogEntry {
 
 export interface Catalog {
   path: string;
+  /** Exact configured routes; historical evidence cannot resurrect a removed route. */
+  configuredRoutes?: string[];
   providers: Record<string, ProviderCatalogEntry>;
   routes: Record<string, RouteCatalogEntry>;
 }
@@ -511,7 +513,7 @@ export function loadCatalog(configFile?: string): Catalog {
     );
   }
 
-  return { path, providers, routes };
+  return { path, providers, routes, configuredRoutes: Object.keys(routesSection) };
 }
 
 // ---------------------------------------------------------------------------

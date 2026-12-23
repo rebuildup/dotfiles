@@ -10,3 +10,4 @@ script/snippet-edit.test.ts
 script/agent.catalog.test.ts
 script/agent.fallback-exec.test.ts
 script/ocr-key.test.ts
+script/agent.recommend.test.ts

@@ -2025,7 +2025,7 @@ test(
     const links = join(fixture.tmp, "links");
     const env = { AGENT_BIN_DIR: links };
 
-    const listed = fixture.run(["shortcuts"], { env, config: RETIRED_CONFIG });
+    const listed = fixture.run(["shortcuts"], { env, config: REAL_CONFIG });
     check(listed.exitCode === 0, listed.stderr.toString());
     const listedOut = listed.stdout.toString();
     for (const name of REAL_SHORTCUTS) {
@@ -2034,7 +2034,7 @@ test(
     check(!listedOut.includes("claude-zen"), "non-route must not be listed");
     check(listedOut.includes("missing"), listedOut);
 
-    const checked = fixture.run(["shortcuts", "check"], { env, config: RETIRED_CONFIG });
+    const checked = fixture.run(["shortcuts", "check"], { env, config: REAL_CONFIG });
     check(checked.exitCode === 1, "check must fail before create");
 
     // a native harness entry in the same directory is never touched
@@ -2042,7 +2042,7 @@ test(
     const native = join(links, "claude");
     symlinkSync("/bin/ls", native);
 
-    const created = fixture.run(["shortcuts", "create"], { env, config: RETIRED_CONFIG });
+    const created = fixture.run(["shortcuts", "create"], { env, config: REAL_CONFIG });
     check(created.exitCode === 0, created.stderr.toString());
     check(
       lstatSync(native).isSymbolicLink() && realpathSync(native) === realpathSync("/bin/ls"),
@@ -2056,24 +2056,24 @@ test(
     check(!existsSync(join(links, "claude-zen")), "non-route shortcut must not be created");
 
     // re-running is safe (idempotent)
-    const createdAgain = fixture.run(["shortcuts", "create"], { env, config: RETIRED_CONFIG });
+    const createdAgain = fixture.run(["shortcuts", "create"], { env, config: REAL_CONFIG });
     check(createdAgain.exitCode === 0, createdAgain.stderr.toString());
     check(createdAgain.stdout.toString().includes("0 created"), createdAgain.stdout.toString());
-    const checkedAgain = fixture.run(["shortcuts", "check"], { env, config: RETIRED_CONFIG });
+    const checkedAgain = fixture.run(["shortcuts", "check"], { env, config: REAL_CONFIG });
     check(checkedAgain.exitCode === 0, checkedAgain.stderr.toString());
 
     // an unmanaged file is never overwritten
     const victim = join(links, "omp-openrouter");
     unlinkSync(victim);
     writeFileSync(victim, "not ours\n");
-    const conflicting = fixture.run(["shortcuts", "create"], { env, config: RETIRED_CONFIG });
+    const conflicting = fixture.run(["shortcuts", "create"], { env, config: REAL_CONFIG });
     check(conflicting.exitCode === 1, conflicting.stderr.toString());
     check(
       conflicting.stderr.toString().includes("refusing to overwrite"),
       conflicting.stderr.toString(),
     );
     check(readFileSync(victim, "utf8") === "not ours\n", "conflicting file must be untouched");
-    const checkedConflict = fixture.run(["shortcuts", "check"], { env, config: RETIRED_CONFIG });
+    const checkedConflict = fixture.run(["shortcuts", "check"], { env, config: REAL_CONFIG });
     check(checkedConflict.exitCode === 1, "check must fail on a conflict");
 
     // remove takes back only what the launcher owns
@@ -2081,7 +2081,7 @@ test(
     const foreign = join(links, "opencode-deepseek");
     unlinkSync(foreign);
     symlinkSync("/bin/ls", foreign);
-    const removed = fixture.run(["shortcuts", "remove"], { env, config: RETIRED_CONFIG });
+    const removed = fixture.run(["shortcuts", "remove"], { env, config: REAL_CONFIG });
     check(removed.exitCode === 0, removed.stderr.toString());
     check(
       lstatSync(foreign).isSymbolicLink() && realpathSync(foreign) === realpathSync("/bin/ls"),
@@ -2094,10 +2094,10 @@ test(
       }
       check(!existsSync(join(links, name)), `${name} must be removed`);
     }
-    const checkedAfterRemove = fixture.run(["shortcuts", "check"], { env, config: RETIRED_CONFIG });
+    const checkedAfterRemove = fixture.run(["shortcuts", "check"], { env, config: REAL_CONFIG });
     check(checkedAfterRemove.exitCode === 1, "check must fail after remove");
 
-    const frobnicated = fixture.run(["shortcuts", "frobnicate"], { env, config: RETIRED_CONFIG });
+    const frobnicated = fixture.run(["shortcuts", "frobnicate"], { env, config: REAL_CONFIG });
     check(frobnicated.exitCode === 2, frobnicated.stderr.toString());
   }),
 );
