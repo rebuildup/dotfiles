@@ -18,6 +18,7 @@ import { ContractError, isUsable } from "./agent/contract";
 
 const REPO = dirname(dirname(realpathSync(import.meta.path)));
 const REAL_CONFIG = join(REPO, "config", "agents.toml");
+const RETIRED_CONFIG = join(REPO, "script", "test-fixtures", "contract", "retired-routes.toml");
 
 /** Reference clock for freshness checks, anchored just after the freshest
  * committed e2e evidence (set in beforeAll once the catalog is loaded).
@@ -69,7 +70,7 @@ function configWith(catalogToml: string): string {
 
 describe("loadCatalog: real config", () => {
   beforeAll(() => {
-    catalog = loadCatalog(REAL_CONFIG);
+    catalog = loadCatalog(RETIRED_CONFIG);
     let freshest = 0;
     for (const route of Object.values(catalog.routes)) {
       for (const attested of [route.e2e, route.restriction]) {
@@ -90,7 +91,7 @@ describe("loadCatalog: real config", () => {
     expect(Object.keys(fresh.providers).length).toBeGreaterThan(0);
   });
 
-  test("loads every catalogued provider and route", () => {
+  test("historical fixture loads every catalogued provider and route", () => {
     expect(Object.keys(catalog.providers).sort()).toEqual([
       "deepseek",
       "gemini",
@@ -124,6 +125,14 @@ describe("loadCatalog: real config", () => {
       "opencode.ovhcloud",
       "opencode.requesty",
     ]);
+  });
+
+  test("active production catalog excludes retired and pending providers", () => {
+    const current = loadCatalog(REAL_CONFIG);
+    for (const provider of ["minimax", "mistral", "opencode-go", "logfare", "zen"]) {
+      expect(current.providers[provider]).toBeUndefined();
+      expect(Object.keys(current.routes).some((route) => route.endsWith("." + provider))).toBe(false);
+    }
   });
 
   test("free-tier providers are catalogued as free with a shared scope", () => {

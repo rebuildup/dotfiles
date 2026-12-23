@@ -1,20 +1,12 @@
 {
-  "provider": "minimax",
-  "model": "MiniMax-M3.1-Flash",
-  "providers": {
-    "minimax": {
-      "api_key_cmd": "ocr-key minimax"
-    }
-  },
+  "provider": "disabled",
+  "model": "disabled",
   "custom_providers": {
-    "opencode-go": {
-      "url": "https://opencode.ai/inference/go/v1",
+    "disabled": {
+      "url": "https://disabled.invalid",
       "protocol": "openai",
-      "model": "mimo-v2.6-flash",
-      "api_key_cmd": "ocr-key opencode-go",
-      "extra_headers": {
-        "x-opencode-session": "{ocr_session_key}"
-      }
+      "model": "disabled",
+      "api_key_cmd": "ocr-key disabled"
     }
   }
 }

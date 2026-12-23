@@ -36,6 +36,7 @@ import {
 const REPO = dirname(dirname(realpathSync(import.meta.path)));
 const LAUNCHER = join(REPO, "script", "agent.ts");
 const REAL_CONFIG = join(REPO, "config", "agents.toml");
+const RETIRED_CONFIG = join(REPO, "script", "test-fixtures", "contract", "retired-routes.toml");
 const OMP_GUARD = realpathSync(join(REPO, "script", "omp", "destructive-guard.ts"));
 const OMP_OVERLAY = realpathSync(join(REPO, "script", "omp", "worker-overlay.yml"));
 const OMP_WORKER_ARGV = [
@@ -61,7 +62,7 @@ const REAL_SHORTCUTS = Object.keys(
   })
   .sort();
 
-const HARNESSES = ["claude", "opencode", "omp", "dsh", "vibe"];
+const HARNESSES = ["claude", "opencode", "omp", "dsh", "vibe", "devin", "codex"];
 
 const FAKE_HARNESS = `#!/usr/bin/env bash
 set -euo pipefail
@@ -491,6 +492,29 @@ interface OcProviderBlock {
 
 
 describePosix("agent launcher mock suite (POSIX stubs)", () => {
+test("production rejects retired and unverified routes before launch", withFixture((fixture) => {
+  const list = fixture.run(["shortcuts"], { config: REAL_CONFIG });
+  check(list.exitCode === 0, list.stderr.toString());
+  for (const provider of ["minimax", "mistral", "opencode-go", "logfare", "zen"]) {
+    check(!list.stdout.toString().includes("-" + provider), provider);
+    const models = fixture.run(["models", provider], { config: REAL_CONFIG });
+    check(models.exitCode === 2, provider);
+    for (const harness of ["claude", "opencode", "omp"]) {
+      const result = fixture.run([harness, provider], { config: REAL_CONFIG });
+      check(result.exitCode !== 0, provider);
+      check(!existsSync(fixture.marker) && !existsSync(fixture.out), provider);
+    }
+  }
+  for (const harness of ["devin", "codex", "vibe"]) {
+    const result = fixture.run([harness], { config: REAL_CONFIG });
+    check(result.exitCode === 0, result.stderr.toString());
+    check(!existsSync(fixture.marker), harness);
+  }
+  const result = fixture.run(["claude", "deepseek"], { config: REAL_CONFIG, env: { DEEPSEEK_API_KEY: "fixture-deepseek", LOGFARE_API_KEY: "fixture-retired" } });
+  check(result.exitCode === 0, result.stderr.toString());
+  check(!("LOGFARE_API_KEY" in fixture.child()[1]), "retired secret leaked");
+}));
+
 test(
   "test_config_valid",
   withFixture((fixture) => {
@@ -623,7 +647,7 @@ test(
 test(
   "test_list",
   withFixture((fixture) => {
-    const result = fixture.run(["list"], { config: REAL_CONFIG });
+    const result = fixture.run(["list"], { config: RETIRED_CONFIG });
     check(result.exitCode === 0, result.stderr.toString());
     const stdout = result.stdout.toString();
     for (const route of [
@@ -683,7 +707,7 @@ test(
 test(
   "test_models",
   withFixture((fixture) => {
-    let result = fixture.run(["models", "deepseek"], { config: REAL_CONFIG });
+    let result = fixture.run(["models", "deepseek"], { config: RETIRED_CONFIG });
     check(result.exitCode === 0, result.stderr.toString());
     const stdout = result.stdout.toString();
     check(stdout.includes("DEEPSEEK_API_KEY"), stdout);
@@ -691,11 +715,11 @@ test(
     check(stdout.includes("https://api.deepseek.com/anthropic"), stdout);
     check(stdout.includes("routes:"), stdout);
 
-    result = fixture.run(["models", "zen"], { config: REAL_CONFIG });
+    result = fixture.run(["models", "zen"], { config: RETIRED_CONFIG });
     check(result.exitCode === 0, result.stderr.toString());
     check(result.stdout.toString().includes("opencode/mimo-v2.6-flash-free"), result.stdout.toString());
 
-    result = fixture.run(["models", "opencode-go"], { config: REAL_CONFIG });
+    result = fixture.run(["models", "opencode-go"], { config: RETIRED_CONFIG });
     check(result.exitCode === 0, result.stderr.toString());
     const goStdout = result.stdout.toString();
     check(goStdout.includes("OPENCODE_API_KEY"), goStdout);
@@ -709,11 +733,11 @@ test(
     check(goStdout.includes("deepseek-v4.1-flash"), goStdout);
     check(goStdout.includes("mimo-v2.6-flash"), goStdout);
 
-    result = fixture.run(["models", "nope"], { config: REAL_CONFIG });
+    result = fixture.run(["models", "nope"], { config: RETIRED_CONFIG });
     check(result.exitCode === 2, "unknown provider must exit 2");
     check(result.stderr.toString().includes("unknown provider"), result.stderr.toString());
 
-    result = fixture.run(["models", "logfare"], { config: REAL_CONFIG });
+    result = fixture.run(["models", "logfare"], { config: RETIRED_CONFIG });
     check(result.exitCode === 0, result.stderr.toString());
     const logfareStdout = result.stdout.toString();
     check(logfareStdout.includes("https://logfare.ai/v1"), logfareStdout);
@@ -748,7 +772,7 @@ test(
       [["claude", "openrouter", "--model"], "requires a value"],
     ];
     for (const [args, needle] of cases) {
-      const result = fixture.run(args, { config: REAL_CONFIG });
+      const result = fixture.run(args, { config: RETIRED_CONFIG });
       check(
         result.exitCode === 2,
         `${args.join(" ")} -> ${result.exitCode}: ${result.stderr.toString()}`,
@@ -789,7 +813,7 @@ test(
     // claude.minimax inherits the provider default (M3.1-Flash);
     // opencode.minimax keeps MiniMax-M3 as a route-level override because
     // Formal M3.1 ID has not yet been verified with this OpenCode route.
-    const result = fixture.run(["claude", "minimax"], { config: REAL_CONFIG });
+    const result = fixture.run(["claude", "minimax"], { config: RETIRED_CONFIG });
     check(result.exitCode === 0, result.stderr.toString());
     const [argv, env] = fixture.child();
     check(argv.length === 0, `argv ${JSON.stringify(argv)}`);
@@ -823,7 +847,7 @@ test(
     // explicitly selectable on every minimax route, even where it is no
     // longer the default)
     const result2 = fixture.run(["claude", "minimax", "--model", "MiniMax-M3"], {
-      config: REAL_CONFIG,
+      config: RETIRED_CONFIG,
     });
     check(result2.exitCode === 0, result2.stderr.toString());
     const [, env2] = fixture.child();
@@ -831,14 +855,14 @@ test(
 
     // ids outside the model list still fail closed
     const result3 = fixture.run(["claude", "minimax", "--model", "MiniMax-not-a-model"], {
-      config: REAL_CONFIG,
+      config: RETIRED_CONFIG,
     });
     check(result3.exitCode === 2, "unknown minimax model must exit 2");
     check(result3.stderr.toString().includes("unknown model"), result3.stderr.toString());
 
     // opencode.minimax keeps MiniMax-M3 as a route-level default because
     // The formal MiniMax-M3.1-Flash id is not yet validated on this OpenCode route
-    const oc = fixture.run(["opencode", "minimax"], { config: REAL_CONFIG });
+    const oc = fixture.run(["opencode", "minimax"], { config: RETIRED_CONFIG });
     check(oc.exitCode === 0, oc.stderr.toString());
     const [, envOc] = fixture.child();
     const content = envOc["OPENCODE_CONFIG_CONTENT"];
@@ -853,7 +877,7 @@ test(
     // as selectable while silently falling back to zen).
     const ocReject = fixture.run(
       ["opencode", "minimax", "--model", "MiniMax-M3.1-Flash"],
-      { config: REAL_CONFIG },
+      { config: RETIRED_CONFIG },
     );
     check(ocReject.exitCode === 2, `M3.1 must exit 2 on opencode.minimax, got ${ocReject.exitCode}`);
     check(
@@ -867,7 +891,7 @@ test(
 
     // opencode.minimax still accepts explicit MiniMax-M3 (the verified id)
     const ocM3 = fixture.run(["opencode", "minimax", "--model", "MiniMax-M3"], {
-      config: REAL_CONFIG,
+      config: RETIRED_CONFIG,
     });
     check(ocM3.exitCode === 0, ocM3.stderr.toString());
     const [, envOcM3] = fixture.child();
@@ -875,7 +899,7 @@ test(
     check(parsedM3.model === "minimax/MiniMax-M3", JSON.stringify(parsedM3));
 
     // omp.minimax inherits the provider default (M3.1-Flash)
-    const omp = fixture.run(["omp", "minimax"], { config: REAL_CONFIG });
+    const omp = fixture.run(["omp", "minimax"], { config: RETIRED_CONFIG });
     check(omp.exitCode === 0, omp.stderr.toString());
     const [argvOmp, envOmp] = fixture.child();
     expect(argvOmp, JSON.stringify(argvOmp)).toEqual([
@@ -895,7 +919,7 @@ test(
     // claude.openrouter-free: the provider default applies and every model
     // role maps to it. The credential is the SAME OpenRouter secret as the
     // paid provider (no new Infisical secret was created for the free slice).
-    const result = fixture.run(["claude", "openrouter-free"], { config: REAL_CONFIG });
+    const result = fixture.run(["claude", "openrouter-free"], { config: RETIRED_CONFIG });
     check(result.exitCode === 0, result.stderr.toString());
     const [argv, env] = fixture.child();
     check(argv.length === 0, `argv ${JSON.stringify(argv)}`);
@@ -923,7 +947,7 @@ test(
     // the free route must fail closed before any process starts. This is the
     // regression test for "no implicit fallback to the paid openrouter route".
     const paid = fixture.run(["claude", "openrouter-free", "--model", "z-ai/glm-5.3-flash"], {
-      config: REAL_CONFIG,
+      config: RETIRED_CONFIG,
     });
     check(paid.exitCode === 2, `paid model on free route must exit 2, got ${paid.exitCode}`);
     check(
@@ -934,7 +958,7 @@ test(
 
     // opencode.openrouter-free: OpenCode addresses OpenRouter natively as
     // provider id `openrouter`, so the model id keeps that prefix.
-    const oc = fixture.run(["opencode", "openrouter-free"], { config: REAL_CONFIG });
+    const oc = fixture.run(["opencode", "openrouter-free"], { config: RETIRED_CONFIG });
     check(oc.exitCode === 0, oc.stderr.toString());
     const [, envOc] = fixture.child();
     const parsed = JSON.parse(envOc["OPENCODE_CONFIG_CONTENT"] as string);
@@ -946,7 +970,7 @@ test(
 
     // omp.openrouter-free: OMP knows OpenRouter as provider id `openrouter`
     // (route key `openrouter-free` is launcher-side routing only).
-    const omp = fixture.run(["omp", "openrouter-free"], { config: REAL_CONFIG });
+    const omp = fixture.run(["omp", "openrouter-free"], { config: RETIRED_CONFIG });
     check(omp.exitCode === 0, omp.stderr.toString());
     const [argvOmp, envOmp] = fixture.child();
     expect(argvOmp, JSON.stringify(argvOmp)).toEqual([
@@ -965,7 +989,7 @@ test(
       ["omp", "openrouter-free"],
     ] as Array<[string, string]>) {
       const rejected = fixture.run([harness, provider, "--model", "z-ai/glm-5.3"], {
-        config: REAL_CONFIG,
+        config: RETIRED_CONFIG,
       });
       check(rejected.exitCode === 2, `${harness} free route must reject z-ai/glm-5.3 (paid)`);
     }
@@ -976,7 +1000,7 @@ test(
     for (const harness of ["claude", "opencode", "omp"]) {
       const rejected = fixture.run(
         [harness, "openrouter-free", "--model", "nvidia/nemotron-3.5-super-vl:free"],
-        { config: REAL_CONFIG },
+        { config: RETIRED_CONFIG },
       );
       check(
         rejected.exitCode === 2,
@@ -995,7 +1019,7 @@ test(
       ["opencode", "nvidia/nemotron-3-ultra-550b-a55b:free"],
       ["omp", "nvidia/nemotron-3-ultra-550b-a55b:free"],
     ] as Array<[string, string]>) {
-      const run = fixture.run([harness, "openrouter-free"], { config: REAL_CONFIG });
+      const run = fixture.run([harness, "openrouter-free"], { config: RETIRED_CONFIG });
       check(run.exitCode === 0, run.stderr.toString());
       const [runArgv, runEnv] = fixture.child();
       const selected =
@@ -1018,7 +1042,7 @@ test(
     // claude.opencode-go: Anthropic-compatible Go endpoint, the GO key as
     // ANTHROPIC_AUTH_TOKEN, every model role = DeepSeek V4.1 Flash, and no
     // ANTHROPIC_API_KEY.
-    const result = fixture.run(["claude", "opencode-go"], { config: REAL_CONFIG });
+    const result = fixture.run(["claude", "opencode-go"], { config: RETIRED_CONFIG });
     check(result.exitCode === 0, result.stderr.toString());
     const [argv, env] = fixture.child();
     check(argv.length === 0, `argv ${JSON.stringify(argv)}`);
@@ -1054,7 +1078,7 @@ test(
 
     // omp.opencode-go: native provider id, MiMo V2.6 Flash, same Go key, and
     // every model role + the cycling set pinned to the one Go selector.
-    const omp = fixture.run(["omp", "opencode-go", "--", "-p", "hi"], { config: REAL_CONFIG });
+    const omp = fixture.run(["omp", "opencode-go", "--", "-p", "hi"], { config: RETIRED_CONFIG });
     check(omp.exitCode === 0, omp.stderr.toString());
     const [ompArgv, ompEnv] = fixture.child();
     expect(ompArgv, JSON.stringify(ompArgv)).toEqual([
@@ -1081,7 +1105,7 @@ test(
     // explicit --model is still limited to the declared Go catalog, and the
     // pinned role selectors follow it.
     const explicit = fixture.run(["claude", "opencode-go", "--model", "mimo-v2.6-flash"], {
-      config: REAL_CONFIG,
+      config: RETIRED_CONFIG,
     });
     check(explicit.exitCode === 0, explicit.stderr.toString());
     const [, explicitEnv] = fixture.child();
@@ -1095,7 +1119,7 @@ test(
       "--",
       "-p",
       "hi",
-    ], { config: REAL_CONFIG });
+    ], { config: RETIRED_CONFIG });
     check(ompExplicit.exitCode === 0, ompExplicit.stderr.toString());
     const [ompExplicitArgv] = fixture.child();
     check(
@@ -1109,7 +1133,7 @@ test(
       [["claude", "opencode-go", "--model", "gpt-6.1-sol"], "unknown model"],
       [["omp", "opencode-go", "--model", "deepseek-v4-pro"], "unknown model"],
     ] as Array<[string[], string]>) {
-      const rejected = fixture.run(args, { config: REAL_CONFIG });
+      const rejected = fixture.run(args, { config: RETIRED_CONFIG });
       check(rejected.exitCode === 2, `${args.join(" ")} -> ${rejected.exitCode}`);
       check(rejected.stderr.toString().includes(needle), rejected.stderr.toString());
       check(!existsSync(fixture.marker), "credentials must not be fetched for a rejected model");
@@ -1117,7 +1141,7 @@ test(
 
     // shortcuts resolve to the same routes
     const shortcut = fixture.runShortcut("omp-opencode-go", ["--agent-model", "deepseek-v4.1-flash"], {
-      config: REAL_CONFIG,
+      config: RETIRED_CONFIG,
     });
     check(shortcut.exitCode === 0, shortcut.stderr.toString());
     const [shortcutArgv] = fixture.child();
@@ -1137,7 +1161,7 @@ test(
     // Infisical value reaches the child.
     const injected = fixture.run(["claude", "opencode-go"], {
       env: { OPENCODE_API_KEY: "stale-shell-key" },
-      config: REAL_CONFIG,
+      config: RETIRED_CONFIG,
     });
     check(injected.exitCode === 0, injected.stderr.toString());
     const [, env] = fixture.child();
@@ -1153,7 +1177,7 @@ test(
     // Zen still uses the fast path (same key name, no require_infisical).
     const zen = fixture.run(["opencode", "zen"], {
       env: { OPENCODE_API_KEY: "zen-shell-key" },
-      config: REAL_CONFIG,
+      config: RETIRED_CONFIG,
     });
     check(zen.exitCode === 0, zen.stderr.toString());
     const [, zenEnv] = fixture.child();
@@ -1170,7 +1194,7 @@ test(
     fixture.writeWrapper(FAKE_WITH_SECRETS_NO_OPENCODE);
     const result = fixture.run(["claude", "opencode-go"], {
       env: { OPENCODE_API_KEY: "stale-shell-key" },
-      config: REAL_CONFIG,
+      config: RETIRED_CONFIG,
     });
     check(result.exitCode === 1, `expected exit 1, got ${result.exitCode}`);
     check(result.stderr.toString().includes("OPENCODE_API_KEY"), result.stderr.toString());
@@ -1178,7 +1202,7 @@ test(
 
     const omp = fixture.run(["omp", "opencode-go"], {
       env: { OPENCODE_API_KEY: "stale-shell-key" },
-      config: REAL_CONFIG,
+      config: RETIRED_CONFIG,
     });
     check(omp.exitCode === 1, `expected exit 1, got ${omp.exitCode}`);
     check(omp.stderr.toString().includes("OPENCODE_API_KEY"), omp.stderr.toString());
@@ -1195,7 +1219,7 @@ test(
       fixture.tmp, ".omp", "profiles", "dotfiles-omp-opencode-go", "agent", "agent.db",
     );
     const dbPath = fixture.writeAgentDb([{ provider: "opencode-go" }], profileDb);
-    const blocked = fixture.run(["omp", "opencode-go"], { config: REAL_CONFIG });
+    const blocked = fixture.run(["omp", "opencode-go"], { config: RETIRED_CONFIG });
     check(blocked.exitCode === 1, `expected exit 1, got ${blocked.exitCode}`);
     check(blocked.stderr.toString().includes(dbPath), blocked.stderr.toString());
     check(blocked.stderr.toString().includes("opencode-go"), blocked.stderr.toString());
@@ -1205,7 +1229,7 @@ test(
     // A stored credential for an unrelated provider is fine (nothing deleted).
     unlinkSync(dbPath);
     fixture.writeAgentDb([{ provider: "openrouter" }], profileDb);
-    const ok = fixture.run(["omp", "opencode-go"], { config: REAL_CONFIG });
+    const ok = fixture.run(["omp", "opencode-go"], { config: RETIRED_CONFIG });
     check(ok.exitCode === 0, ok.stderr.toString());
     const [, env] = fixture.child();
     check(env["OPENCODE_API_KEY"] === "secret-opencode", env["OPENCODE_API_KEY"]);
@@ -1214,7 +1238,7 @@ test(
     // (`disabled_cause IS NULL`): they must not block the route.
     unlinkSync(dbPath);
     fixture.writeAgentDb([{ provider: "opencode-go", disabled_cause: "expired" }], profileDb);
-    const disabled = fixture.run(["omp", "opencode-go"], { config: REAL_CONFIG });
+    const disabled = fixture.run(["omp", "opencode-go"], { config: RETIRED_CONFIG });
     check(disabled.exitCode === 0, disabled.stderr.toString());
   }),
 );
@@ -1233,7 +1257,7 @@ test(
       "providers:\n  opencode-go:\n    baseUrl: https://example.invalid/v1\n    apiKey: other\n",
       profileAgent,
     );
-    const blocked = fixture.run(["omp", "opencode-go"], { config: REAL_CONFIG });
+    const blocked = fixture.run(["omp", "opencode-go"], { config: RETIRED_CONFIG });
     check(blocked.exitCode === 1, `expected exit 1, got ${blocked.exitCode}`);
     check(blocked.stderr.toString().includes(ymlPath), blocked.stderr.toString());
     check(blocked.stderr.toString().includes("opencode-go"), blocked.stderr.toString());
@@ -1247,7 +1271,7 @@ test(
       "models.yml",
       "providers:\n  openrouter:\n    apiKey: other\n",
     );
-    const ok = fixture.run(["omp", "opencode-go"], { config: REAL_CONFIG });
+    const ok = fixture.run(["omp", "opencode-go"], { config: RETIRED_CONFIG });
     check(ok.exitCode === 0, ok.stderr.toString());
 
     // The .yaml spelling is checked too.
@@ -1257,7 +1281,7 @@ test(
       "providers:\n  opencode-go:\n    apiKey: other\n",
       profileAgent,
     );
-    const yamlBlocked = fixture.run(["omp", "opencode-go"], { config: REAL_CONFIG });
+    const yamlBlocked = fixture.run(["omp", "opencode-go"], { config: RETIRED_CONFIG });
     check(yamlBlocked.exitCode === 1, `expected exit 1, got ${yamlBlocked.exitCode}`);
     check(yamlBlocked.stderr.toString().includes(yamlPath), yamlBlocked.stderr.toString());
     unlinkSync(yamlPath);
@@ -1271,7 +1295,7 @@ test(
         },
       },
     }, profileAgent);
-    const legacyBlocked = fixture.run(["omp", "opencode-go"], { config: REAL_CONFIG });
+    const legacyBlocked = fixture.run(["omp", "opencode-go"], { config: RETIRED_CONFIG });
     check(legacyBlocked.exitCode === 1, `expected exit 1, got ${legacyBlocked.exitCode}`);
     check(legacyBlocked.stderr.toString().includes(jsonPath), legacyBlocked.stderr.toString());
     check(!existsSync(fixture.out), "omp must not start with a models.json override");
@@ -1279,7 +1303,7 @@ test(
     // Unrelated legacy provider entry: allowed.
     unlinkSync(jsonPath);
     fixture.writeOmpConfig("models.json", { providers: { openrouter: { models: [] } } });
-    const legacyOk = fixture.run(["omp", "opencode-go"], { config: REAL_CONFIG });
+    const legacyOk = fixture.run(["omp", "opencode-go"], { config: RETIRED_CONFIG });
     check(legacyOk.exitCode === 0, legacyOk.stderr.toString());
   }),
 );
@@ -1300,7 +1324,7 @@ test(
       [{ OMP_CODING_AGENT_DIR: alt }, "OMP_CODING_AGENT_DIR"],
     ];
     for (const [env, key] of cases) {
-      const result = fixture.run(["omp", "opencode-go"], { env, config: REAL_CONFIG });
+      const result = fixture.run(["omp", "opencode-go"], { env, config: RETIRED_CONFIG });
       check(
         result.exitCode === 1,
         `${key}=${JSON.stringify(env[key])} -> ${result.exitCode}: ${result.stderr.toString()}`,
@@ -1322,7 +1346,7 @@ test(
     // Project cwd `.env` (OMP's first dotenv layer).
     const projectEnv = join(fixture.tmp, ".env");
     writeFileSync(projectEnv, "# comment\n\nexport OMP_PROFILE=work\n");
-    const project = fixture.run(["omp", "opencode-go"], { config: REAL_CONFIG });
+    const project = fixture.run(["omp", "opencode-go"], { config: RETIRED_CONFIG });
     check(project.exitCode === 1, `expected exit 1, got ${project.exitCode}`);
     check(project.stderr.toString().includes("OMP_PROFILE"), project.stderr.toString());
     check(!existsSync(fixture.out), "project .env profile must not start the harness");
@@ -1332,7 +1356,7 @@ test(
     const rootEnv = join(fixture.tmp, ".omp", ".env");
     mkdirSync(dirname(rootEnv), { recursive: true });
     writeFileSync(rootEnv, "PI_PROFILE=work\n");
-    const root = fixture.run(["omp", "opencode-go"], { config: REAL_CONFIG });
+    const root = fixture.run(["omp", "opencode-go"], { config: RETIRED_CONFIG });
     check(root.exitCode === 1, `expected exit 1, got ${root.exitCode}`);
     check(root.stderr.toString().includes("PI_PROFILE"), root.stderr.toString());
     check(root.stderr.toString().includes(rootEnv), root.stderr.toString());
@@ -1345,7 +1369,7 @@ test(
     const agentEnv = fixture.writeOmpConfig(
       ".env", "PI_CODING_AGENT_DIR=/tmp/elsewhere\n", profileAgentDir,
     );
-    const agent = fixture.run(["omp", "opencode-go"], { config: REAL_CONFIG });
+    const agent = fixture.run(["omp", "opencode-go"], { config: RETIRED_CONFIG });
     check(agent.exitCode === 1, `expected exit 1, got ${agent.exitCode}`);
     check(agent.stderr.toString().includes("PI_CODING_AGENT_DIR"), agent.stderr.toString());
     check(agent.stderr.toString().includes(agentEnv), agent.stderr.toString());
@@ -1353,7 +1377,7 @@ test(
 
     // A UTF-8 BOM must not hide the assignment (editors add one silently).
     const bomEnv = fixture.writeOmpConfig(".env", "﻿OMP_PROFILE=work\n", profileAgentDir);
-    const bom = fixture.run(["omp", "opencode-go"], { config: REAL_CONFIG });
+    const bom = fixture.run(["omp", "opencode-go"], { config: RETIRED_CONFIG });
     check(bom.exitCode === 1, `expected exit 1, got ${bom.exitCode}`);
     check(bom.stderr.toString().includes("OMP_PROFILE"), bom.stderr.toString());
     unlinkSync(bomEnv);
@@ -1361,7 +1385,7 @@ test(
     // Home `.env` (`$HOME/.env`).
     const homeEnv = join(fixture.tmp, ".env");
     writeFileSync(homeEnv, "OMP_CONFIG_DIR=cfg\n");
-    const home = fixture.run(["omp", "opencode-go"], { config: REAL_CONFIG });
+    const home = fixture.run(["omp", "opencode-go"], { config: RETIRED_CONFIG });
     check(home.exitCode === 1, `expected exit 1, got ${home.exitCode}`);
     check(home.stderr.toString().includes("OMP_CONFIG_DIR"), home.stderr.toString());
     unlinkSync(homeEnv);
@@ -1371,7 +1395,7 @@ test(
     // value, so the stored-credential check would inspect the wrong store.
     // The assignment must be rejected (F5).
     writeFileSync(homeEnv, "XDG_DATA_HOME=/tmp/elsewhere-data\n");
-    const xdg = fixture.run(["omp", "opencode-go"], { config: REAL_CONFIG });
+    const xdg = fixture.run(["omp", "opencode-go"], { config: RETIRED_CONFIG });
     check(xdg.exitCode === 1, `expected exit 1, got ${xdg.exitCode}`);
     check(xdg.stderr.toString().includes("XDG_DATA_HOME"), xdg.stderr.toString());
     check(xdg.stderr.toString().includes(homeEnv), xdg.stderr.toString());
@@ -1383,7 +1407,7 @@ test(
     // stays allowed (the relocated store does not exist in the fixture).
     const ambient = fixture.run(["omp", "opencode-go"], {
       env: { XDG_DATA_HOME: join(fixture.tmp, "xdg-data") },
-      config: REAL_CONFIG,
+      config: RETIRED_CONFIG,
     });
     check(ambient.exitCode === 0, ambient.stderr.toString());
   }),
@@ -1395,7 +1419,7 @@ test(
     // An auth broker replaces the local credential store.
     const ambient = fixture.run(["omp", "opencode-go"], {
       env: { OMP_AUTH_BROKER_URL: "https://broker.invalid" },
-      config: REAL_CONFIG,
+      config: RETIRED_CONFIG,
     });
     check(ambient.exitCode === 1, `expected exit 1, got ${ambient.exitCode}`);
     check(ambient.stderr.toString().includes("OMP_AUTH_BROKER_URL"), ambient.stderr.toString());
@@ -1409,7 +1433,7 @@ test(
       "auth:\n  broker:\n    url: https://broker.invalid\n",
       profileAgentDir,
     );
-    const nested = fixture.run(["omp", "opencode-go"], { config: REAL_CONFIG });
+    const nested = fixture.run(["omp", "opencode-go"], { config: RETIRED_CONFIG });
     check(nested.exitCode === 1, `expected exit 1, got ${nested.exitCode}`);
     check(nested.stderr.toString().includes(configPath), nested.stderr.toString());
     check(nested.stderr.toString().includes("auth.broker.url"), nested.stderr.toString());
@@ -1417,13 +1441,13 @@ test(
 
     // Flat literal key form.
     writeFileSync(configPath, "auth.broker.url: https://broker.invalid\n");
-    const flat = fixture.run(["omp", "opencode-go"], { config: REAL_CONFIG });
+    const flat = fixture.run(["omp", "opencode-go"], { config: RETIRED_CONFIG });
     check(flat.exitCode === 1, `expected exit 1, got ${flat.exitCode}`);
     check(flat.stderr.toString().includes("auth.broker.url"), flat.stderr.toString());
 
     // An empty URL is not a configured broker.
     writeFileSync(configPath, 'auth:\n  broker:\n    url: ""\n');
-    const empty = fixture.run(["omp", "opencode-go"], { config: REAL_CONFIG });
+    const empty = fixture.run(["omp", "opencode-go"], { config: RETIRED_CONFIG });
     check(empty.exitCode === 0, empty.stderr.toString());
     unlinkSync(configPath);
   }),
@@ -1442,7 +1466,7 @@ test(
       "retry:\n  modelFallback: true\n  fallbackChains:\n    default:\n      - openrouter/z-ai/glm-5.3\n",
       profileAgentDir,
     );
-    const globalChain = fixture.run(["omp", "opencode-go"], { config: REAL_CONFIG });
+    const globalChain = fixture.run(["omp", "opencode-go"], { config: RETIRED_CONFIG });
     check(globalChain.exitCode === 1, `expected exit 1, got ${globalChain.exitCode}`);
     check(globalChain.stderr.toString().includes(configPath), globalChain.stderr.toString());
     check(globalChain.stderr.toString().includes("retry.fallbackChains"), globalChain.stderr.toString());
@@ -1453,7 +1477,7 @@ test(
     const projectDir = join(fixture.tmp, ".omp");
     const projectPath = join(projectDir, "config.yml");
     writeFileSync(projectPath, 'retry:\n  fallbackChains:\n    "provider/*":\n      - openrouter/z-ai/glm-5.3\n');
-    const projectChain = fixture.run(["omp", "opencode-go"], { config: REAL_CONFIG });
+    const projectChain = fixture.run(["omp", "opencode-go"], { config: RETIRED_CONFIG });
     check(projectChain.exitCode === 1, `expected exit 1, got ${projectChain.exitCode}`);
     check(projectChain.stderr.toString().includes(projectPath), projectChain.stderr.toString());
     check(projectChain.stderr.toString().includes("retry.fallbackChains"), projectChain.stderr.toString());
@@ -1462,7 +1486,7 @@ test(
     unlinkSync(projectPath);
     const settingsPath = join(projectDir, "settings.json");
     writeFileSync(settingsPath, JSON.stringify({ advisor: { enabled: true } }));
-    const advisor = fixture.run(["omp", "opencode-go"], { config: REAL_CONFIG });
+    const advisor = fixture.run(["omp", "opencode-go"], { config: RETIRED_CONFIG });
     check(advisor.exitCode === 1, `expected exit 1, got ${advisor.exitCode}`);
     check(advisor.stderr.toString().includes(settingsPath), advisor.stderr.toString());
     check(advisor.stderr.toString().includes("advisor.enabled"), advisor.stderr.toString());
@@ -1477,7 +1501,7 @@ test(
       }),
       profileAgentDir,
     );
-    const legacyChain = fixture.run(["omp", "opencode-go"], { config: REAL_CONFIG });
+    const legacyChain = fixture.run(["omp", "opencode-go"], { config: RETIRED_CONFIG });
     check(legacyChain.exitCode === 1, `expected exit 1, got ${legacyChain.exitCode}`);
     check(legacyChain.stderr.toString().includes(legacySettings), legacyChain.stderr.toString());
     check(
@@ -1488,7 +1512,7 @@ test(
 
     // Context promotion can switch to a model's promotion target.
     writeFileSync(configPath, "contextPromotion:\n  enabled: true\n");
-    const promotion = fixture.run(["omp", "opencode-go"], { config: REAL_CONFIG });
+    const promotion = fixture.run(["omp", "opencode-go"], { config: RETIRED_CONFIG });
     check(promotion.exitCode === 1, `expected exit 1, got ${promotion.exitCode}`);
     check(promotion.stderr.toString().includes("contextPromotion.enabled"), promotion.stderr.toString());
 
@@ -1501,12 +1525,12 @@ test(
         "advisor:\n  enabled: false\ncontextPromotion:\n  enabled: false\n" +
         "modelRoles:\n  smol: opencode-go/mimo-v2.6-flash\n",
     );
-    const allowed = fixture.run(["omp", "opencode-go"], { config: REAL_CONFIG });
+    const allowed = fixture.run(["omp", "opencode-go"], { config: RETIRED_CONFIG });
     check(allowed.exitCode === 0, allowed.stderr.toString());
     unlinkSync(configPath);
 
     // No config at all is the default and stays allowed (other tests).
-    const plain = fixture.run(["omp", "opencode-go"], { config: REAL_CONFIG });
+    const plain = fixture.run(["omp", "opencode-go"], { config: RETIRED_CONFIG });
     check(plain.exitCode === 0, plain.stderr.toString());
   }),
 );
@@ -1557,7 +1581,7 @@ test(
     );
     mkdirSync(dirname(dbPath), { recursive: true });
     writeFileSync(dbPath, Buffer.from("this is not a sqlite database"));
-    const result = fixture.run(["omp", "opencode-go"], { config: REAL_CONFIG });
+    const result = fixture.run(["omp", "opencode-go"], { config: RETIRED_CONFIG });
     check(result.exitCode === 1, `expected exit 1, got ${result.exitCode}`);
     check(
       result.stderr.toString().includes("cannot verify the OMP credential store"),
@@ -1579,7 +1603,7 @@ test(
     fixture.writeWrapper(FAKE_WITH_SECRETS_MUTATES_OMP_DB);
     const dbRace = fixture.run(["omp", "opencode-go"], {
       env: { AGENT_TEST_RACE_DB: staging },
-      config: REAL_CONFIG,
+      config: RETIRED_CONFIG,
     });
     check(dbRace.exitCode === 1, `expected exit 1, got ${dbRace.exitCode}`);
     check(dbRace.stderr.toString().includes("opencode-go"), dbRace.stderr.toString());
@@ -1593,7 +1617,7 @@ test(
       join(fixture.tmp, ".omp", "profiles", "dotfiles-omp-opencode-go", "agent", "agent.db"),
     );
     fixture.writeWrapper(FAKE_WITH_SECRETS_MUTATES_OMP_MODELS);
-    const modelsRace = fixture.run(["omp", "opencode-go"], { config: REAL_CONFIG });
+    const modelsRace = fixture.run(["omp", "opencode-go"], { config: RETIRED_CONFIG });
     check(modelsRace.exitCode === 1, `expected exit 1, got ${modelsRace.exitCode}`);
     check(modelsRace.stderr.toString().includes("models.yml"), modelsRace.stderr.toString());
     check(
@@ -1608,7 +1632,7 @@ test(
       join(fixture.tmp, ".omp", "profiles", "dotfiles-omp-opencode-go", "agent", "models.yml"),
     );
     fixture.writeWrapper(FAKE_WITH_SECRETS_MUTATES_OMP_CONFIG);
-    const configRace = fixture.run(["omp", "opencode-go"], { config: REAL_CONFIG });
+    const configRace = fixture.run(["omp", "opencode-go"], { config: RETIRED_CONFIG });
     check(configRace.exitCode === 1, `expected exit 1, got ${configRace.exitCode}`);
     check(
       configRace.stderr.toString().includes("retry.fallbackChains"),
@@ -1625,7 +1649,7 @@ test(
   "test_omp_opencode_go_no_secret_in_argv_or_logs",
   withFixture((fixture) => {
     const result = fixture.run(["omp", "opencode-go", "--", "-p", "hi"], {
-      config: REAL_CONFIG,
+      config: RETIRED_CONFIG,
     });
     check(result.exitCode === 0, result.stderr.toString());
     const [argv, env] = fixture.child();
@@ -1665,7 +1689,7 @@ test(
     // trusted extension. --models is only Ctrl+P cycling, not an allowlist,
     // so it must be gone; approval/credential flags never appear.
     for (const provider of ["opencode-go", "openrouter-free"]) {
-      const result = fixture.run(["omp", provider], { config: REAL_CONFIG });
+      const result = fixture.run(["omp", provider], { config: RETIRED_CONFIG });
       check(result.exitCode === 0, `${provider}: ${result.stderr.toString()}`);
       const [argv] = fixture.child();
       check(
@@ -1834,13 +1858,13 @@ test(
 test(
   "test_pi_harness_migration_hint",
   withFixture((fixture) => {
-    const result = fixture.run(["pi", "opencode-go"], { config: REAL_CONFIG });
+    const result = fixture.run(["pi", "opencode-go"], { config: RETIRED_CONFIG });
     check(result.exitCode !== 0, `agent pi must fail, got ${result.exitCode}`);
     check(result.stderr.toString().includes("moved to OMP"), result.stderr.toString());
     check(result.stderr.toString().includes("agent omp"), result.stderr.toString());
     check(!existsSync(fixture.marker), "credentials must not be fetched first");
 
-    const native = fixture.run(["pi"], { config: REAL_CONFIG });
+    const native = fixture.run(["pi"], { config: RETIRED_CONFIG });
     check(native.exitCode !== 0, `agent pi (native) must fail, got ${native.exitCode}`);
     check(native.stderr.toString().includes("moved to OMP"), native.stderr.toString());
   }),
@@ -1850,7 +1874,7 @@ test(
   "test_pi_shortcut_migration_hint",
   withFixture((fixture) => {
     // Stale pi-* links still point at this launcher after the slot moved.
-    const result = fixture.runShortcut("pi-opencode-go", [], { config: REAL_CONFIG });
+    const result = fixture.runShortcut("pi-opencode-go", [], { config: RETIRED_CONFIG });
     check(result.exitCode !== 0, `pi-opencode-go must fail, got ${result.exitCode}`);
     check(result.stderr.toString().includes("retired Pi Worker shortcut"), result.stderr.toString());
     check(result.stderr.toString().includes("omp-opencode-go"), result.stderr.toString());
@@ -1881,11 +1905,11 @@ test(
   "test_shortcut_equivalence",
   withFixture((fixture) => {
     // `opencode-zen` must start exactly what `agent opencode zen` starts.
-    const result = fixture.run(["opencode", "zen"], { config: REAL_CONFIG });
+    const result = fixture.run(["opencode", "zen"], { config: RETIRED_CONFIG });
     check(result.exitCode === 0, result.stderr.toString());
     const [refArgv, refEnv] = fixture.child();
 
-    const result2 = fixture.runShortcut("opencode-zen", [], { config: REAL_CONFIG });
+    const result2 = fixture.runShortcut("opencode-zen", [], { config: RETIRED_CONFIG });
     check(result2.exitCode === 0, result2.stderr.toString());
     const [argv, env] = fixture.child();
     expectPrivateServer(refArgv);
@@ -1956,7 +1980,7 @@ test(
       ["--fallback-model=x"],
     ];
     for (const args of cases) {
-      const result = fixture.runShortcut("opencode-zen", args, { config: REAL_CONFIG });
+      const result = fixture.runShortcut("opencode-zen", args, { config: RETIRED_CONFIG });
       check(
         result.exitCode === 2,
         `${args.join(" ")} -> ${result.exitCode}: ${result.stderr.toString()}`,
@@ -1970,7 +1994,7 @@ test(
 
     // passthrough harnesses keep rejecting launcher-owned model selection
     const result = fixture.runShortcut("dsh-deepseek", ["--agent-model", "x"], {
-      config: REAL_CONFIG,
+      config: RETIRED_CONFIG,
     });
     check(result.exitCode === 2, result.stderr.toString());
     check(result.stderr.toString().includes("does not accept"), result.stderr.toString());
@@ -1980,17 +2004,17 @@ test(
 test(
   "test_shortcut_unknown_name",
   withFixture((fixture) => {
-    const result = fixture.runShortcut("claude-zen", [], { config: REAL_CONFIG });
+    const result = fixture.runShortcut("claude-zen", [], { config: RETIRED_CONFIG });
     check(result.exitCode === 2, `${result.exitCode}: ${result.stderr.toString()}`);
     check(result.stderr.toString().includes("unknown shortcut"), result.stderr.toString());
     check(result.stderr.toString().includes("opencode-zen"), "known shortcuts must be listed");
     check(!existsSync(fixture.marker), "credentials must not be fetched");
 
-    const result2 = fixture.runShortcut("totally-bogus", [], { config: REAL_CONFIG });
+    const result2 = fixture.runShortcut("totally-bogus", [], { config: RETIRED_CONFIG });
     check(result2.exitCode === 2, result2.stderr.toString());
 
     // subcommand names are not shortcuts
-    const result3 = fixture.runShortcut("list", [], { config: REAL_CONFIG });
+    const result3 = fixture.runShortcut("list", [], { config: RETIRED_CONFIG });
     check(result3.exitCode === 2, "agent subcommands must not be shortcuts");
   }),
 );
@@ -2001,7 +2025,7 @@ test(
     const links = join(fixture.tmp, "links");
     const env = { AGENT_BIN_DIR: links };
 
-    const listed = fixture.run(["shortcuts"], { env, config: REAL_CONFIG });
+    const listed = fixture.run(["shortcuts"], { env, config: RETIRED_CONFIG });
     check(listed.exitCode === 0, listed.stderr.toString());
     const listedOut = listed.stdout.toString();
     for (const name of REAL_SHORTCUTS) {
@@ -2010,7 +2034,7 @@ test(
     check(!listedOut.includes("claude-zen"), "non-route must not be listed");
     check(listedOut.includes("missing"), listedOut);
 
-    const checked = fixture.run(["shortcuts", "check"], { env, config: REAL_CONFIG });
+    const checked = fixture.run(["shortcuts", "check"], { env, config: RETIRED_CONFIG });
     check(checked.exitCode === 1, "check must fail before create");
 
     // a native harness entry in the same directory is never touched
@@ -2018,7 +2042,7 @@ test(
     const native = join(links, "claude");
     symlinkSync("/bin/ls", native);
 
-    const created = fixture.run(["shortcuts", "create"], { env, config: REAL_CONFIG });
+    const created = fixture.run(["shortcuts", "create"], { env, config: RETIRED_CONFIG });
     check(created.exitCode === 0, created.stderr.toString());
     check(
       lstatSync(native).isSymbolicLink() && realpathSync(native) === realpathSync("/bin/ls"),
@@ -2032,24 +2056,24 @@ test(
     check(!existsSync(join(links, "claude-zen")), "non-route shortcut must not be created");
 
     // re-running is safe (idempotent)
-    const createdAgain = fixture.run(["shortcuts", "create"], { env, config: REAL_CONFIG });
+    const createdAgain = fixture.run(["shortcuts", "create"], { env, config: RETIRED_CONFIG });
     check(createdAgain.exitCode === 0, createdAgain.stderr.toString());
     check(createdAgain.stdout.toString().includes("0 created"), createdAgain.stdout.toString());
-    const checkedAgain = fixture.run(["shortcuts", "check"], { env, config: REAL_CONFIG });
+    const checkedAgain = fixture.run(["shortcuts", "check"], { env, config: RETIRED_CONFIG });
     check(checkedAgain.exitCode === 0, checkedAgain.stderr.toString());
 
     // an unmanaged file is never overwritten
     const victim = join(links, "omp-openrouter");
     unlinkSync(victim);
     writeFileSync(victim, "not ours\n");
-    const conflicting = fixture.run(["shortcuts", "create"], { env, config: REAL_CONFIG });
+    const conflicting = fixture.run(["shortcuts", "create"], { env, config: RETIRED_CONFIG });
     check(conflicting.exitCode === 1, conflicting.stderr.toString());
     check(
       conflicting.stderr.toString().includes("refusing to overwrite"),
       conflicting.stderr.toString(),
     );
     check(readFileSync(victim, "utf8") === "not ours\n", "conflicting file must be untouched");
-    const checkedConflict = fixture.run(["shortcuts", "check"], { env, config: REAL_CONFIG });
+    const checkedConflict = fixture.run(["shortcuts", "check"], { env, config: RETIRED_CONFIG });
     check(checkedConflict.exitCode === 1, "check must fail on a conflict");
 
     // remove takes back only what the launcher owns
@@ -2057,7 +2081,7 @@ test(
     const foreign = join(links, "opencode-deepseek");
     unlinkSync(foreign);
     symlinkSync("/bin/ls", foreign);
-    const removed = fixture.run(["shortcuts", "remove"], { env, config: REAL_CONFIG });
+    const removed = fixture.run(["shortcuts", "remove"], { env, config: RETIRED_CONFIG });
     check(removed.exitCode === 0, removed.stderr.toString());
     check(
       lstatSync(foreign).isSymbolicLink() && realpathSync(foreign) === realpathSync("/bin/ls"),
@@ -2070,10 +2094,10 @@ test(
       }
       check(!existsSync(join(links, name)), `${name} must be removed`);
     }
-    const checkedAfterRemove = fixture.run(["shortcuts", "check"], { env, config: REAL_CONFIG });
+    const checkedAfterRemove = fixture.run(["shortcuts", "check"], { env, config: RETIRED_CONFIG });
     check(checkedAfterRemove.exitCode === 1, "check must fail after remove");
 
-    const frobnicated = fixture.run(["shortcuts", "frobnicate"], { env, config: REAL_CONFIG });
+    const frobnicated = fixture.run(["shortcuts", "frobnicate"], { env, config: RETIRED_CONFIG });
     check(frobnicated.exitCode === 2, frobnicated.stderr.toString());
   }),
 );
@@ -2108,7 +2132,7 @@ test(
   withFixture((fixture) => {
     const result = fixture.run(["claude", "deepseek"], {
       env: { OPENROUTER_API_KEY: "preset-openrouter" },
-      config: REAL_CONFIG,
+      config: RETIRED_CONFIG,
     });
     check(result.exitCode === 0, result.stderr.toString());
     const [argv, env] = fixture.child();
@@ -2164,7 +2188,7 @@ test(
   withFixture((fixture) => {
     const result = fixture.run(["opencode", "zen"], {
       env: { OPENCODE_CONFIG_CONTENT: '{"permission":"allow"}' },
-      config: REAL_CONFIG,
+      config: RETIRED_CONFIG,
     });
     check(result.exitCode === 0, result.stderr.toString());
     const [argv, env] = fixture.child();
@@ -2185,7 +2209,7 @@ test(
     );
 
     const result2 = fixture.run(["opencode", "zen", "--", "run", "hello world"], {
-      config: REAL_CONFIG,
+      config: RETIRED_CONFIG,
     });
     check(result2.exitCode === 0, result2.stderr.toString());
     const [argv2, env2] = fixture.child();
@@ -2202,7 +2226,7 @@ test(
 
     const overrideResult = fixture.run(
       ["opencode", "zen", "--model", "big-pickle", "--", "run", "--session", "ses_existing", "resume this session"],
-      { config: REAL_CONFIG },
+      { config: RETIRED_CONFIG },
     );
     check(overrideResult.exitCode === 0, overrideResult.stderr.toString());
     const [overrideArgv, overrideEnv] = fixture.child();
@@ -2219,7 +2243,7 @@ test(
 
     const miniResult = fixture.run(
       ["opencode", "zen", "--", "mini", "--session", "ses_existing"],
-      { config: REAL_CONFIG },
+      { config: RETIRED_CONFIG },
     );
     check(miniResult.exitCode === 0, miniResult.stderr.toString());
     const [miniArgv] = fixture.child();
@@ -2237,7 +2261,7 @@ test(
       [["--standalone", "run", "x"], ["--standalone", "run", "x"]],
       [["--server", "https://explicit.example"], ["--server", "https://explicit.example"]],
     ] as Array<[string[], string[] | null]>) {
-      const result3 = fixture.run(["opencode", "zen", "--", ...passthru], { config: REAL_CONFIG });
+      const result3 = fixture.run(["opencode", "zen", "--", ...passthru], { config: RETIRED_CONFIG });
       check(result3.exitCode === 0, passthru.join(" ") + ": " + result3.stderr.toString());
       const [argv3] = fixture.child();
       if (expected) expect(argv3).toEqual(expected);
@@ -2245,7 +2269,7 @@ test(
     }
     const promptServerFlag = fixture.run(
       ["opencode", "zen", "--", "run", "--", "--server=example"],
-      { config: REAL_CONFIG },
+      { config: RETIRED_CONFIG },
     );
     check(promptServerFlag.exitCode === 0, promptServerFlag.stderr.toString());
     const [promptArgv] = fixture.child();
@@ -2256,7 +2280,7 @@ test(
     );
     // explicit --model wins over the provider default
     const result4 = fixture.run(["opencode", "zen", "--model", "big-pickle"], {
-      config: REAL_CONFIG,
+      config: RETIRED_CONFIG,
     });
     check(result4.exitCode === 0, result4.stderr.toString());
     const [, env4] = fixture.child();
@@ -2296,7 +2320,7 @@ test(
     // Default model plus the custom-provider block: OpenCode does not know
     // the `logfare` id natively, so the launcher registers it from config.
     // No ambient key -> the with-secrets stage must supply LOGFARE_API_KEY.
-    const result = fixture.run(["opencode", "logfare"], { config: REAL_CONFIG });
+    const result = fixture.run(["opencode", "logfare"], { config: RETIRED_CONFIG });
     check(result.exitCode === 0, result.stderr.toString());
     const [argv, env] = fixture.child();
     expectPrivateServer(argv);
@@ -2346,7 +2370,7 @@ test(
 
     // The second declared model is selectable explicitly.
     const glmRun = fixture.run(["opencode", "logfare", "--model", "glm-5.3"], {
-      config: REAL_CONFIG,
+      config: RETIRED_CONFIG,
     });
     check(glmRun.exitCode === 0, glmRun.stderr.toString());
     const [, glmEnv] = fixture.child();
@@ -2356,7 +2380,7 @@ test(
     // An id outside the two-model allowlist fails closed before credentials
     // are fetched (no implicit routing to another model).
     const rejected = fixture.run(["opencode", "logfare", "--model", "logfare-auto"], {
-      config: REAL_CONFIG,
+      config: RETIRED_CONFIG,
     });
     check(rejected.exitCode === 2, `unknown model must exit 2, got ${rejected.exitCode}`);
     check(rejected.stderr.toString().includes("unknown model"), rejected.stderr.toString());
@@ -2365,7 +2389,7 @@ test(
     // A caller's existing inline config is merged, not replaced: model and
     // provider block land beside the caller's own keys.
     const merged = fixture.run(["opencode", "logfare"], {
-      config: REAL_CONFIG,
+      config: RETIRED_CONFIG,
       env: { OPENCODE_CONFIG_CONTENT: '{"permission":"allow"}' },
     });
     check(merged.exitCode === 0, merged.stderr.toString());
@@ -2380,7 +2404,7 @@ test(
     // claude.logfare: the same provider on the Anthropic adapter. Claude
     // Code appends /v1/messages itself, so the bare origin is injected and
     // the credential travels as ANTHROPIC_AUTH_TOKEN (never ANTHROPIC_API_KEY).
-    const claude = fixture.run(["claude", "logfare"], { config: REAL_CONFIG });
+    const claude = fixture.run(["claude", "logfare"], { config: RETIRED_CONFIG });
     check(claude.exitCode === 0, claude.stderr.toString());
     const [claudeArgv, claudeEnv] = fixture.child();
     check(claudeArgv.length === 0, `argv ${JSON.stringify(claudeArgv)}`);
@@ -2405,7 +2429,7 @@ test(
     // The second declared model is selectable on the claude route too, and
     // an id outside the allowlist still fails closed before credentials.
     const claudeGlm = fixture.run(["claude", "logfare", "--model", "glm-5.3"], {
-      config: REAL_CONFIG,
+      config: RETIRED_CONFIG,
     });
     check(claudeGlm.exitCode === 0, claudeGlm.stderr.toString());
     const [, claudeGlmEnv] = fixture.child();
@@ -2414,7 +2438,7 @@ test(
       JSON.stringify(claudeGlmEnv["ANTHROPIC_MODEL"]),
     );
     const claudeRejected = fixture.run(["claude", "logfare", "--model", "logfare-auto"], {
-      config: REAL_CONFIG,
+      config: RETIRED_CONFIG,
     });
     check(claudeRejected.exitCode === 2, `expected exit 2, got ${claudeRejected.exitCode}`);
     check(
@@ -2426,7 +2450,7 @@ test(
     // has no native `logfare` provider id, so the launcher generates
     // ~/.omp/profiles/dotfiles-omp-logfare/agent/models.yml and passes
     // --profile. The credential still travels as the env NAME only.
-    const ompRun = fixture.run(["omp", "logfare"], { config: REAL_CONFIG });
+    const ompRun = fixture.run(["omp", "logfare"], { config: RETIRED_CONFIG });
     check(ompRun.exitCode === 0, ompRun.stderr.toString());
     const [ompArgv, ompEnv] = fixture.child();
     check(
@@ -2532,7 +2556,7 @@ test(
       [["omp", "opencode-go", "--", "--prewalk"], "--prewalk"],
     ];
     for (const [args, needle] of cases) {
-      const result = fixture.run(args, { config: REAL_CONFIG });
+      const result = fixture.run(args, { config: RETIRED_CONFIG });
       check(result.exitCode === 2, `${args.join(" ")} -> ${result.exitCode}`);
       check(
         result.stderr.toString().includes(needle),
@@ -2542,7 +2566,7 @@ test(
 
     // The OMP-only list must not reject flags another adapter may use.
     const claude = fixture.run(["claude", "deepseek", "--", "--config", "x"], {
-      config: REAL_CONFIG,
+      config: RETIRED_CONFIG,
     });
     check(claude.exitCode === 0, claude.stderr.toString());
   }),
@@ -2937,7 +2961,7 @@ test(
     symlinkSync(join(fixture.tmp, "gone-target"), join(links, "claude-minimax"));
 
     const create = fixture.run(["shortcuts", "create"], {
-      config: REAL_CONFIG,
+      config: RETIRED_CONFIG,
       env: { AGENT_BIN_DIR: links },
     });
     check(
@@ -2950,7 +2974,7 @@ test(
     );
 
     const remove = fixture.run(["shortcuts", "remove"], {
-      config: REAL_CONFIG,
+      config: RETIRED_CONFIG,
       env: { AGENT_BIN_DIR: links },
     });
     check(remove.exitCode === 0, `remove failed: ${remove.stderr.toString()}`);
@@ -3118,7 +3142,7 @@ default_model = "m1"
 
 test("test_mistral_education_routes", withFixture((fixture) => {
   const oc = fixture.run(["opencode", "mistral"], {
-    config: REAL_CONFIG,
+    config: RETIRED_CONFIG,
     env: { MISTRAL_API_KEY: "stale-payg-key" },
   });
   check(oc.exitCode === 0, oc.stderr.toString());
@@ -3132,14 +3156,14 @@ test("test_mistral_education_routes", withFixture((fixture) => {
     "incorrect default model");
 
   const selection = fixture.run(["opencode", "mistral", "--model", "deepseek-v4-1-flash-1017"], {
-    config: REAL_CONFIG,
+    config: RETIRED_CONFIG,
   });
   check(selection.exitCode === 0, selection.stderr.toString());
   [,env] = fixture.child();
   check(JSON.parse(env["OPENCODE_CONFIG_CONTENT"]).model === "mistral/deepseek-v4-1-flash-1017",
     "explicit selection ignored");
 
-  const omp = fixture.run(["omp", "mistral"], { config: REAL_CONFIG });
+  const omp = fixture.run(["omp", "mistral"], { config: RETIRED_CONFIG });
   check(omp.exitCode === 0, omp.stderr.toString());
   [argv,env] = fixture.child();
   expect(argv.slice(0,12)).toEqual([
@@ -3151,7 +3175,7 @@ test("test_mistral_education_routes", withFixture((fixture) => {
   ]);
   check(env["MISTRAL_API_KEY"] === "secret-mistral-plan", "wrong OMP key");
 
-  const bad = fixture.run(["omp", "mistral", "--model", "unknown-id"], { config: REAL_CONFIG });
+  const bad = fixture.run(["omp", "mistral", "--model", "unknown-id"], { config: RETIRED_CONFIG });
   check(bad.exitCode === 2, bad.stderr.toString());
   check(!existsSync(fixture.out), "unknown model must fail closed");
 
@@ -3159,7 +3183,7 @@ test("test_mistral_education_routes", withFixture((fixture) => {
     "export MISTRAL_API_KEY=secret-mistral-plan" + String.fromCharCode(10), ""
   ));
   const missing = fixture.run(["opencode", "mistral"], {
-    config: REAL_CONFIG,
+    config: RETIRED_CONFIG,
     env: { MISTRAL_API_KEY: "stale-payg-key" },
   });
   check(missing.exitCode === 1, missing.stderr.toString());
@@ -3169,7 +3193,7 @@ test("test_mistral_education_routes", withFixture((fixture) => {
 
 test("test_vibe_native_auth", withFixture((fixture) => {
   const result = fixture.run(["vibe", "--", "--version"], {
-    config: REAL_CONFIG,
+    config: RETIRED_CONFIG,
     env: { MISTRAL_API_KEY: "native-vibe-key" },
   });
   check(result.exitCode === 0, result.stderr.toString());
@@ -3190,7 +3214,7 @@ test("test_kilo_adapter_endpoints", withFixture((fixture) => {
   // Claude Code needs the bare origin (it appends /v1/messages itself); with
   // /v1 the gateway rejects the path with HTTP 400, so a wrong spelling here
   // would be a silent per-request failure.
-  const claude = fixture.run(["claude", "kilo"], { config: REAL_CONFIG });
+  const claude = fixture.run(["claude", "kilo"], { config: RETIRED_CONFIG });
   check(claude.exitCode === 0, claude.stderr.toString());
   const [, claudeEnv] = fixture.child();
   check(
@@ -3211,7 +3235,7 @@ test("test_kilo_adapter_endpoints", withFixture((fixture) => {
   }
 
   // OpenCode needs /v1 (opencode_base_url), not the bare origin.
-  const opencode = fixture.run(["opencode", "kilo"], { config: REAL_CONFIG });
+  const opencode = fixture.run(["opencode", "kilo"], { config: RETIRED_CONFIG });
   check(opencode.exitCode === 0, opencode.stderr.toString());
   const [, ocEnv] = fixture.child();
   const parsed = JSON.parse(ocEnv["OPENCODE_CONFIG_CONTENT"] as string) as OcInlineConfig;
@@ -3232,7 +3256,7 @@ test("test_kilo_adapter_endpoints", withFixture((fixture) => {
   // `agent models` must show BOTH endpoint spellings when they differ, so an
   // operator can see why the adapters disagree; showing only base_url would
   // hide the /v1 the OpenCode block actually uses.
-  const models = fixture.run(["models", "kilo"], { config: REAL_CONFIG });
+  const models = fixture.run(["models", "kilo"], { config: RETIRED_CONFIG });
   check(models.exitCode === 0, models.stderr.toString());
   const modelsOut = models.stdout.toString();
   check(
@@ -3246,7 +3270,7 @@ test("test_kilo_adapter_endpoints", withFixture((fixture) => {
     modelsOut,
   );
   // A provider whose spellings agree must not print the second line.
-  const ovhModels = fixture.run(["models", "ovhcloud"], { config: REAL_CONFIG });
+  const ovhModels = fixture.run(["models", "ovhcloud"], { config: RETIRED_CONFIG });
   check(ovhModels.exitCode === 0, ovhModels.stderr.toString());
   check(
     !ovhModels.stdout.toString().includes("anthropic endpoint:"),
@@ -3254,7 +3278,7 @@ test("test_kilo_adapter_endpoints", withFixture((fixture) => {
   );
   // Logfare's spellings differ (bare origin for the Anthropic adapter, /v1
   // for the OpenCode custom provider), so both lines must appear.
-  const logfareModels = fixture.run(["models", "logfare"], { config: REAL_CONFIG });
+  const logfareModels = fixture.run(["models", "logfare"], { config: RETIRED_CONFIG });
   check(logfareModels.exitCode === 0, logfareModels.stderr.toString());
   check(
     logfareModels.stdout.toString().includes("anthropic endpoint: https://logfare.ai"),
@@ -3324,7 +3348,7 @@ test("test_anonymous_provider_is_credential_free", withFixture((fixture) => {
   // Infisical at all, must not require any env name, and must still pin the
   // model/endpoint through the OpenCode custom-provider block.
   const result = fixture.run(["opencode", "ovhcloud"], {
-    config: REAL_CONFIG,
+    config: RETIRED_CONFIG,
     // An ambient key must not be smuggled in either: the provider has no
     // credential name, so nothing is looked up and nothing is copied.
     env: { KILO_API_KEY: "ambient-kilo" },
@@ -3350,7 +3374,7 @@ test("test_anonymous_provider_is_credential_free", withFixture((fixture) => {
 
   // No claude route may exist: the Anthropic adapter contract cannot honor
   // a credential-free endpoint, so that combination fails before a launch.
-  const claudeRejected = fixture.run(["claude", "ovhcloud"], { config: REAL_CONFIG });
+  const claudeRejected = fixture.run(["claude", "ovhcloud"], { config: RETIRED_CONFIG });
   check(claudeRejected.exitCode === 2, `claude: ${claudeRejected.stderr.toString()}`);
   check(
     claudeRejected.stderr.toString().includes("no route"),
@@ -3361,7 +3385,7 @@ test("test_anonymous_provider_is_credential_free", withFixture((fixture) => {
   // omp.ovhcloud DOES exist via omp_custom: models.yml `auth: none` is the
   // credential-free contract the native-provider path lacked. Still no
   // credential may be fetched or injected.
-  const ompResult = fixture.run(["omp", "ovhcloud"], { config: REAL_CONFIG });
+  const ompResult = fixture.run(["omp", "ovhcloud"], { config: RETIRED_CONFIG });
   check(ompResult.exitCode === 0, ompResult.stderr.toString());
   check(!existsSync(fixture.marker), "an anonymous omp route must not run with-secrets");
   const [ompArgv, ompEnv] = fixture.child();
@@ -3813,7 +3837,7 @@ describePosix("Gemini free-tier route contract", () => {
 test("test_gemini_hydrogen_free_tier_route", withFixture((fixture) => {
   const initialConfig = JSON.stringify({ plugins: ["existing-test-plugin"] });
   const result = fixture.run(["opencode", "gemini"], {
-    config: REAL_CONFIG,
+    config: RETIRED_CONFIG,
     env: {
       GEMINI_API_KEY: "stale-ambient-value",
       OPENCODE_CONFIG_CONTENT: initialConfig,
@@ -3865,13 +3889,13 @@ test("test_gemini_hydrogen_free_tier_route", withFixture((fixture) => {
   );
 
   const rejected = fixture.run(["opencode", "gemini", "--model", "MiniMax-M3"], {
-    config: REAL_CONFIG,
+    config: RETIRED_CONFIG,
   });
   check(rejected.exitCode === 2, `non-Hydrogen model must be rejected: ${rejected.stderr.toString()}`);
   check(rejected.stderr.toString().includes("unknown model"), rejected.stderr.toString());
   check(!existsSync(fixture.marker), "a rejected Gemini model must not retrieve credentials");
 
-  const config = Bun.TOML.parse(readFileSync(REAL_CONFIG, "utf8")) as {
+  const config = Bun.TOML.parse(readFileSync(RETIRED_CONFIG, "utf8")) as {
     fallback_profile?: Record<string, { candidates?: string[] }>;
   };
   for (const [profile, definition] of Object.entries(config.fallback_profile ?? {})) {
@@ -3913,7 +3937,7 @@ describePosix("OpenCode private route and Mace participant", () => {
 test(
   "test_opencode_route_uses_private_loopback_server",
   withFixture((fixture) => {
-    const result = fixture.run(["opencode", "zen"], { config: REAL_CONFIG });
+    const result = fixture.run(["opencode", "zen"], { config: RETIRED_CONFIG });
     check(result.exitCode === 0, result.stderr.toString());
     const [argv, env] = fixture.child();
     check(argv[0] === "--server", JSON.stringify(argv));
@@ -3931,7 +3955,7 @@ test(
   "test_opencode_private_server_exit_is_reported_before_client",
   withFixture((fixture) => {
     const result = fixture.run(["opencode", "zen"], {
-      config: REAL_CONFIG,
+      config: RETIRED_CONFIG,
       env: { AGENT_TEST_OPENCODE_SERVER_MODE: "exit" },
     });
     check(result.exitCode === 1, result.stderr.toString());
@@ -3948,7 +3972,7 @@ test(
     const configDir = join(fixture.tmp, ".config", "dotfiles", "mace", "participants");
     mkdirSync(configDir, { recursive: true });
     writeFileSync(join(configDir, "opencode.id"), id + "\n");
-    const result = fixture.run(["opencode", "zen"], { config: REAL_CONFIG });
+    const result = fixture.run(["opencode", "zen"], { config: RETIRED_CONFIG });
     check(result.exitCode === 0, result.stderr.toString());
     const [, env] = fixture.child();
     check(env["MACE_PARTICIPANT_ID"] === id, JSON.stringify(env["MACE_PARTICIPANT_ID"]));
@@ -3957,7 +3981,7 @@ test(
 
     const explicitId = "123e4567-e89b-42d3-a456-426614174000";
     const explicit = fixture.run(["opencode", "zen"], {
-      config: REAL_CONFIG,
+      config: RETIRED_CONFIG,
       env: { MACE_PARTICIPANT_ID: explicitId },
     });
     check(explicit.exitCode === 0, explicit.stderr.toString());
@@ -3965,7 +3989,7 @@ test(
     check(explicitEnv["MACE_PARTICIPANT_ID"] === explicitId, "explicit participant ID must win over the file");
 
     writeFileSync(join(configDir, "opencode.id"), "not-a-uuid\\n");
-    const invalid = fixture.run(["opencode", "zen"], { config: REAL_CONFIG });
+    const invalid = fixture.run(["opencode", "zen"], { config: RETIRED_CONFIG });
     check(invalid.exitCode === 1, invalid.stderr.toString());
     check(invalid.stderr.toString().includes("expected a UUID"), invalid.stderr.toString());
     check(!existsSync(fixture.out), "invalid participant config must fail before the client starts");

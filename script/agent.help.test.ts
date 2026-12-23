@@ -559,7 +559,7 @@ describe("launcher integration", () => {
     // Real catalog facts come through with their scopes.
     const scopes = Object.fromEntries(data.routes.map((r) => [r.id, r.catalog.quota_scope]));
     expect(scopes["claude.openrouter-free"]).toBe("account:openrouter");
-    expect(scopes["omp.opencode-go"]).toBe("plan:opencode-go");
+    expect(scopes["omp.opencode-go"]).toBeUndefined();
     // Credential info agrees between human and JSON: env NAME only, never a
     // value, and the JSON key survives redaction (`cred`, not `credential`).
     for (const route of data.routes) {

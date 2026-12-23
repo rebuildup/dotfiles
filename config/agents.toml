@@ -52,6 +52,7 @@ drop_env = [
   "GROQ_API_KEY",
   "KILO_API_KEY",
   "SILICONFLOW_API_KEY",
+  "LOGFARE_API_KEY",
   # OMP model-role selectors. The launcher pins every role with explicit
   # flags on Infisical-backed routes, so an ambient value must never redirect
   # a route. Profile selection is not dropped silently: the OMP guard rejects
@@ -132,34 +133,7 @@ default_model = "deepseek-flash"
 # Verified live native ids (deepseek-chat / deepseek-reasoner retired 2026-07-24).
 models = ["deepseek-flash", "deepseek-v4-pro"]
 
-[providers.zen]
-label = "OpenCode Zen"
-# No Anthropic-compatible endpoint is verified for zen, so there is no
-# `claude` route for it: zen free-tier models answer only inside OpenCode
-# clients (verified: 403 from pi).
-secret = "OPENCODE_API_KEY"
-env = "OPENCODE_API_KEY"
-default_model = "deepseek-v4.1-flash-free"
-# OpenCode addresses this provider as `opencode` (provider-native id differs
-# from this route key); the adapter prefixes `<opencode_id>/<model>`.
-opencode_id = "opencode"
-models = [
-  "deepseek-v4.1-flash-free",
-  "hy4-flash-free",
-  "mimo-v2.6-flash-free",
-  "nemotron-3.5-lightning-free",
-  "nemotron-3.5-super-vl-free",
-  "subq-savant-1.4-free",
-  "flint-v1.1-free",
-  "jev-1.13-free",
-  "big-pickle",
-  "tidepool-alpha-free",
-  "iceman-free",
-]
-# Published free catalog observed 2026-12-23, not a live account attestation.
-# DeepSeek 1214 and Hy4: provider zero retention / no training per Console docs.
-# Other free models may have different retention, training, regional or rate limits.
-# Do not route confidential work to models with unverified data terms.
+# Zen candidate models are documented in docs/agent-launcher.md; activation awaits a current client model-list proof (#409).
 
 [providers.gemini]
 label = "Google AI Studio Gemini Developer API"
@@ -557,9 +531,6 @@ note = "Anthropic-compatible endpoint; claude-* aliases are deliberately not exp
 [routes."claude.modelscope"]
 note = "ModelScope International via Anthropic-compatible endpoint (base_url = https://api-inference.modelscope.ai/v1). Free models with email-verified account. Real response + tool call verified 2026-11-18 on Qwen/Qwen3.8-27B. No Alibaba Cloud binding needed for international host."
 
-[routes."opencode.zen"]
-note = "Free zen models through the OpenCode client (free tier is client-bound)."
-
 [routes."opencode.openrouter"]
 
 [routes."opencode.openrouter-free"]
@@ -751,24 +722,6 @@ terms = "Pay-as-you-go account balance. A depleted balance fails the route (HTTP
 [catalog.providers.deepseek.quota]
 scope = "account"
 id = "deepseek"
-
-[catalog.providers.zen]
-billing = "free"
-terms = "Limited-time free models; only OpenCode client. Official catalog https://opencode.ai/docs/console/models/ reviewed 2026-12-23. Per-account availability unverified. DeepSeek 1214 and Hy4 have provider zero retention; other models may retain data."
-
-[catalog.providers.zen.quota]
-scope = "account"
-id = "opencode-zen"
-
-[catalog.providers.zen.restriction]
-status = "restricted"
-provenance = "measured"
-note = "HTTP 403 from the pi client; zen free models answer only inside OpenCode clients."
-
-[catalog.providers.zen.restriction.evidence]
-at = "2026-10-16T00:00:00Z"
-source = "live-e2e"
-sha = "17cf3483069f76c16b108bd4c9a81bf992eda60a"
 
 [catalog.providers.gemini]
 billing = "unknown"

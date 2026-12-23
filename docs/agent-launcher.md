@@ -1,5 +1,9 @@
 # Agent Launcher
 
+## 2026-12-23 current routing boundary (#409)
+
+MiniMax, Mistral API, OpenCode Go and Logfare are retired. Their historical mentions below are not active routes. Devin, Codex and Vibe use native login only; no separate API allowance, secret injection or automatic fallback. Devin SWE-2 Flash has prior parallel implementation experience; SWE-2.1 is not a default until remeasured. Zen candidates (DeepSeek V4.1 Flash 1214, Hy4 Flash, and other published free models) are pending actual OpenCode client model-list confirmation; no Zen router route is active before that proof. See https://opencode.ai/docs/console/models/ and https://api-docs.deepseek.com/updates/ . Groq public free plan is 10 RPM / 100 RPD / 8K TPM (https://console.groq.com/docs/rate-limits); this is not current account entitlement. November speed, E2E, pricing and quota observations are historical, not renewed. OpenRouter, Requesty, Kilo, ModelScope and Antigravity current account authentication, quota and tool calls are unmeasured. Only `free-kilo-quota` and `opencode-requesty-quota` remain as explicitly authorized profiles, subject to existing freshness and $0 checks.
+
 Unified launcher for AI coding harnesses (`agent` command).
 
 ## Overview
@@ -250,7 +254,7 @@ continuity profile (ADR-0017 mechanism, ADR-0018 policy). Inspect it first —
 `agent fallback <id>` only resolves and displays, it never executes:
 
 ```bash
-agent fallback free-go-to-kilo          # Go allowance exhausted -> Kilo -> Groq
+agent fallback free-kilo-quota         # Kilo allowance exhausted -> Groq
 agent fallback free-kilo-quota          # Kilo exhausted -> Groq
 agent fallback opencode-requesty-quota  # Requesty exhausted -> Kilo (OpenCode)
 agent fallback <id> --json              # redacted machine-readable form

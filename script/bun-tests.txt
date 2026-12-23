@@ -7,3 +7,6 @@ script/hoody-node.test.ts
 script/res.test.ts
 script/snippet-sync.test.ts
 script/snippet-edit.test.ts
+script/agent.catalog.test.ts
+script/agent.fallback-exec.test.ts
+script/ocr-key.test.ts
