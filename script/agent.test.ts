@@ -505,6 +505,14 @@ test("production rejects retired and unverified routes before launch", withFixtu
       check(!existsSync(fixture.marker) && !existsSync(fixture.out), provider);
     }
   }
+  for (const id of ["free-go-to-kilo", "omp-mistral-quota"]) {
+    const result = fixture.run(["fallback", id], { config: REAL_CONFIG });
+    check(result.exitCode !== 0, id);
+  }
+  for (const id of ["free-kilo-quota", "opencode-requesty-quota"]) {
+    const result = fixture.run(["fallback", id], { config: REAL_CONFIG });
+    check(result.exitCode === 0, result.stderr.toString());
+  }
   for (const harness of ["devin", "codex", "vibe"]) {
     const result = fixture.run([harness], { config: REAL_CONFIG });
     check(result.exitCode === 0, result.stderr.toString());
@@ -3623,7 +3631,7 @@ test("test_fallback_reads_catalog_state", withFixture((fixture) => {
   );
 
   const result = fixture.run(["fallback", "free-go-to-kilo"], {
-    config: REAL_CONFIG,
+    config: RETIRED_CONFIG,
     env: { AGENT_STATE_DIR: stateDir },
   });
   const stderr = result.stderr.toString();
