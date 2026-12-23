@@ -30,3 +30,16 @@ describe("retired OCR credentials", () => {
     }
   }
 });
+
+test.skipIf(process.platform === "win32")("retired shell entrypoint and OMP key bridge refuse before executing a command", () => {
+  const mini = Bun.spawnSync(["bash", join(import.meta.dir, "agent/minimax"), "bash", "-c", "echo unexpected"], { stdout: "pipe", stderr: "pipe" });
+  expect(mini.exitCode).toBe(1);
+  expect(mini.stdout.toString()).toBe("");
+  expect(mini.stderr.toString()).toContain("provider retired");
+  for (const secret of ["LOGFARE_API_KEY", "MINIMAX_API_KEY", "MINIMAX_M_PLAN_KEY", "MINIMAX_TOKEN_PLAN_KEY", "MISTRAL_API_KEY", "OPENCODE_API_KEY"]) {
+    const bridge = Bun.spawnSync(["bash", join(import.meta.dir, "agent/infisical-key.sh"), secret], { stdout: "pipe", stderr: "pipe" });
+    expect(bridge.exitCode).toBe(1);
+    expect(bridge.stdout.toString()).toBe("");
+    expect(bridge.stderr.toString()).toContain("provider credential disabled for OMP");
+  }
+});

@@ -12,7 +12,7 @@ transitional / legacy provider).
 
 One executable file per provider, named after the provider id:
 
-- `minimax` — transitional / legacy provider. Active until retirement.
+- `minimax` — retired compatibility tombstone; exits without launching a command (#409).
 - `mimo` — Xiaomi MiMo provider. Canonical Claude Code path.
 
 A provider entrypoint:
@@ -52,13 +52,12 @@ the cost of one extra shell entrypoint per provider.
 ```bash
 script/agent/mimo claude
 script/agent/mimo claude -p 'say ok'
-script/agent/minimax claude --version
 ```
 
 `config/agent-init.bash` no longer wraps `claude`: plain `claude` is the
 native CLI with its official login. These per-provider entrypoints remain
 available as explicit, provider-tuned wrappers (ADR-0008). For the general
-cross-provider route table (OpenRouter / DeepSeek / MiniMax / Zen across
+cross-provider route table (OpenRouter / DeepSeek and other currently configured providers across
 Claude Code, OpenCode, Pi and DSH) use the unified `agent` launcher; see
 `docs/agent-launcher.md`.
 
