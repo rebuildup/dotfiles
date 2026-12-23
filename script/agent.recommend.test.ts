@@ -667,6 +667,7 @@ describe("real config/agents.toml catalog", () => {
   // 7-day contract default; widen the window so the OBSERVED block is still
   // enforceable for this test. No network, no secrets.
   const catalog = loadCatalog(REAL_CONFIG);
+  const retiredCatalog = loadCatalog(join(REPO, "script", "test-fixtures", "contract", "retired-routes.toml"));
   const result = recommend({
     task: {
       id: "smoke-low",
@@ -695,7 +696,7 @@ describe("real config/agents.toml catalog", () => {
         workers: 1,
         fixedRoute: null,
       },
-      catalog,
+      catalog: retiredCatalog,
       records: [
         {
           contract_version: "1.0.0",
@@ -719,6 +720,15 @@ describe("real config/agents.toml catalog", () => {
     const zen = byRoute(withZen, "opencode.zen");
     expect(zen.verdict).toBe("unavailable");
     expect(zen.reasons.some((r) => r.kind === "quota" && r.impact === "blocking" && /403/.test(r.detail))).toBe(true);
+  });
+
+  test("telemetry or a pin cannot resurrect a retired or unverified route", () => {
+    for (const fixedRoute of ["omp.opencode-go", "omp.minimax", "omp.mistral", "claude.logfare", "opencode.zen", "devin.native", "codex.native", "vibe.native"]) {
+      const result = recommend({ task: { id: "smoke-low", requiresToolCall: false, contextTokens: null, complexity: "low", budgetUsd: null, workers: 1, fixedRoute }, catalog, now: NOW });
+      const route = byRoute(result, fixedRoute);
+      expect(route.verdict).toBe("unavailable");
+      expect(route.reasons.some((r) => r.impact === "blocking" && r.detail.includes("not configured"))).toBe(true);
+    }
   });
 
   test("measured free route with documented quota ranks first", () => {

@@ -113,13 +113,13 @@ describe("launcher config validation (REAL)", () => {
   });
 
   test("agent fallback profile resolves", () => {
-    const out = execSync("bun script/agent.ts fallback omp-mistral-quota", {
+    const out = execSync("bun script/agent.ts fallback free-kilo-quota", {
       encoding: "utf8",
       timeout: 30000,
       cwd: join(import.meta.dir, ".."),
     });
     expect(out).toContain("Fallback Profile");
-    expect(out).toContain("omp-mistral-quota");
+    expect(out).toContain("free-kilo-quota");
   });
 });
 
@@ -145,7 +145,7 @@ describe("launcher rejection paths (REAL)", () => {
 
   test("unknown model fails with exit 2", () => {
     try {
-      execSync("bun script/agent.ts omp mistral --model nonexistent-model", {
+      execSync("bun script/agent.ts omp kilo --model nonexistent-model", {
         encoding: "utf8",
         timeout: 15000,
         cwd: join(import.meta.dir, ".."),

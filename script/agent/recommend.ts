@@ -605,6 +605,9 @@ function evaluateRoute(args: {
   const blocking: Reason[] = [];
   const caps: Reason[] = [];
   const positives: Reason[] = [];
+  if (catalog.configuredRoutes && !catalog.configuredRoutes.includes(routeId)) {
+    blocking.push({ kind: "capability", impact: "blocking", detail: "route is not configured; historical evidence cannot authorize it", provenance: null, evidence: null });
+  }
 
   // --- Catalog restriction (observed block; 402/429-shaped evidence lives
   // here too — availability, never quality).

@@ -55,8 +55,13 @@ jobs:
         run: |
           bun script/agent.ts check
           bun script/agent.ts list > /dev/null
-          bun script/agent.ts models zen > /dev/null
-          bun script/agent.ts models opencode-go > /dev/null
+          bun script/agent.ts models kilo > /dev/null
+          for provider in minimax mistral opencode-go logfare zen; do
+            if bun script/agent.ts models "$provider" > /dev/null 2>&1; then
+              echo "Unexpected selectable provider: $provider" >&2
+              exit 1
+            fi
+          done
           bun script/agent.ts shortcuts > /dev/null
       - name: Test agent router modules
         run: bun test $(ls script/agent.*.test.ts script/agent/*.test.ts 2>/dev/null | grep -v windows)

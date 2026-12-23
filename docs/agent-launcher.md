@@ -1,5 +1,9 @@
 # Agent Launcher
 
+## 2026-12-23 current routing boundary (#409)
+
+MiniMax, Mistral API, OpenCode Go and Logfare are retired. Devin, Codex and Vibe use native login only; no separate API allowance, secret injection or automatic fallback. Devin SWE-2 Flash has prior parallel implementation experience; SWE-2.1 is not a default until remeasured. Zen published candidate IDs (`deepseek-v4.1-flash-free`, `hy4-flash-free`, `mimo-v2.6-flash-free`, `nemotron-3.5-lightning-free`, `nemotron-3.5-super-vl-free`, `subq-savant-1.4-free`, `flint-v1.1-free`, `jev-1.13-free`, `big-pickle`, `tidepool-alpha-free`, `iceman-free`) are pending actual OpenCode client model-list confirmation; no Zen router route is active before that proof. See https://opencode.ai/docs/console/models/ and https://api-docs.deepseek.com/updates/ . Groq public free plan is 10 RPM / 100 RPD / 8K TPM (https://console.groq.com/docs/rate-limits); this is not current account entitlement. November speed, E2E, pricing and quota observations are historical, not renewed. OpenRouter, Requesty, Kilo, ModelScope and Antigravity current account authentication, quota and tool calls are unmeasured. Only `free-kilo-quota` and `opencode-requesty-quota` remain as explicitly authorized profiles, subject to existing freshness and $0 checks.
+
 Unified launcher for AI coding harnesses (`agent` command).
 
 ## Overview
@@ -86,11 +90,7 @@ config and do not commit them.
 Policy: [ADR-0018](adr/ADR-0018.md). Measurements:
 [free-provider-evaluation-2026-11-13](research/free-provider-evaluation-2026-11-13.md).
 
-These routes exist so agent work can continue when the OpenCode Go / Zen
-allowance, the MiniMax plan window or an OpenRouter budget is exhausted, at
-$0 additional monthly cost (no pay-as-you-go, no new subscription). They are
-**explicit opt-in only**: nothing here is a fallback target, and no code path
-moves from a free route to a paid one.
+These routes are explicit opt-in alternatives under the $0 boundary. Historical provider observations do not establish current entitlement. Only the separately authorized continuity profiles below can switch routes, and no code path may move from a free route to a paid one.
 
 ```bash
 agent claude kilo            # first choice: Kilo free models (bare-origin Anthropic endpoint)
@@ -134,7 +134,7 @@ evaluation).
   happen.
 - **Managed OMP profiles.** `omp_custom` providers get a full provider
   definition in generated `models.yml`; native `require_infisical`
-  providers (kilo, groq, opencode-go, mistral) get an `apiKey`-only
+  providers (kilo, groq) get an `apiKey`-only
   override merged with OMP's built-in definition. Both resolve Infisical
   secrets inside OMP via `apiKey: "!infisical-key.sh <NAME>"` — the value
   never transits Herdr `--env`. Ambient routes keep the env handoff.
@@ -250,7 +250,6 @@ continuity profile (ADR-0017 mechanism, ADR-0018 policy). Inspect it first —
 `agent fallback <id>` only resolves and displays, it never executes:
 
 ```bash
-agent fallback free-go-to-kilo          # Go allowance exhausted -> Kilo -> Groq
 agent fallback free-kilo-quota          # Kilo exhausted -> Groq
 agent fallback opencode-requesty-quota  # Requesty exhausted -> Kilo (OpenCode)
 agent fallback <id> --json              # redacted machine-readable form
@@ -280,7 +279,7 @@ server state, and Herdr offers no secret-safe alternative channel. Routes
 whose credential is resolved from Infisical into a managed `models.yml`
 profile (`omp_custom`, and `require_infisical` native providers) hand the
 worker no secret at all — OMP re-resolves the key itself. Ambient-credential
-routes (e.g. OpenRouter/DeepSeek/MiniMax with `require_infisical = false`)
+routes (e.g. OpenRouter/DeepSeek with `require_infisical = false`)
 are therefore **rejected fail-closed** by `agent task run`; they remain
 available through the interactive launcher unchanged.
 
@@ -434,14 +433,7 @@ or weaken freshness checks to avoid renewal.
 
 ## Route coverage notes
 
-`claude.logfare` joins `opencode.logfare`: Logfare serves both an
-OpenAI-compatible `/v1` surface (OpenCode custom provider via
-`opencode_npm` + `opencode_base_url`) and an Anthropic-protocol
-`/v1/messages` surface at the bare origin (Claude Code appends the path
-itself). `omp.logfare` reaches the same `/v1` surface through `omp_custom`
-(managed `models.yml`, `apiKey` = the `infisical-key.sh LOGFARE_API_KEY`
-command). Same account budget on
-all three routes; still explicit opt-in only.
+Logfare closed on 2026-12-17; its former routes are removed.
 
 `omp.requesty`, `omp.modelscope` and `omp.ovhcloud` likewise run through
 `omp_custom` profiles; their live response/tool-call verification is still

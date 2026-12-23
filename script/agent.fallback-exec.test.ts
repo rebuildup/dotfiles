@@ -257,7 +257,7 @@ describe("executeWithFallback", () => {
 // ---------------------------------------------------------------------------
 
 describe("FallbackExhaustedError", () => {
-  const realConfigPath = join(repoRoot(), "config", "agents.toml");
+  const realConfigPath = join(repoRoot(), "script", "test-fixtures", "contract", "retired-routes.toml");
   // Anchor the resolution clock just after the FRESHEST committed e2e
   // evidence, whatever its date: pinning a fixed calendar date made the
   // suite break every time evidence aged past (or was renewed beyond) the

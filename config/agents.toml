@@ -52,6 +52,7 @@ drop_env = [
   "GROQ_API_KEY",
   "KILO_API_KEY",
   "SILICONFLOW_API_KEY",
+  "LOGFARE_API_KEY",
   # OMP model-role selectors. The launcher pins every role with explicit
   # flags on Infisical-backed routes, so an ambient value must never redirect
   # a route. Profile selection is not dropped silently: the OMP guard rejects
@@ -132,139 +133,8 @@ default_model = "deepseek-flash"
 # Verified live native ids (deepseek-chat / deepseek-reasoner retired 2026-07-24).
 models = ["deepseek-flash", "deepseek-v4-pro"]
 
-[providers.minimax]
-label = "MiniMax (M Plan)"
-base_url = "https://api.minimax.io/anthropic"
-secret = "MINIMAX_M_PLAN_KEY"
-env = "MINIMAX_API_KEY"
-# MiniMax-M3.1-Flash officially released 2026-10-19; this is the
-# documented model ID. Live M Plan entitlement validation for the formal
-# ID is still required; /v1/models can omit reachable model IDs.
-# Unknown IDs fail closed before a process starts.
-#
-# M3.1 Flash model-specific contract (do not silently violate):
-#   - Reasoning is always on; the launcher never sets `thinking: disabled`
-#     or `effort: none` for this id.
-#   - Effort accepts only low/medium/high/xhigh/max and defaults to `max`
-#     when no value is passed.
-default_model = "MiniMax-M3.1-Flash"
-models = [
-  "MiniMax-M3.1-Flash",
-  "MiniMax-M3",
-  "MiniMax-M2.7",
-  "MiniMax-M2.7-highspeed",
-  "MiniMax-M2.5",
-  "MiniMax-M2.5-highspeed",
-  "MiniMax-M2.1",
-  "MiniMax-M2.1-highspeed",
-  "MiniMax-M2",
-]
+# Zen candidate models are documented in docs/agent-launcher.md; activation awaits a current client model-list proof (#409).
 
-[providers.zen]
-label = "OpenCode Zen"
-# No Anthropic-compatible endpoint is verified for zen, so there is no
-# `claude` route for it: zen free-tier models answer only inside OpenCode
-# clients (verified: 403 from pi).
-secret = "OPENCODE_API_KEY"
-env = "OPENCODE_API_KEY"
-default_model = "mimo-v2.6-flash-free"
-# OpenCode addresses this provider as `opencode` (provider-native id differs
-# from this route key); the adapter prefixes `<opencode_id>/<model>`.
-opencode_id = "opencode"
-models = [
-  "mimo-v2.6-flash-free",
-  "big-pickle",
-  "beam-free",
-  "jev-1.13-free",
-  "deepseek-v4.1-flash-free",
-  "glm-5.3-flash-free",
-  "longcat-2.5-preview-free",
-  "nemotron-3.5-lightning-free",
-  "nemotron-3.5-super-vl-free",
-  "space-bunny-free",
-]
-
-# OpenCode Go ($10/month subscription). There is **no separate Go key**:
-# the same account/workspace key (`OPENCODE_API_KEY`) serves Zen and Go, and
-# the endpoint selects which allowance a request consumes (Go allowance here,
-# Zen/pay-as-you-go elsewhere). The launcher guarantee is instead:
-#   - always take the value from Infisical (`require_infisical`), never a
-#     stale ambient shell value: the ambient credential names are removed
-#     before the with-secrets stage, so a missing Infisical value fails;
-#   - OMP-side models.yml/models.yaml/models.json overrides and stored
-#     opencode-go credentials are rejected before launch;
-#   - no fallback to Zen, pay-as-you-go or another model on failure.
-#
-# Go usage is metered against the subscription allowance per model
-# (5h / weekly / monthly). Extra Usage (pay-as-you-go overflow) must be OFF in
-# the Console while this route is meant to be flat-rate; the launcher cannot
-# see or change that account setting and must not pretend it did.
-#
-# Model ids are native Go ids, verified live against the public
-# https://opencode.ai/inference/go/v1/models catalog on 2026-11-01.
-[providers.opencode-go]
-label = "OpenCode Go"
-# Anthropic-compatible Go endpoint for Claude Code. OMP uses its own native Go
-# base URL (https://opencode.ai/inference/go/v1) from its provider catalog.
-base_url = "https://opencode.ai/inference/go/anthropic"
-secret = "OPENCODE_API_KEY"
-env = "OPENCODE_API_KEY"
-# Always source from Infisical; ignore ambient env and OMP-local overrides.
-require_infisical = true
-models = ["deepseek-v4.1-flash", "mimo-v2.6-flash"]
-
-# Logfare (https://logfare.ai/docs): OpenAI-compatible endpoint with one API
-# key. Explicit opt-in route only. The launcher has no automatic routing or
-# fallback at all, and this provider must never become one: the regular
-# account budget is 40 req/min, 1,000 req/hour, 5,000 req/day with 6
-# concurrent requests (new accounts: 10/min, 200/hour, 500/day, 2 concurrent
-# for their first 24h), so a rate-limited request fails on this route and is
-# never retried onto another model or provider.
-#
-# Catalog verified from the public https://logfare.ai/v1/models (no key
-# needed) on 2026-11-05:
-#   - both ids serve chat/completions (also messages/responses);
-#   - chat_capabilities.tools = true for both;
-#   - deepseek-v4.1-flash-1017: enforced context_length 1048576, no output
-#     cap, text+image input, reasoning on by default;
-#   - glm-5.3: Logfare enforces context_length 262144 (its upstream_metadata
-#     1M claim is NOT what Logfare serves; larger input is rejected 413),
-#     text-only input, reasoning always on;
-#   - both are premium (requires_training_optin): without the training
-#     opt-in at https://logfare.ai/consent every request returns 403
-#     training_optin_required. Account must also keep its Discord account in
-#     the Logfare server (403 otherwise).
-#
-# `opencode_npm` registers the OpenAI-compatible surface as a custom OpenCode
-# provider. The two adapters need different spellings of the same origin:
-# Claude Code appends `/v1/messages` itself, so `base_url` is the bare origin
-# (https://logfare.ai -> https://logfare.ai/v1/messages, Anthropic protocol,
-# verified live 2026-11-17); OpenCode needs the `/v1` base URL, carried by
-# `opencode_base_url`. The credential reaches OpenCode as the env NAME only
-# (OpenCode reads the key from that env var); no secret value ever enters
-# config content or argv.
-#
-# `omp.logfare` exists via omp_custom: OMP has no native `logfare` provider
-# id, so the launcher generates a models.yml under the launcher-owned
-# `dotfiles-omp-logfare` profile (apiKey = LOGFARE_API_KEY env name) and
-# starts OMP with `--profile`.
-[providers.logfare]
-label = "Logfare"
-base_url = "https://logfare.ai"
-secret = "LOGFARE_API_KEY"
-env = "LOGFARE_API_KEY"
-default_model = "deepseek-v4.1-flash-1017"
-models = ["deepseek-v4.1-flash-1017", "glm-5.3"]
-opencode_npm = "@ai-sdk/openai-compatible"
-opencode_base_url = "https://logfare.ai/v1"
-omp_custom = true
-
-# Google AI Studio Gemini Developer API. The operator reports that this key
-# is intended for a dedicated Free Tier project with no linked billing
-# account or Prepay, but authoritative Google project/billing metadata is
-# still unverified (issue #185). Infisical presence alone is not billing
-# evidence; this route is fixed to the standard Gemini API model and has no
-# paid fallback.
 [providers.gemini]
 label = "Google AI Studio Gemini Developer API"
 base_url = "https://generativelanguage.googleapis.com/v1beta/openai/"
@@ -281,106 +151,6 @@ tool_call = true
 limit = { context = 1048576, output = 65536 }
 reasoning_effort = "xhigh"
 
-# Mistral Education / Pro plan; Code > Vibe CLI PLAN key stored in Infisical
-# as MISTRAL_API_KEY. Never use a pay-as-you-go API key here by accident.
-# Included usage and API/Vibe limits are account-scoped. Turn pay-as-you-go
-# OFF in Admin > Subscription for a hard account-side stop.
-# Volume-first model: GLM 5.3 Flash (Mistral $0.15 input/$0.50 output per MTok).
-# Never silently switch to a different model/provider on 401/402/429.
-[providers.mistral]
-label = "Mistral (Education)"
-base_url = "https://api.mistral.ai/v1"
-secret = "MISTRAL_API_KEY"
-env = "MISTRAL_API_KEY"
-require_infisical = true
-default_model = "zai-glm-5-3-flash"
-models = [
-  "zai-glm-5-3-flash",
-  "deepseek-v4-1-flash-1017",
-  "zai-glm-5-3",
-  "mistral-medium-3-5",
-]
-
-# Per-model contract for the opencode adapter; every model above needs an
-# entry here (validated by `agent check`).
-#   tool_call        <- chat_capabilities.tools (both true, 2026-11-05)
-#   limit.context    <- Logfare's enforced context_length
-#   limit.output     <- published upstream output cap (models.dev opencode
-#                       catalog for the same models; Logfare enforces no
-#                       output cap and lowers oversized max_tokens)
-[providers.logfare.opencode_models."deepseek-v4.1-flash-1017"]
-tool_call = true
-limit = { context = 1048576, output = 384000 }
-
-[providers.logfare.opencode_models."glm-5.3"]
-tool_call = true
-limit = { context = 262144, output = 131072 }
-
-# ---------------------------------------------------------------------------
-# Free-tier providers (no pay-as-you-go, no new subscription, $0/month)
-#
-# These exist so agent development can continue when the OpenCode Go / Zen
-# allowance (or any other paid-plan allowance) is exhausted. They are explicit
-# opt-in routes: nothing here is a fallback target, and no route may cross a
-# billing boundary implicitly (see docs/adr/ADR-0018.md).
-#
-# Every provider below was measured live on 2026-11-13 through the real
-# launcher harnesses (Claude Code 2.1.322, OpenCode 2.2.7, OMP 18.18.9) on a
-# coding task that requires read + bash + edit + a verification run, plus a
-# bug-fix task that requires reading a failing test suite, diagnosing, editing
-# only the implementation file and re-verifying. Quality/role judgments are in
-# docs/research/free-provider-evaluation-2026-11-13.md; attested facts are in
-# the [catalog.*] tables below.
-#
-# The single invariant: a route listed here must be free to call, and the
-# provider must reject an unentitled request instead of silently billing it.
-# Where that cannot be proven, the provider is recorded as blocked
-# (SILICONFLOW_API_KEY today) and gets
-# no route at all — a route that cannot be proven free must not be reachable.
-# 
-# SILICONFLOW STATUS (verified 2026-11-18):
-# - api.siliconflow.com (intl): catalog works, ALL chat → 402 "balance insufficient"
-# - api.siliconflow.cn (CN): rejects .com key with 401 "Token is invalid"
-# - Free models require real-name verification (platform-wide since 2026-05-15)
-# - Account unverified (authenticated: false), NO verification UI in new console
-#   (Account Center Upgrade 2026-06-29 removed /me/account/verify path)
-# - Support contact: contact@siliconflow.com
-# - BLOCKED: no route configured until real-name verification completes
-# ---------------------------------------------------------------------------
-
-# Kilo Gateway (https://kilocode.ai/docs/gateway). OpenAI-compatible gateway
-# with Anthropic-compatible /v1/messages, so it serves BOTH the opencode and the
-# claude adapters. The free slice is the `isFree` / `:free` models of the
-# public catalog; `kilo-auto/free` is a server-side router over free models
-# only (per Kilo's Auto model docs), while every other entry is one fixed id.
-#
-# Measured 2026-11-13 (KILO_API_KEY from Infisical, ambient key unset):
-#   - GET /api/gateway/v1/models (no key needed): 473 models, 14 `isFree`;
-#     all 14 report `tools` in supported_parameters;
-#   - POST /api/gateway/v1/chat/completions and /api/gateway/v1/messages both
-#     answer with `Authorization: Bearer` (the Anthropic path does not need
-#     x-api-key); usage.cost = 0 and cost_details.* = 0 on free ids;
-#   - Claude Code needs the base URL WITHOUT the trailing /v1 (it appends
-#     `/v1/messages` itself); with `/v1` the gateway answers
-#     `400 This endpoint only accepts the paths /chat/completions,
-#     /responses and /messages`. OpenCode needs `/v1`.
-#   - Full E2E (response + tools + real file edits, both harnesses) on
-#     nvidia/nemotron-3-ultra-550b-a55b:free, kilo-auto/free,
-#     cohere/north-mini-code:free and reflection/beam-free;
-#   - `deepseek/deepseek-v4-flash:free` appears in the account-visible model
-#     catalog but is rejected at request time ("does not exist"), so it is not
-#     listed here.
-#
-# Data handling: every free id reports mayTrainOnYourPrompts = true and Kilo's
-# own Auto Free warning says prompts may be logged by the upstream provider.
-# Do not send credentials, customer data or private material on these routes.
-#
-# require_infisical = true: the whole point is "$0 on THIS account's free
-# allowance", so the key must come from Infisical. A stale ambient KILO_API_KEY
-# was observed to win the fast path and fail with "Your authentication token is
-# invalid" (2026-11-13), which is exactly the silent wrong-account route this
-# setting removes: the ambient value is stripped before the wrapper and a
-# missing Infisical value fails instead.
 [providers.kilo]
 label = "Kilo Gateway (free models)"
 base_url = "https://api.kilo.ai/api/gateway"
@@ -696,6 +466,18 @@ label = "DeepSeek Harness (dsh)"
 command = "dsh"
 adapter = "passthrough"
 
+# Native subscription CLIs: no API credential/model injection; no route or
+# automatic fallback until current entitlement and live execution are observed.
+[harnesses.devin]
+label = "Devin CLI"
+command = "devin"
+adapter = "passthrough"
+
+[harnesses.codex]
+label = "Codex CLI"
+command = "codex"
+adapter = "passthrough"
+
 # Browser-authenticated native Vibe, no Infisical injection.
 [harnesses.vibe]
 label = "Mistral Vibe CLI"
@@ -740,27 +522,14 @@ note = "Anthropic-compatible endpoint; every model role maps to the route model.
 [routes."claude.openrouter-free"]
 note = "Single fixed free model (pricing 0/0, live E2E on 2026-11-01); the paid openrouter route stays separate and is never a fallback here."
 
-[routes."claude.opencode-go"]
-default_model = "deepseek-v4.1-flash"
-note = "Go endpoint; Infisical OPENCODE_API_KEY (single key, Go allowance selected by this endpoint). DeepSeek V4.1 Flash needs Privacy > Regions = Global. Real response + tool call verified 2026-11-01; no zen/pay-as-you-go fallback."
-
 [routes."claude.deepseek"]
 # The DeepSeek Anthropic endpoint maps claude-* names internally and silently
 # maps anything else to deepseek-flash, so only the verified id is exposed.
 models = ["deepseek-flash"]
 note = "Anthropic-compatible endpoint; claude-* aliases are deliberately not exposed."
 
-[routes."claude.minimax"]
-note = "Default is the officially released MiniMax-M3.1-Flash; verify live M Plan access before rollout. Reasoning is always on, effort defaults to max. MiniMax-M3 remains selectable with --model."
-
-[routes."claude.logfare"]
-note = "Explicit Logfare route via the Anthropic-compatible /v1/messages surface (bare origin; Claude Code appends /v1/messages). Same account budget as opencode.logfare: 5,000 req/day, 6 concurrent, never a fallback target and never selected implicitly. Needs Infisical LOGFARE_API_KEY plus the /consent training opt-in (both models are premium). Real response + tool call verified 2026-11-17."
-
 [routes."claude.modelscope"]
 note = "ModelScope International via Anthropic-compatible endpoint (base_url = https://api-inference.modelscope.ai/v1). Free models with email-verified account. Real response + tool call verified 2026-11-18 on Qwen/Qwen3.8-27B. No Alibaba Cloud binding needed for international host."
-
-[routes."opencode.zen"]
-note = "Free zen models through the OpenCode client (free tier is client-bound)."
 
 [routes."opencode.openrouter"]
 
@@ -769,23 +538,8 @@ note = "Single fixed free model (pricing 0/0, live E2E on 2026-11-01); model ids
 
 [routes."opencode.deepseek"]
 
-[routes."opencode.minimax"]
-# OpenCode previously silently ignored the Preview id when absent from its
-# built-in catalog and fell back to Zen. Support for the formal ID has not
-# been verified with this OpenCode route. Keep MiniMax-M3 as default and
-# reject the unverified id until a live route/model verification passes.
-default_model = "MiniMax-M3"
-models = ["MiniMax-M3"]
-note = "Keep MiniMax-M3 as the known working route default; the formal MiniMax-M3.1-Flash id needs a live OpenCode catalog/selection smoke test before it can be enabled. Unlisted ids are rejected with exit 2."
-
-[routes."opencode.logfare"]
-note = "Explicit Logfare route (OpenAI-compatible https://logfare.ai/v1, custom provider registered via opencode_npm). Never a fallback target and never selected implicitly: 5,000 req/day, 6 concurrent per account. Needs Infisical LOGFARE_API_KEY plus the /consent training opt-in (both models are premium). Real response + shell-tool call + both models verified 2026-11-05."
-
 [routes."opencode.gemini"]
 note = "Explicit opt-in route to only gemini-4-hydrogen at xhigh. GEMINI_API_KEY is read only from Infisical; the process-scoped OpenCode guard pins every request to this model and stops on 429. Operator-reported dedicated AI Studio Free Tier project with no linked billing account or Prepay, but authoritative billing metadata remains unverified (issue #185); this is not a billing guarantee. No grounding tools, implicit fallback, or paid route."
-
-[routes."opencode.mistral"]
-note = "Infisical Vibe plan key, volume-first GLM 5.3 Flash, no automatic paid or model fallback. Verify real model availability before use."
 
 [routes."opencode.modelscope"]
 note = "ModelScope International via OpenAI-compatible endpoint (opencode_base_url = https://api-inference.modelscope.ai/v1). Free models with email-verified account. Real response + tool call verified 2026-11-18 on Qwen/Qwen3.8-27B. Custom provider registered via opencode_npm."
@@ -795,22 +549,8 @@ note = "ModelScope International via OpenAI-compatible endpoint (opencode_base_u
 [routes."omp.openrouter-free"]
 note = "Single fixed free model (pricing 0/0; Pi E2E 2026-11-01, OMP E2E 2026-11-04); omp_id = \"openrouter\" keeps the native OpenRouter provider id."
 
-[routes."omp.opencode-go"]
-default_model = "mimo-v2.6-flash"
-note = "Go endpoint via OMP's native opencode-go provider. Real response + tool call verified 2026-11-04; no zen/pay-as-you-go/model fallback."
-
-[routes."omp.mistral"]
-note = "Infisical Vibe plan key, OMP worker safeguards and pinned GLM 5.3 Flash default; stored credentials/overrides rejected."
-
 [routes."omp.deepseek"]
 note = "OMP resolves the native DeepSeek provider; both provider ids (deepseek-flash, deepseek-v4-pro) remain selectable. Live call reached the provider but the account returned HTTP 402 Insufficient Balance on 2026-11-04, so response/tool success is unverified; no fallback."
-
-[routes."omp.minimax"]
-note = "Default is the officially released MiniMax-M3.1-Flash. OMP selects the explicit model id; MiniMax-M3 remains selectable with --model. Live call reached the provider but the M Plan account returned HTTP 429 Token Plan limit on 2026-11-04, so response/tool success is unverified; no fallback."
-
-[routes."omp.logfare"]
-default_model = "deepseek-v4.1-flash-1017"
-note = "Logfare via omp_custom models.yml (OpenAI-compatible https://logfare.ai/v1, apiKey = LOGFARE_API_KEY env name under the dotfiles-omp-logfare profile). Same account budget as claude/opencode.logfare: 5,000 req/day, 6 concurrent, never a fallback target and never selected implicitly. Needs Infisical LOGFARE_API_KEY plus the /consent training opt-in. Live verification pending."
 
 [routes."omp.modelscope"]
 note = "ModelScope International via omp_custom models.yml (OpenAI-compatible /v1, apiKey = MODELSCOPE_API_KEY env). Free models with email-verified account. Real response + tool call verified 2026-11-18 on Qwen/Qwen3.8-27B via the opencode route; omp route pending live verification."
@@ -983,159 +723,9 @@ terms = "Pay-as-you-go account balance. A depleted balance fails the route (HTTP
 scope = "account"
 id = "deepseek"
 
-[catalog.providers.minimax]
-billing = "subscription"
-terms = "MiniMax M Plan subscription; usage draws on the plan allowance. Token Plan limits return HTTP 429 (observed 2026-11-04) and are never retried elsewhere."
-
-[catalog.providers.minimax.quota]
-scope = "plan"
-id = "minimax-m-plan"
-
-[catalog.providers.minimax.restriction]
-status = "restricted"
-provenance = "measured"
-note = "M Plan weekly window exhausted (session 0%, weekly 100%); resets 2026-11-13T12:30:01Z. An independent runtime report (Muse, 2026-11-12 11:45 JST) agrees the weekly allowance is used up and puts recovery at 11/13 20:50 JST. Routes stay off until a post-reset probe succeeds. No fallback."
-
-[catalog.providers.minimax.restriction.evidence]
-at = "2026-11-12T02:10:15Z"
-source = "probe"
-sha = "c618691ccfb307fbfaa7221a1b56a6c7958d1989"
-note = "Orca `account list` rateLimits.minimax: weekly.usedPercent=100, weekly.resetsAt=2026-11-13T12:30:01Z, session.usedPercent=0, status=ok (auth only), source=web."
-
-[catalog.providers.zen]
-billing = "free"
-terms = "OpenCode Zen free tier; client-bound, so no route outside the opencode harness exists."
-
-[catalog.providers.zen.quota]
-scope = "account"
-id = "opencode-zen"
-
-[catalog.providers.zen.restriction]
-status = "restricted"
-provenance = "measured"
-note = "HTTP 403 from the pi client; zen free models answer only inside OpenCode clients."
-
-[catalog.providers.zen.restriction.evidence]
-at = "2026-10-16T00:00:00Z"
-source = "live-e2e"
-sha = "17cf3483069f76c16b108bd4c9a81bf992eda60a"
-
-[catalog.providers.opencode-go]
-billing = "subscription"
-terms = "OpenCode Go, $10/month. One account/workspace key (OPENCODE_API_KEY) serves Zen and Go; the endpoint selects which allowance a request consumes. Extra Usage (pay-as-you-go overflow) must stay OFF in the Console; the launcher cannot see or change that account setting."
-
-[catalog.providers.opencode-go.models."deepseek-v4.1-flash".tool_call]
-value = true
-status = "verified-live"
-provenance = "measured"
-
-[catalog.providers.opencode-go.models."deepseek-v4.1-flash".tool_call.evidence]
-at = "2026-11-01T00:00:00Z"
-source = "live-e2e"
-sha = "57315124d62eaf090883666d2d17039cfce26849"
-note = "Real response + tool call via the claude route (observation recorded on that route below)."
-
 [catalog.providers.gemini]
 billing = "unknown"
 terms = "Operator reports a dedicated AI Studio Free Tier project with no linked billing account or Prepay (2026-11-19), but authoritative Google project/billing metadata is unverified; Infisical presence is not billing evidence. Explicit opt-in route only, never a fallback target."
-
-[catalog.providers.logfare]
-billing = "unknown"
-terms = "Premium community access: both models require the training opt-in (https://logfare.ai/consent) and Discord membership in the Logfare server; without them every request returns HTTP 403 (training_optin_required)."
-
-[catalog.providers.logfare.quota]
-scope = "account"
-id = "logfare"
-
-[catalog.providers.logfare.rate_limits]
-value = { per_minute = 40, per_hour = 1000, per_day = 5000 }
-status = "configured"
-provenance = "official"
-
-[catalog.providers.logfare.rate_limits.evidence]
-at = "2026-11-05T00:00:00Z"
-source = "provider-docs"
-sha = "6640c4457efba054e72614fceffc82a1954f8057"
-note = "Regular-account budget with 6 concurrent requests. New accounts: 10/min, 200/hour, 500/day, 2 concurrent for the first 24h."
-
-[catalog.providers.logfare.models."deepseek-v4.1-flash-1017".tool_call]
-value = true
-status = "configured"
-provenance = "official"
-
-[catalog.providers.logfare.models."deepseek-v4.1-flash-1017".tool_call.evidence]
-at = "2026-11-05T00:00:00Z"
-source = "provider-catalog"
-sha = "6640c4457efba054e72614fceffc82a1954f8057"
-note = "Public /v1/models: chat_capabilities.tools = true."
-
-[catalog.providers.logfare.models."deepseek-v4.1-flash-1017".context_window]
-value = 1048576
-status = "configured"
-provenance = "official"
-
-[catalog.providers.logfare.models."deepseek-v4.1-flash-1017".context_window.evidence]
-at = "2026-11-05T00:00:00Z"
-source = "provider-catalog"
-sha = "6640c4457efba054e72614fceffc82a1954f8057"
-note = "Enforced context_length on the public /v1/models catalog; no output cap."
-
-[catalog.providers.logfare.models."glm-5.3".tool_call]
-value = true
-status = "configured"
-provenance = "official"
-
-[catalog.providers.logfare.models."glm-5.3".tool_call.evidence]
-at = "2026-11-05T00:00:00Z"
-source = "provider-catalog"
-sha = "6640c4457efba054e72614fceffc82a1954f8057"
-note = "Public /v1/models: chat_capabilities.tools = true."
-
-[catalog.providers.logfare.models."glm-5.3".context_window]
-value = 262144
-status = "configured"
-provenance = "official"
-
-[catalog.providers.logfare.models."glm-5.3".context_window.evidence]
-at = "2026-11-05T00:00:00Z"
-source = "provider-catalog"
-sha = "6640c4457efba054e72614fceffc82a1954f8057"
-note = "Logfare enforces 262144; its upstream_metadata 1M claim is NOT what Logfare serves (larger input rejected 413)."
-
-[catalog.providers.mistral]
-billing = "subscription"
-terms = "Mistral Education/Pro plan; Vibe CLI PLAN key (Infisical MISTRAL_API_KEY, never a pay-as-you-go key). Included usage and API/Vibe limits are account-scoped. Pay-as-you-go stays OFF in Admin > Subscription for a hard account-side stop."
-
-[catalog.providers.mistral.quota]
-scope = "account"
-id = "mistral-education"
-
-[catalog.providers.mistral.models."zai-glm-5-3-flash".pricing]
-currency = "USD"
-
-[catalog.providers.mistral.models."zai-glm-5-3-flash".pricing.input_per_mtok]
-value = 0.15
-status = "configured"
-provenance = "estimated"
-
-[catalog.providers.mistral.models."zai-glm-5-3-flash".pricing.input_per_mtok.evidence]
-at = "2026-11-06T00:00:00Z"
-source = "config"
-sha = "9b9fff9aaa4c619d97f0f10ea3b510dd422c44fd"
-note = "CONFIG-DECLARED, not verified against Mistral's published docs: per-MTok LIST price for GLM 5.3 Flash transcribed from the provider comment in this file (commit 9b9fff9). List price, not the Education/Pro plan's effective billing."
-
-[catalog.providers.mistral.models."zai-glm-5-3-flash".pricing.output_per_mtok]
-value = 0.5
-status = "configured"
-provenance = "estimated"
-
-[catalog.providers.mistral.models."zai-glm-5-3-flash".pricing.output_per_mtok.evidence]
-at = "2026-11-06T00:00:00Z"
-source = "config"
-sha = "9b9fff9aaa4c619d97f0f10ea3b510dd422c44fd"
-note = "CONFIG-DECLARED, not verified against Mistral's published docs: per-MTok LIST price for GLM 5.3 Flash transcribed from the provider comment in this file (commit 9b9fff9). List price, not the Education/Pro plan's effective billing."
-
-# --- Route-level facts (harness x provider) ---
 
 [catalog.routes."claude.openrouter-free".e2e]
 value = [{ model = "nvidia/nemotron-3-ultra-550b-a55b:free", tool_call = true }]
@@ -1170,85 +760,6 @@ source = "live-e2e"
 sha = "9547021c2da03170e883dec307223c12f4a8480d"
 note = "Real response + shell tool call (file create verified on disk) via agent launcher print mode, omp 19.0.0, 2026-11-21."
 
-[catalog.routes."claude.opencode-go".quota]
-scope = "plan"
-id = "opencode-go"
-
-[catalog.routes."claude.opencode-go".e2e]
-value = [{ model = "deepseek-v4.1-flash", tool_call = true }]
-status = "verified-live"
-provenance = "measured"
-
-[catalog.routes."claude.opencode-go".e2e.evidence]
-at = "2026-11-01T00:00:00Z"
-source = "live-e2e"
-sha = "57315124d62eaf090883666d2d17039cfce26849"
-note = "Real response + tool call, claude 2.1.314."
-
-[catalog.routes."omp.opencode-go".quota]
-scope = "plan"
-id = "opencode-go"
-
-[catalog.routes."omp.opencode-go".e2e]
-value = [{ model = "mimo-v2.6-flash", tool_call = true }]
-status = "verified-live"
-provenance = "measured"
-
-[catalog.routes."omp.opencode-go".e2e.evidence]
-at = "2026-11-04T00:00:00Z"
-source = "live-e2e"
-sha = "bed3716a5008c424a3b2bf97204f1d8ebafe8a6b"
-note = "Real response + tool call, OMP."
-
-[catalog.routes."opencode.logfare".concurrency]
-value = 6
-status = "configured"
-provenance = "official"
-
-[catalog.routes."opencode.logfare".concurrency.evidence]
-at = "2026-11-05T00:00:00Z"
-source = "provider-docs"
-sha = "6640c4457efba054e72614fceffc82a1954f8057"
-note = "Account-wide concurrent request limit; new accounts: 2 for the first 24h."
-
-[catalog.routes."opencode.logfare".e2e]
-value = [
-  { model = "deepseek-v4.1-flash-1017", tool_call = true },
-  { model = "glm-5.3", tool_call = true },
-]
-status = "verified-live"
-provenance = "measured"
-
-[catalog.routes."opencode.logfare".e2e.evidence]
-at = "2026-11-05T00:00:00Z"
-source = "live-e2e"
-sha = "6640c4457efba054e72614fceffc82a1954f8057"
-note = "Real response + shell-tool call, both models."
-
-[catalog.routes."claude.logfare".concurrency]
-value = 6
-status = "configured"
-provenance = "official"
-
-[catalog.routes."claude.logfare".concurrency.evidence]
-at = "2026-11-05T00:00:00Z"
-source = "provider-docs"
-sha = "6640c4457efba054e72614fceffc82a1954f8057"
-note = "Same account-wide concurrent request limit as opencode.logfare; new accounts: 2 for the first 24h."
-
-[catalog.routes."claude.logfare".e2e]
-value = [
-  { model = "deepseek-v4.1-flash-1017", tool_call = true },
-  { model = "glm-5.3", tool_call = true },
-]
-status = "verified-live"
-provenance = "measured"
-
-[catalog.routes."claude.logfare".e2e.evidence]
-at = "2026-11-17T00:00:00Z"
-source = "live-e2e"
-note = "Real response + file-creation tool call on both models via `agent claude logfare` (claude 2.1.325, Anthropic /v1/messages at the bare origin)."
-
 [catalog.routes."omp.deepseek".restriction]
 status = "restricted"
 provenance = "measured"
@@ -1258,28 +769,6 @@ note = "HTTP 402 Insufficient Balance from the account; response/tool success un
 at = "2026-11-04T00:00:00Z"
 source = "live-e2e"
 sha = "bed3716a5008c424a3b2bf97204f1d8ebafe8a6b"
-
-[catalog.routes."omp.minimax".restriction]
-status = "restricted"
-provenance = "measured"
-note = "HTTP 429 Token Plan limit; response/tool success unverified. No fallback."
-
-[catalog.routes."omp.minimax".restriction.evidence]
-at = "2026-11-04T00:00:00Z"
-source = "live-e2e"
-sha = "bed3716a5008c424a3b2bf97204f1d8ebafe8a6b"
-note = "Real response + tool call, OMP."
-
-# ---------------------------------------------------------------------------
-# Free-tier catalog facts (measured 2026-11-13)
-#
-# Every entry below cites either a provider-published catalog/docs source or our
-# own live E2E. Prices are declared `free` only where the provider's own
-# machine-readable catalog reports a zero price AND our measured request
-# returned cost 0 (or the endpoint is documented as an anonymous free tier).
-# A free-tier rate limit is recorded under `rate_limits` so the probe/quota
-# modules refuse a live probe while a cooldown is active.
-# ---------------------------------------------------------------------------
 
 [catalog.providers.kilo]
 billing = "free"
@@ -1517,22 +1006,21 @@ note = "Real response + tool call + file edits on opencode 2.2.7 create-task (16
 
 [catalog.providers.groq]
 billing = "free"
-terms = "Free tier, no credit card, per organization and per model: 30 requests/minute, 1,000 requests/day, 8,000 tokens/minute, 200,000 tokens/day. The token budgets are binding; exceeding them returns 429 with Retry-After."
+terms = "Published Free Plan limits reviewed 2026-12-23: 10 RPM, 100 RPD, 8,000 TPM, 200,000 TPD per organization/model; actual account entitlement may vary. No additional spend authorized."
 
 [catalog.providers.groq.quota]
 scope = "account"
 id = "groq"
 
 [catalog.providers.groq.rate_limits]
-value = { per_minute = 30, per_day = 1000 }
+value = { per_minute = 10, per_day = 100 }
 status = "configured"
 provenance = "official"
 
 [catalog.providers.groq.rate_limits.evidence]
-at = "2026-11-13T00:00:00Z"
+at = "2026-12-23T00:00:00Z"
 source = "provider-docs"
-sha = "65a2bbc21d3e8dc889669c7bb818e567358a891f"
-note = "Groq rate-limit docs (30 RPM / 1,000 RPD / 8,000 TPM / 200,000 TPD for the gpt-oss models) and the live response headers x-ratelimit-limit-requests: 1000, x-ratelimit-limit-tokens: 8000 on 2026-11-13."
+note = "https://console.groq.com/docs/rate-limits Free Plan table: gpt-oss-120b, gpt-oss-20b, qwen3.8-27b: 10 RPM / 100 RPD / 8K TPM / 200K TPD. Not a live account measurement."
 
 [catalog.providers.groq.models."openai/gpt-oss-120b".tool_call]
 value = true
@@ -1725,39 +1213,6 @@ note = "Real response + shell tool calls (file create verified on disk) through 
 #
 [fallback_profile]
 
-[fallback_profile.omp-mistral-quota]
-id = "omp-mistral-quota"
-version = 1
-description = "Authorized fallback when omp.mistral quota exhausted"
-primary_route = "omp.mistral"
-authorized_at = "2026-11-12T00:00:00Z"
-authorized_by = "operator-name"
-expires_at = "2026-12-31T23:59:59Z"
-global_max_spend = 50
-candidates = [
-  { route = "omp.openrouter", model = "z-ai/glm-5.3-flash", billing = "metered", credential = "infisical", max_spend = 30, scope = "local-writes", note = "Paid fallback with Infisical credential" },
-  { route = "omp.openrouter-free", model = "nvidia/nemotron-3-ultra-550b-a55b:free", billing = "free", credential = "infisical", max_spend = 0, scope = "read-only", note = "Free tier fallback" },
-]
-
-# --- $0 free-tier continuity profiles (ADR-0018, measured 2026-11-13) -------
-#
-# These are the 429 safety nets for the paid allowances: when the primary's
-# allowance is exhausted, an explicitly authorized run may continue on another
-# FREE route. They are still opt-in — `agent <harness> <provider>` never
-# switches on its own, and `agent fallback <id>` only resolves/displays.
-#
-# The resolver enforces the important part mechanically: every candidate's
-# declared `billing` must match the provider's catalogued billing model, a
-# `free` candidate may not carry a positive `max_spend`, and a candidate that
-# shares the primary's quota scope is rejected as not-fresh capacity. So a
-# `global_max_spend = 0` profile cannot authorise any spend even if a
-# candidate is later mislabelled.
-#
-# `credential = "infisical"` matches Kilo/Requesty/Groq (all require_infisical).
-# OVHcloud is anonymous and deliberately NOT a candidate: its 2 req/min budget
-# cannot carry an agentic turn, and `anonymous` providers have no credential
-# source to name here.
-
 [fallback_profile.free-kilo-quota]
 id = "free-kilo-quota"
 version = 1
@@ -1785,18 +1240,4 @@ expires_at = "2026-12-31T23:59:59Z"
 global_max_spend = 0
 candidates = [
   { route = "opencode.kilo", model = "nvidia/nemotron-3-ultra-550b-a55b:free", billing = "free", credential = "infisical", max_spend = 0, scope = "local-writes", note = "Independent free account; 200 req/hour anonymous tier, per-upstream limits" },
-]
-
-[fallback_profile.free-go-to-kilo]
-id = "free-go-to-kilo"
-version = 1
-description = "$0 continuation when the OpenCode Go allowance (5h/weekly/monthly window) is exhausted"
-primary_route = "omp.opencode-go"
-authorized_at = "2026-11-13T00:00:00Z"
-authorized_by = "operator-authorized $0 free-tier continuity (ADR-0018)"
-expires_at = "2026-12-31T23:59:59Z"
-global_max_spend = 0
-candidates = [
-  { route = "omp.kilo", model = "nvidia/nemotron-3-ultra-550b-a55b:free", billing = "free", credential = "infisical", max_spend = 0, scope = "local-writes", note = "First free choice; fastest measured (23s create / 41s bug-fix)" },
-  { route = "omp.groq", model = "openai/gpt-oss-120b", billing = "free", credential = "infisical", max_spend = 0, scope = "local-writes", note = "Third free account; slow (320s) but functional" },
 ]
