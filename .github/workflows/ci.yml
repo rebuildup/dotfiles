@@ -61,7 +61,7 @@ jobs:
           bun script/agent.ts check
           bun script/agent.ts list > /dev/null
           bun script/agent.ts models kilo > /dev/null
-          for provider in minimax mistral opencode-go logfare zen; do
+          for provider in minimax mistral opencode-go logfare; do
             if bun script/agent.ts models "$provider" > /dev/null 2>&1; then
               echo "Unexpected selectable provider: $provider" >&2
               exit 1
