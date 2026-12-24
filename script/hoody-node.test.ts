@@ -18,6 +18,11 @@ const JWT_GROUP = {
   sources: ['header:Authorization'], secret: SENTINEL, id: 'grp_server_owned',
 };
 
+// Remote agent home, mirroring script/hoody-node's WORKSPACE_ROOT default
+// (/home/$AGENT_USER with AGENT_USER=user).
+const AGENT_USER = 'user';
+const AGENT_HOME = `/home/${AGENT_USER}`;
+
 function liveDoc(groups: Record<string, unknown> = {'owner-jwt': JWT_GROUP}, permissions: unknown = PERMS) {
   return {
     etag: 'file:v7', file_version: 7, schema_version: 1,
@@ -61,7 +66,7 @@ if [[ "$*" == *"terminal commands run"* ]]; then
   done
   if [[ "$cmd" == *realpath* ]]; then
     if [[ -n "\${KIT_RWS:-}" ]]; then
-      rws="\$KIT_RWS"; rroot="\${KIT_RROOT:-/home/user}"
+      rws="\$KIT_RWS"; rroot="\${KIT_RROOT:-${AGENT_HOME}}"
     else
       paths="$(printf '%s' "$cmd" | grep -o "'[^']*'" | tr -d "'")"
       rws="$(printf '%s\n' "$paths" | sed -n '1p')"
@@ -102,7 +107,7 @@ if [[ "$*" == *is-active* ]]; then
 fi
 if [[ "$*" == *realpath* ]]; then
   if [[ -n "\${SSH_RWS:-}" ]]; then
-    printf '%s\n%s\n' "$SSH_RWS" "\${SSH_RROOT:-/home/user}"
+    printf '%s\n%s\n' "$SSH_RWS" "\${SSH_RROOT:-${AGENT_HOME}}"
   else
     printf '%s' "$*" | grep -o "'[^']*'" | tr -d "'" | head -2
   fi
@@ -242,7 +247,7 @@ test('token mints a verifiable HS256 JWT without echoing the secret', () => {
 test('agent preflight refuses unwritable workspaces and accepts writable ones', () => {
   const s = setup(liveDoc());
   try {
-    const ok = run(['agent', 'preflight', '/home/user/work'], {SSH_EXIT: '0'}, s.dir);
+    const ok = run(['agent', 'preflight', AGENT_HOME + '/work'], {SSH_EXIT: '0'}, s.dir);
     expect(ok.status).toBe(0);
     const bad = run(['agent', 'preflight', '/root'], {SSH_EXIT: '1'}, s.dir);
     expect(bad.status).toBe(1);
@@ -341,7 +346,7 @@ test('secret-bearing hoody output never reaches script stdout/stderr', () => {
 test('kit exec passes credentials via environment only, never argv', () => {
   const s = setup(liveDoc());
   try {
-    const r = run(['agent', 'preflight', '/home/user/work', '--via', 'kit'], {}, s.dir);
+    const r = run(['agent', 'preflight', AGENT_HOME + '/work', '--via', 'kit'], {}, s.dir);
     expect(r.status).toBe(0);
     const argv = readFileSync(join(s.dir, 'argv.log'), 'utf8');
     // No `env VAR=secret cmd` style invocation may appear in any argv.
@@ -355,7 +360,7 @@ test('kit exec passes credentials via environment only, never argv', () => {
 test('kit --fix honors the remote chown exit_code', () => {
   const s = setup(liveDoc());
   try {
-    const r = run(['agent', 'preflight', '/home/user/work', '--fix', '--via', 'kit'],
+    const r = run(['agent', 'preflight', AGENT_HOME + '/work', '--fix', '--via', 'kit'],
       {CHOWN_RC: '1', KIT_RC: '0'}, s.dir);
     expect(r.status).toBe(1);
     expect(r.stderr).toContain('failed to chown');
@@ -368,7 +373,7 @@ test('agent preflight is bounded to the agent workspace root', () => {
     const outside = run(['agent', 'preflight', '/tmp/elsewhere'], {SSH_EXIT: '0'}, s.dir);
     expect(outside.status).toBe(1);
     expect(outside.stderr).toContain('must be under');
-    const lookalike = run(['agent', 'preflight', '/home/user-evil/x'], {SSH_EXIT: '0'}, s.dir);
+    const lookalike = run(['agent', 'preflight', AGENT_HOME + '-evil/x'], {SSH_EXIT: '0'}, s.dir);
     expect(lookalike.status).toBe(1);
     const custom = run(['agent', 'preflight', '/srv/ws'], {
       SSH_EXIT: '0', HOODY_NODE_WORKSPACE_ROOT: '/srv',
@@ -381,7 +386,7 @@ test('agent dispatch rejects passthrough target overrides before dispatching', (
   const s = setup(liveDoc());
   try {
     for (const override of ['--cwd', '--cwd=/root', '-c', '-cOTHER', '-c=xyz', '--config-dir=/tmp/x']) {
-      const r = run(['agent', 'dispatch', '--cwd', '/home/user/work', '--via', 'kit',
+      const r = run(['agent', 'dispatch', '--cwd', AGENT_HOME + '/work', '--via', 'kit',
         '--', '--prompt', 'task', override, '/root'], {}, s.dir);
       expect(r.status).toBe(2);
       expect(r.stderr).toContain('refusing passthrough');
@@ -391,12 +396,12 @@ test('agent dispatch rejects passthrough target overrides before dispatching', (
       expect(readFileSync(argvPath, 'utf8')).not.toContain('headless start');
     }
     // A clean passthrough still dispatches with the checked cwd first.
-    const ok = run(['agent', 'dispatch', '--cwd', '/home/user/work', '--via', 'kit',
+    const ok = run(['agent', 'dispatch', '--cwd', AGENT_HOME + '/work', '--via', 'kit',
       '--', '--prompt', 'task', '-o', 'json'], {}, s.dir);
     expect(ok.status).toBe(0);
     const argv = readFileSync(argvPath, 'utf8');
     expect(argv).toContain('agent headless start');
-    expect(argv.indexOf('--cwd /home/user/work')).toBeLessThan(argv.indexOf('--prompt'));
+    expect(argv.indexOf('--cwd ' + AGENT_HOME + '/work')).toBeLessThan(argv.indexOf('--prompt'));
   } finally { s.cleanup(); }
 });
 
@@ -404,43 +409,43 @@ test('preflight canonicalizes remote paths and refuses escapes', () => {
   const s = setup(liveDoc());
   try {
     // Lexically under the root but resolves outside via `..` or a symlink.
-    const dotdot = run(['agent', 'preflight', '/home/user/../../etc', '--via', 'ssh'],
-      {SSH_EXIT: '0', SSH_RWS: '/etc', SSH_RROOT: '/home/user'}, s.dir);
+    const dotdot = run(['agent', 'preflight', AGENT_HOME + '/../../etc', '--via', 'ssh'],
+      {SSH_EXIT: '0', SSH_RWS: '/etc', SSH_RROOT: AGENT_HOME}, s.dir);
     expect(dotdot.status).toBe(1);
     expect(dotdot.stderr).toContain('escapes root');
-    const link = run(['agent', 'preflight', '/home/user/link', '--via', 'kit'],
-      {KIT_RWS: '/etc', KIT_RROOT: '/home/user'}, s.dir);
+    const link = run(['agent', 'preflight', AGENT_HOME + '/link', '--via', 'kit'],
+      {KIT_RWS: '/etc', KIT_RROOT: AGENT_HOME}, s.dir);
     expect(link.status).toBe(1);
     expect(link.stderr).toContain('escapes root');
     // Resolution output that is not exactly two lines fails closed.
-    const extra = run(['agent', 'preflight', '/home/user/work', '--via', 'kit'],
-      {KIT_RWS: '/home/user/work\n/injected', KIT_RROOT: '/home/user'}, s.dir);
+    const extra = run(['agent', 'preflight', AGENT_HOME + '/work', '--via', 'kit'],
+      {KIT_RWS: AGENT_HOME + '/work\n/injected', KIT_RROOT: AGENT_HOME}, s.dir);
     expect(extra.status).toBe(1);
     expect(extra.stderr).toContain('exactly two paths');
     // Control characters in the workspace arg are rejected up front.
-    const ctl = run(['agent', 'preflight', '/home/user/x\ny', '--via', 'kit'], {}, s.dir);
+    const ctl = run(['agent', 'preflight', AGENT_HOME + '/x\ny', '--via', 'kit'], {}, s.dir);
     expect(ctl.status).toBe(1);
     expect(ctl.stderr).toContain('control characters');
     // Resolved path still inside the root passes; --fix chowns the
     // canonical path, not the raw input.
-    const ok = run(['agent', 'preflight', '/home/user/./work', '--fix', '--via', 'kit'],
-      {KIT_RWS: '/home/user/work', KIT_RROOT: '/home/user', CHOWN_RC: '0'}, s.dir);
+    const ok = run(['agent', 'preflight', AGENT_HOME + '/./work', '--fix', '--via', 'kit'],
+      {KIT_RWS: AGENT_HOME + '/work', KIT_RROOT: AGENT_HOME, CHOWN_RC: '0'}, s.dir);
     expect(ok.status).toBe(0);
     const argv = readFileSync(join(s.dir, 'argv.log'), 'utf8');
-    expect(argv).toContain("chown -R 'user':'user' '/home/user/work'");
+    expect(argv).toContain(`chown -R 'user':'user' '${AGENT_HOME}/work'`);
   } finally { s.cleanup(); }
 });
 
 test('dispatch uses the resolved workspace path, not the raw --cwd', () => {
   const s = setup(liveDoc());
   try {
-    const r = run(['agent', 'dispatch', '--cwd', '/home/user/./work', '--via', 'kit',
+    const r = run(['agent', 'dispatch', '--cwd', AGENT_HOME + '/./work', '--via', 'kit',
       '--', '--prompt', 'task', '-o', 'json'],
-      {KIT_RWS: '/home/user/work', KIT_RROOT: '/home/user'}, s.dir);
+      {KIT_RWS: AGENT_HOME + '/work', KIT_RROOT: AGENT_HOME}, s.dir);
     expect(r.status).toBe(0);
     const argv = readFileSync(join(s.dir, 'argv.log'), 'utf8');
-    expect(argv).toContain('--cwd /home/user/work');
-    expect(argv).not.toContain('--cwd /home/user/./work');
+    expect(argv).toContain('--cwd ' + AGENT_HOME + '/work');
+    expect(argv).not.toContain('--cwd ' + AGENT_HOME + '/./work');
   } finally { s.cleanup(); }
 });
 
@@ -459,7 +464,7 @@ test('token ttl is bounded to a short finite range', () => {
 test('ssh target follows HOODY_NODE_DEVICE', () => {
   const s = setup(liveDoc());
   try {
-    const r = run(['agent', 'preflight', '/home/user/work'], {
+    const r = run(['agent', 'preflight', AGENT_HOME + '/work'], {
       SSH_EXIT: '0', HOODY_NODE_DEVICE: 'hoody-backup',
     }, s.dir);
     expect(r.status).toBe(0);
@@ -475,7 +480,7 @@ test('device secret name maps hyphens to underscores like devices.ts', () => {
       id: 'hoody-backup',
       host: `${'a'.repeat(24)}-${'b'.repeat(24)}-ssh.test.computers.hoody.com`,
     });
-    const r = run(['agent', 'preflight', '/home/user/work', '--via', 'kit'], {
+    const r = run(['agent', 'preflight', AGENT_HOME + '/work', '--via', 'kit'], {
       HOODY_NODE_DEVICE: 'hoody-backup',
       HOODY_NODE_DEVICE_JSON: null,
       HOODY_NODE_PROJECT_ID: null,

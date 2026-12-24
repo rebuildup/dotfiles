@@ -92,6 +92,11 @@
       "skillPath": "skills/resource-efficiency/SKILL.md",
       "computedHash": "6c963d6d5d88c95038f7aed307bba3a51078d5c98745cc788c4f362a4d7cb70a"
     },
+    "rex-runtime": {
+      "source": "./skills",
+      "sourceType": "local",
+      "computedHash": "c5f0aa5273eb8bebc24f2055b8046ada7e12304f34ec976cf757278f0065b570"
+    },
     "sandbox-runtime": {
       "source": "rebuildup/aude-skills",
       "commit": "43d6393ba5bc2fe62df3123ccea9492ce51c4b04",

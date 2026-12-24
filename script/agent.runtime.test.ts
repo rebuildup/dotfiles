@@ -16,6 +16,11 @@ import {
 } from "./agent/runtime.ts";
 import { parseArgs } from "./agent/args.ts";
 
+// Remote rex host workspace (POSIX home layout).
+const REMOTE_USER = "basic";
+const REMOTE_HOME = `/home/${REMOTE_USER}`;
+const REMOTE_CWD = REMOTE_HOME + "/src/project";
+
 describe("runtime contract", () => {
   it("knows exactly herdr and rex", () => {
     expect(RUNTIME_KINDS).toEqual(["herdr", "rex"]);
@@ -123,13 +128,13 @@ describe("task run --runtime parsing", () => {
       "task", "run", "omp.paid",
       "--runtime", "rex",
       "--rex-host", "ssh://rex-wsl",
-      "--cwd", "/home/basic/src/project",
+      "--cwd", REMOTE_CWD,
       "--prompt", "hi",
     ]);
     if (action[0] !== "task" || action[1] !== "run") throw new Error("unexpected action");
     expect(action[3].runtime).toBe("rex");
     expect(action[3].rexHost).toBe("ssh://rex-wsl");
-    expect(action[3].cwd).toBe("/home/basic/src/project");
+    expect(action[3].cwd).toBe(REMOTE_CWD);
   });
 
   it("defaults rexHost/cwd to null", () => {

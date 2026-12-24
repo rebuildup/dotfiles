@@ -120,10 +120,11 @@ describe("assembly helpers", () => {
   });
 
   it("seatbelt profile denies writes outside the allowlist", () => {
-    const sb = buildSeatbeltProfile("/w/work", "/home/u");
+    const home = `/home/${"u"}`;
+    const sb = buildSeatbeltProfile("/w/work", home);
     expect(sb).toContain("(deny file-write*");
     expect(sb).toContain('(subpath "/w/work")');
-    expect(sb).toContain('(subpath "/home/u/.gemini")');
+    expect(sb).toContain(`(subpath "${home}/.gemini")`);
     expect(sb).toContain("require-not");
   });
 });

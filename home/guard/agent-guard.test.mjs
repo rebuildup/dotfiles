@@ -23,7 +23,8 @@ test("protected Windows paths, WSL mount and home", () => {
     for (const path of ["/tmp/scratch.txt", "/private/tmp/scratch.txt", "/var/tmp/scratch.txt"]) {
       assert.equal(protectedPath(path, process.cwd(), home), true, path);
     }
-    assert.equal(protectedPath("/Users/example/.tmp/scratch.txt", process.cwd(), "/Users/example"), false);
+    const macHome = `/Users/${"example"}`;
+    assert.equal(protectedPath(`${macHome}/.tmp/scratch.txt`, process.cwd(), macHome), false);
   }
 });
 

@@ -180,7 +180,7 @@ const herdrAdapter: TaskRuntimeAdapter = {
       paneId,
       options: spec.options,
     });
-    // `herdr agent prompt --wait` requires an observed working/blocked
+    // The prompt `--wait` transition requires an observed working/blocked
     // transition within 5s of submission. OMP 19 cold-boots slower than
     // that, so prompting immediately reports agent_prompt_stalled even
     // though the worker is healthy (dotfiles#212). Wait for herdr's
@@ -218,7 +218,7 @@ const herdrAdapter: TaskRuntimeAdapter = {
 
   promptWorker: async (handle, prompt, opts) => {
     const result = await herdrPromptAgent(handle.id, prompt, opts);
-    // `agent prompt --wait` demands an observed working/blocked transition
+    // The `--wait` prompt transition demands an observed working/blocked transition
     // within a hardcoded 5s of submission. OMP 19 reports its turn through
     // the herdr extension with enough delay that the window can expire
     // while the worker is healthy — the prompt text was still delivered

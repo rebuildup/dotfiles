@@ -95,7 +95,9 @@ describe("policy resolver: real repository (no mocks)", () => {
     expect(resolution.lockUnpinned).toBe(false);
     expect(resolution.skills.length).toBeGreaterThan(0);
     for (const skill of resolution.skills) {
-      expect(skill.source).toBe("rebuildup/aude-skills");
+      // Upstream skills pin rebuildup/aude-skills; project-authored skills
+      // (e.g. rex-runtime) record a local source inside this repository.
+      expect(["rebuildup/aude-skills", "./skills"]).toContain(skill.source ?? "");
       expect(skill.lockHash).toMatch(/^[0-9a-f]{64}$/);
     }
     expect(resolution.skills.every((skill) => skill.status === "ok")).toBe(true);
@@ -346,6 +348,35 @@ describe("policy resolver: fixture repositories (mocks)", () => {
       const resolution = resolvePolicy(root);
       expect(resolution.lockUnpinned).toBe(true);
       expect(factKinds(resolution)).toContain("lock-unpinned-source");
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  test("treats local-source lock entries as pinned (no upstream ref to float)", () => {
+    const root = mkdtempSync(join(tmpdir(), "policy-localskill-"));
+    try {
+      writeFixture(
+        root,
+        "skills-lock.json",
+        lockJson({
+          "pinned-skill": {
+            source: "rebuildup/project-init",
+            sourceType: "github",
+            skillPath: "skills/pinned-skill/SKILL.md",
+            computedHash: FRESH_SKILL_FOLDER_HASH,
+            rev: "release-0-3-0",
+          },
+          "local-skill": {
+            source: "./skills",
+            sourceType: "local",
+            computedHash: FRESH_SKILL_FOLDER_HASH,
+          },
+        }),
+      );
+      const resolution = resolvePolicy(root);
+      expect(resolution.lockUnpinned).toBe(false);
+      expect(factKinds(resolution)).not.toContain("lock-unpinned-source");
     } finally {
       rmSync(root, { recursive: true, force: true });
     }
