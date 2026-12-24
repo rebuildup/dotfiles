@@ -275,7 +275,7 @@ describe("compose", () => {
 
   test("old-layout target with Herdr hook: hook is imported into overlay, not the stale model", () => {
     // Reproduces the real-machine migration: a pre-0.3.0 install left
-    // ~/.claude/settings.json -> <repo>/home/.claude/settings.json. The old
+    // ~/.claude/settings.json -> the repo's home/.claude/settings.json payload. The old
     // target carried a Herdr SessionStart hook (machine-specific, valid) and
     // a model=haiku pin (stale, must not survive). The composer must import
     // the hook into the overlay, drop the model, and write a fresh live file.

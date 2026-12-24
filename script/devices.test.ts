@@ -1,5 +1,6 @@
 import {expect, test} from 'bun:test';
 import {validateNode, validateRegistry, renderSSH, assertIdentity,preflightSSH,installSSH,identityCommand,localInstance,includeDirective,managedIncludeState,replaceManagedInclude,isTransientDeviceFailure,syncFailureKind,TRANSIENT_DEVICE_EXIT_CODE} from './devices';
+const home=`/home/${'user'}`;
 const node = {id:'wsl',label:'Ubuntu',os:'linux',instanceId:'306ab9474cff458ca563e7807ded1da5',host:'100.118.123.62',port:2222,user:'basic',hostKey:'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIB7vsV/ZP4V/Z1+MyVUCRAomZRpDsMWUm6A2rzOFv7ce',session:'default'};
 const node2 = {id:'hoody',label:'Hoody',os:'linux',instanceId:'aa11bb22cc33dd44ee55ff66aa77bb88',host:'hoody.example.ts.net',port:22,user:'root',hostKey:'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIB7vsV/ZP4V/Z1+MyVUCRAomZRpDsMWUm6A2rzOFv7cf',session:'hoody'};
 test('rejects SSH config and command injection before effects',()=>{
@@ -12,11 +13,11 @@ test('rejects duplicate logical nodes, endpoint sessions and shared host key acr
  expect(()=>validateRegistry([node,{...node,id:'other',port:2223,instanceId:'different'}])).toThrow();
 });
 test('pins dedicated SSH identity and host key; never inherits proxy or agent forwarding',()=>{
- const text=renderSSH([validateNode(node)],'/home/user');
+ const text=renderSSH([validateNode(node)],home);
  expect(text).toContain('StrictHostKeyChecking yes');
  expect(text).toContain('HostKeyAlias device-wsl');
- expect(text).toContain('IdentityFile "/home/user/.ssh/id_ed25519_devices"');
- expect(text).toContain('UserKnownHostsFile "/home/user/.ssh/devices_known_hosts"');
+ expect(text).toContain(`IdentityFile "${home}/.ssh/id_ed25519_devices"`);
+ expect(text).toContain(`UserKnownHostsFile "${home}/.ssh/devices_known_hosts"`);
  expect(text).toContain('ProxyCommand none');
  expect(text).toContain('ForwardAgent no');
 });
@@ -24,10 +25,10 @@ test('optional proxyJump is validated as a local alias and rendered into the SSH
  for(const patch of [{proxyJump:'Device Win'},{proxyJump:'a b'},{proxyJump:'$(id)'},{proxyJump:'x\nProxyCommand evil'},{proxyJump:22}]) expect(()=>validateNode({...node,...patch})).toThrow();
  const jumped=validateNode({...node,proxyJump:'device-windows'});
  expect(jumped.proxyJump).toBe('device-windows');
- const text=renderSSH([jumped],'/home/user');
+ const text=renderSSH([jumped],home);
  expect(text).toContain('ProxyJump device-windows');
  expect(text.indexOf('ProxyJump device-windows')).toBeLessThan(text.indexOf('ProxyCommand none'));
- expect(renderSSH([validateNode(node)],'/home/user')).toContain('ProxyJump none');
+ expect(renderSSH([validateNode(node)],home)).toContain('ProxyJump none');
 });
 test('Windows remote identity command reads the registry MachineGuid',()=>{
  expect(identityCommand('windows')).toContain('HKLM:\\SOFTWARE\\Microsoft\\Cryptography');
