@@ -3,7 +3,7 @@
  * Herdr dispatch / observe / collect for agent tasks (dotfiles#100, Epic #86 T014).
  *
  * Uses Herdr agent start with model flags for model selection,
- * Herdr agent prompt for execution. Task state persisted to
+ * Herdr prompt submission for execution. Task state persisted to
  * ~/.local/share/agent/tasks/<taskId>.json.
  *
  * A Herdr worker is started by the Herdr server and inherits ITS

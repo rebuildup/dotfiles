@@ -6,26 +6,3 @@ schema_version: 1
 lanes:
   fast: "bun run typecheck"
   integration: "./script/test"
-
-waivers:
-  - rule_id: "AG-GATE-002"
-    reason: >-
-      Owner-approved v0.2.5 release change (rebuildup/dotfiles#419 owner
-      record): ci.yml gains workflow concurrency, per-job timeout-minutes,
-      and drops zen from the retired-provider probe now that opencode.zen
-      is legitimately selectable.
-    issue: "rebuildup/dotfiles#336"
-    expires: "2026-12-31"
-    paths:
-      - ".github/workflows/ci.yml"
-    approved_change_sha256: "2f43f5bff779d8900c499eaed0ddde8160bbdb7f3067b4bdd9d49a8205b9f0ed"
-  - rule_id: "AG-GATE-002"
-    reason: >-
-      Owner-approved v0.2.5 release change (rebuildup/dotfiles#419 owner
-      record): attestation-renewal.yml gains timeout-minutes: 10 so the
-      scheduled audit job cannot hang the gate.
-    issue: "rebuildup/dotfiles#336"
-    expires: "2026-12-31"
-    paths:
-      - ".github/workflows/attestation-renewal.yml"
-    approved_change_sha256: "c242c20ad819a07f54ba8c5908aa8eeeecaaabf484a38b3381baf9c75d4dc0f8"

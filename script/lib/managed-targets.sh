@@ -344,13 +344,15 @@ managed_dir_restore() {
   # empty-array expansions below.
   if ((${#MANAGED_D_PATHS[@]} > 0)); then
     for i in "${!MANAGED_D_PATHS[@]}"; do
-      mkdir -p "${MANAGED_D_PATHS[$i]}" 2>/dev/null || true
+      mkdir -p "${MANAGED_D_PATHS[$i]}" 2>/dev/null \
+        || printf 'warning: managed_dir_restore could not recreate %s\n' "${MANAGED_D_PATHS[$i]}" >&2
     done
   fi
   if ((${#MANAGED_L_PATHS[@]} > 0)); then
     for i in "${!MANAGED_L_PATHS[@]}"; do
       if [[ ! -e "${MANAGED_L_PATHS[$i]}" && ! -L "${MANAGED_L_PATHS[$i]}" ]]; then
-        ln -s "${MANAGED_L_TARGETS[$i]}" "${MANAGED_L_PATHS[$i]}" 2>/dev/null || true
+        ln -s "${MANAGED_L_TARGETS[$i]}" "${MANAGED_L_PATHS[$i]}" 2>/dev/null \
+          || printf 'warning: managed_dir_restore could not relink %s\n' "${MANAGED_L_PATHS[$i]}" >&2
       fi
     done
   fi
@@ -485,7 +487,8 @@ managed_dir_adopt() {
     return 2
   fi
   if [[ -n "${DOTFILES_TEST_ADOPT_HOOK:-}" ]]; then
-    DOTFILES_TEST_ADOPT_DIR="$dir" bash -c "$DOTFILES_TEST_ADOPT_HOOK" || true
+    DOTFILES_TEST_ADOPT_DIR="$dir" bash -c "$DOTFILES_TEST_ADOPT_HOOK" \
+      || printf 'warning: DOTFILES_TEST_ADOPT_HOOK exited nonzero\n' >&2
   fi
   verify="$(mktemp)" || { rm -f "$snap" "$tmp"; return 2; }
   if ! managed_dir_snapshot "$dir" "$dest" "$source_root" > "$verify" || ! cmp -s "$snap" "$verify"; then
@@ -521,7 +524,8 @@ managed_dir_adopt() {
   # preserved and before placement so fixtures can race a foreign entry
   # into the destination deterministically.
   if [[ -n "${DOTFILES_TEST_ADOPT_PLACE_HOOK:-}" ]]; then
-    DOTFILES_TEST_ADOPT_DIR="$dir" bash -c "$DOTFILES_TEST_ADOPT_PLACE_HOOK" || true
+    DOTFILES_TEST_ADOPT_DIR="$dir" bash -c "$DOTFILES_TEST_ADOPT_PLACE_HOOK" \
+      || printf 'warning: DOTFILES_TEST_ADOPT_PLACE_HOOK exited nonzero\n' >&2
   fi
   if [[ ! -e "$dir" && ! -L "$dir" ]] \
      && ln -s "$source" "$dir" 2>/dev/null \

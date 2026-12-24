@@ -518,7 +518,12 @@ export function resolvePolicy(repoRoot: string): PolicyResolution {
   const lockUnpinned =
     entries.length > 0 &&
     entries.some(
-      (entry) => !LOCK_PIN_KEYS.some((key) => typeof entry[key] === "string" && entry[key]),
+      (entry) =>
+        // Local/node_modules sources live inside this repository or its
+        // dependency tree: there is no upstream ref that can float.
+        entry.sourceType !== "local" &&
+        entry.sourceType !== "node_modules" &&
+        !LOCK_PIN_KEYS.some((key) => typeof entry[key] === "string" && entry[key]),
     );
   const skills = resolveSkills(repoRoot, lock);
 

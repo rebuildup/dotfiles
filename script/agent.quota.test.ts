@@ -319,12 +319,11 @@ describe("quotaReport: real catalog", () => {
   });
 
   test("observed restriction: fresh evidence surfaces with its date; stale drops fail-closed", () => {
-    // zen's committed evidence (2026-10-16) is 21 days old at the reference
-    // clock — expired under the module-header staleness claim, so the block
-    // is dropped (fail-closed) rather than shown undated.
+    // The real catalog carries no zen restriction (#416): the client bound
+    // is route composition, recorded in `terms` — which legitimately
+    // mentions the measured 403 — not a blocking restriction fact.
     const stale = quotaReport(catalog, "opencode.zen", { now: NOW });
     expect(stale.restriction).toBeNull();
-    expect(formatQuotaReport(stale)).not.toContain("HTTP 403");
     // A restriction with FRESH evidence is surfaced with its observed date.
     const freshRestriction: Catalog = {
       path: "fixture",

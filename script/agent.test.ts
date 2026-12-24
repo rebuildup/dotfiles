@@ -495,7 +495,7 @@ describePosix("agent launcher mock suite (POSIX stubs)", () => {
 test("production rejects retired and unverified routes before launch", withFixture((fixture) => {
   const list = fixture.run(["shortcuts"], { config: REAL_CONFIG });
   check(list.exitCode === 0, list.stderr.toString());
-  for (const provider of ["minimax", "mistral", "opencode-go", "logfare", "zen"]) {
+  for (const provider of ["minimax", "mistral", "opencode-go", "logfare"]) {
     check(!list.stdout.toString().includes("-" + provider), provider);
     const models = fixture.run(["models", provider], { config: REAL_CONFIG });
     check(models.exitCode === 2, provider);

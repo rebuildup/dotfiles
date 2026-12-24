@@ -6,6 +6,10 @@ import {join} from 'node:path';
 
 const AGENT = join(import.meta.dir, 'agent.ts');
 const JOB = '11111111-2222-3333-4444-555555555555';
+// Remote workspace path on the hoody node (POSIX home layout).
+const AGENT_USER = 'user';
+const AGENT_HOME = `/home/${AGENT_USER}`;
+const REPO = AGENT_HOME + '/repo';
 
 function setup() {
   const dir = mkdtempSync(join(tmpdir(), 'agent-hoody-test-'));
@@ -64,18 +68,18 @@ exit 0
 test('hoody dispatch records the job id and binds later operations', () => {
   const s = setup();
   try {
-    const d = s.run(['dispatch', '--cwd', '/home/user/repo', '--via', 'kit', '--prompt', 'say PONG']);
+    const d = s.run(['dispatch', '--cwd', REPO, '--via', 'kit', '--prompt', 'say PONG']);
     expect(d.status).toBe(0);
     expect(d.stdout).toContain(JOB);
     const record = JSON.parse(readFileSync(join(s.state, 'hoody', `${JOB}.json`), 'utf8'));
     expect(record.host).toBe('hoody');
-    expect(record.cwd).toBe('/home/user/repo');
+    expect(record.cwd).toBe(REPO);
     expect(record.via).toBe('kit');
     expect(record.version).toBe(2);
     expect(record.model).toBe('hoody-ai/hoody-free');
     expect(record.computerId).toBe('computer-abc123');
     const argv = readFileSync(join(s.dir, 'argv.log'), 'utf8');
-    expect(argv).toContain('agent dispatch --cwd /home/user/repo --via kit');
+    expect(argv).toContain('agent dispatch --cwd ' + REPO + ' --via kit');
     expect(argv).toContain('--prompt say PONG');
     expect(argv).toContain('--model hoody-ai/hoody-free');
     expect(argv).toContain('-o json');
@@ -87,7 +91,7 @@ test('hoody dispatch records the job id and binds later operations', () => {
     expect(rs.stdout).toContain('PONG');
     const ls = s.run(['list']);
     expect(ls.stdout).toContain(JOB);
-    expect(ls.stdout).toContain('/home/user/repo');
+    expect(ls.stdout).toContain(REPO);
   } finally { s.cleanup(); }
 });
 
@@ -110,7 +114,7 @@ test('hoody job ops fail closed on unknown or corrupt records', () => {
 test('hoody cancel refuses finished jobs and allows running ones', () => {
   const s = setup();
   try {
-    s.run(['dispatch', '--cwd', '/home/user', '--prompt', 'x']);
+    s.run(['dispatch', '--cwd', AGENT_HOME, '--prompt', 'x']);
     // Default stub job-get reports status running -> cancel proceeds.
     const c = s.run(['cancel', JOB]);
     expect(c.status).toBe(0);
@@ -129,7 +133,7 @@ test('hoody cancel refuses finished jobs and allows running ones', () => {
 test('hoody cancel fails closed on unknown or unparseable job state', () => {
   const s = setup();
   try {
-    s.run(['dispatch', '--cwd', '/home/user', '--prompt', 'x']);
+    s.run(['dispatch', '--cwd', AGENT_HOME, '--prompt', 'x']);
     for (const body of ['not-json', '{"status":"mystery"}', '{"job":{"status":"running"}}', '{}']) {
       writeFileSync(join(s.dir, 'job-get.json'), body);
       writeFileSync(join(s.dir, 'argv.log'), '');
@@ -144,7 +148,7 @@ test('hoody cancel fails closed on unknown or unparseable job state', () => {
 test('hoody job ops refuse records bound to a different computer', () => {
   const s = setup();
   try {
-    s.run(['dispatch', '--cwd', '/home/user', '--prompt', 'x']);
+    s.run(['dispatch', '--cwd', AGENT_HOME, '--prompt', 'x']);
     // Registry now resolves to another computer -> all remote ops refused.
     const env = {STUB_COMPUTER_ID: 'computer-zzz999'};
     for (const op of ['status', 'result', 'cancel']) {

@@ -5,7 +5,7 @@ description: Rexをoptional Supervisor/session Practiceとして使い、Worker 
 
 # Rex Runtime
 
-Layer: **Practice**（project-local。upstream-managed ではないため `skills-lock.json` には登録しない。`skills update` で消えた場合はこのファイルを正本として復元する）
+Layer: **Practice**（project-local の自作 Skill。正本は `skills/rex-runtime/` で、`skills add ./skills --skill rex-runtime` が `.agents/skills/` へ導入し `skills-lock.json` に `sourceType: "local"` で記録する。`skills update` は local source を skip する）
 
 RexはHerdrと並列の第2のagent execution runtimeである（ADR-0021）。Herdrの置換ではなく、Mac上でのGUI操作・session管理・OSC 7501 program-status観測を提供する独程経路。Windows/WSLのWorkerは当面Herdr経路を維持する。
 

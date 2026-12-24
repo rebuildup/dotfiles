@@ -129,10 +129,51 @@ describe("loadCatalog: real config", () => {
 
   test("active production catalog excludes retired and pending providers", () => {
     const current = loadCatalog(REAL_CONFIG);
-    for (const provider of ["minimax", "mistral", "opencode-go", "logfare", "zen"]) {
+    for (const provider of ["minimax", "mistral", "opencode-go", "logfare"]) {
       expect(current.providers[provider]).toBeUndefined();
       expect(Object.keys(current.routes).some((route) => route.endsWith("." + provider))).toBe(false);
     }
+  });
+
+  test("zen client bound is route composition, not a provider block (#416)", () => {
+    const current = loadCatalog(REAL_CONFIG);
+    // Zen's free tier answers only inside OpenCode clients (HTTP 403 to
+    // other clients, measured 2026-10-16). That is a composition
+    // constraint: exactly one *.zen route may exist and it must be
+    // opencode.zen. A provider-level `restricted` fact would wrongly mark
+    // the legitimate route unusable in recommend/fallback.
+    expect(current.providers.zen?.restriction ?? null).toBeNull();
+    expect((current.configuredRoutes ?? []).filter((r) => r.endsWith(".zen"))).toEqual(["opencode.zen"]);
+    // The 401 account block on kilo stays a provider restriction: every
+    // kilo route remains unusable until the key is rotated.
+    expect(current.providers.kilo?.restriction?.status).toBe("restricted");
+  });
+
+  test("2026-12-24 attestations pin the commit that recorded them (#416)", () => {
+    // Evidence sha must identify the tree that was actually verified — the
+    // #412 worktree commit — not the v0.2.4 baseline, which predates the
+    // zen provider and the refreshed allowlist.
+    const VERIFIED_SHA = "44c05b1b8b856ff47ad61356c9ac40499d5fc6b0";
+    const raw = Bun.TOML.parse(readFileSync(REAL_CONFIG, "utf8")) as {
+      catalog?: { providers?: Record<string, unknown>; routes?: Record<string, unknown> };
+    };
+    const evidenceShas: string[] = [];
+    const walk = (node: unknown): void => {
+      if (Array.isArray(node)) {
+        for (const item of node) walk(item);
+        return;
+      }
+      if (node !== null && typeof node === "object") {
+        const record = node as Record<string, unknown>;
+        if (typeof record.at === "string" && record.at.startsWith("2026-12-24") && typeof record.sha === "string") {
+          evidenceShas.push(record.sha);
+        }
+        for (const value of Object.values(record)) walk(value);
+      }
+    };
+    walk(raw.catalog);
+    expect(evidenceShas.length).toBeGreaterThan(0);
+    for (const sha of evidenceShas) expect(sha).toBe(VERIFIED_SHA);
   });
 
   test("free-tier providers are catalogued as free with a shared scope", () => {

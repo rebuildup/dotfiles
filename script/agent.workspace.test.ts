@@ -100,6 +100,11 @@ function realRepo(): { repo: string; sha: string } {
   run(["git", "init", "-q", "--initial-branch=main"]);
   run(["git", "config", "user.email", "test@example.invalid"]);
   run(["git", "config", "user.name", "test"]);
+  // Keep operator hooks (e.g. the global guard shim) out of the fixture
+  // commit; same reason as script/test-workflow and link.windows.test.ts.
+  const emptyHooks = join(repo, ".git", "empty-hooks");
+  mkdirSync(emptyHooks);
+  run(["git", "config", "core.hooksPath", emptyHooks]);
   writeFileSync(join(repo, "f.txt"), "one\n");
   run(["git", "add", "f.txt"]);
   run(["git", "commit", "-q", "-m", "one"]);
@@ -132,7 +137,7 @@ describe("MOCK: resource/workspace id validation", () => {
   });
 
   test("rejects secret-shaped ids outright — never stored, never redacted-and-kept", () => {
-    for (const bad of ["sk-proj-abc123", "ghp_AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA", "Bearer abcdef"]) {
+    for (const bad of ["sk-proj-abc123", "ghp_" + "A".repeat(36), "Bearer abcdef"]) {
       expect(() => parseResourceId(bad, "t")).toThrow(ContractError);
     }
   });

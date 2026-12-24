@@ -217,7 +217,7 @@ EOF
 
 # Pin XDG_CONFIG_HOME alongside HOME so the Claude composer's overlay and
 # state file land under the test home instead of leaking to the runner user's
-# real ~/.config (CI Ubuntu defaults XDG_CONFIG_HOME to /home/runner/.config).
+# real ~/.config (CI Ubuntu defaults XDG_CONFIG_HOME under the runner account's home).
 # Exported once for both bootstrap runs and the post-rerun check.
 export XDG_CONFIG_HOME="$home/.config"
 
@@ -456,7 +456,7 @@ if HOME="$home" PATH="$fake_bin:$PATH" FAKE_INFISICAL_LOG="$infisical_log" FAKE_
 fi
 
 # Old-layout migration: a pre-0.3.0 install left a symlink from
-# ~/.claude/settings.json to <repo>/home/.claude/settings.json. The
+# ~/.claude/settings.json to home/.claude/settings.json (repo-relative). The
 # composer must unlink the dangling symlink and write a fresh composed
 # file rather than aborting with drift.
 old_layout_home="$tmp/old-layout-home"

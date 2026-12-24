@@ -1,8 +1,16 @@
 # Agent Launcher
 
-## 2026-12-23 current routing boundary (#409)
+## 2026-12-24 verified routing boundary (#412)
 
-MiniMax, Mistral API, OpenCode Go and Logfare are retired. Devin, Codex and Vibe use native login only; no separate API allowance, secret injection or automatic fallback. Devin SWE-2 Flash has prior parallel implementation experience; SWE-2.1 is not a default until remeasured. Zen published candidate IDs (`deepseek-v4.1-flash-free`, `hy4-flash-free`, `mimo-v2.6-flash-free`, `nemotron-3.5-lightning-free`, `nemotron-3.5-super-vl-free`, `subq-savant-1.4-free`, `flint-v1.1-free`, `jev-1.13-free`, `big-pickle`, `tidepool-alpha-free`, `iceman-free`) are pending actual OpenCode client model-list confirmation; no Zen router route is active before that proof. See https://opencode.ai/docs/console/models/ and https://api-docs.deepseek.com/updates/ . Groq public free plan is 10 RPM / 100 RPD / 8K TPM (https://console.groq.com/docs/rate-limits); this is not current account entitlement. November speed, E2E, pricing and quota observations are historical, not renewed. OpenRouter, Requesty, Kilo, ModelScope and Antigravity current account authentication, quota and tool calls are unmeasured. Only `free-kilo-quota` and `opencode-requesty-quota` remain as explicitly authorized profiles, subject to existing freshness and $0 checks.
+Measured on this workstation (macOS, opencode 2.6.6, claude 2.1.355, omp 19.8.9, codex 0.179.0, devin 3000.17.27; full evidence in [agent-router-verification-2026-12-24](evidence/agent-router-verification-2026-12-24.md)):
+
+- **`nvidia/nemotron-3-ultra-550b-a55b` is retired upstream.** Every reseller still lists it at $0, but OpenRouter, Kilo and Requesty all answer 404 "Function … Not found". The `openrouter-free` allowlist and the `requesty`/`kilo` defaults moved to `nvidia/nemotron-3.5-lightning(:free)` / `nvidia/nemotron-3.5-lightning-30b-a3b`, verified live 2026-12-24.
+- **Kilo credential is dead.** The Infisical `KILO_API_KEY` returns HTTP 401 INVALID_TOKEN on chat completions; all `*.kilo` routes fail until the key is rotated. Kilo's anonymous tier still answers but is intentionally unused (account-scoped contract).
+- **Requesty works but is intermittently capped.** Free ids answer at `usage.cost = 0`; the organization enforces an in-flight concurrency limit that produced 429s for a period on 2026-12-24. New free id `nvidia/nemotron-3-nano-omni-30b-a3b-reasoning` verified (tool_call, cost 0).
+- **Zen is enabled.** `opencode models` on 2.6.6 was reconciled with the official free catalog: 9 client-listed free ids are configured under `opencode.zen` only (client-bound). Per-model account quota measured: `nemotron-3.5-lightning-free` (default, file-create E2E verified), `flint-v1.1-free` and `iceman-free` answered; the rest returned "Free usage limit reached".
+- **Groq, OVHcloud, ModelScope, Gemini catalog** — Groq `omp.groq` re-verified live (file create, 2026-12-24); OVHcloud anonymous tier returned persistent 429 on 2026-12-24 (unmeasured, historical evidence stands); ModelScope `Qwen/Qwen3.8-27B` re-verified (completion + write tool); Gemini `gemini-4-hydrogen` remains in the provider list but execution stays held (billing metadata unverified, issue #185).
+- **Native harnesses**: `devin` (logged in, SWE-2 Flash parallel implementation track record; SWE-2.1 not default until remeasured), `codex` (ChatGPT login), `agy` (Antigravity, Google AI Pro keyring) are passthrough native logins with no API-allowance accounting; `vibe` is not installed on this machine. No separate API allowance, secret injection or automatic fallback.
+- Only `free-kilo-quota` and `opencode-requesty-quota` remain as explicitly authorized profiles, subject to existing freshness and $0 checks; the requesty profile's candidate moved from the dead kilo route to `opencode.openrouter-free`.
 
 Unified launcher for AI coding harnesses (`agent` command).
 
@@ -93,30 +101,37 @@ Policy: [ADR-0018](adr/ADR-0018.md). Measurements:
 These routes are explicit opt-in alternatives under the $0 boundary. Historical provider observations do not establish current entitlement. Only the separately authorized continuity profiles below can switch routes, and no code path may move from a free route to a paid one.
 
 ```bash
-agent claude kilo            # first choice: Kilo free models (bare-origin Anthropic endpoint)
-agent opencode kilo          # Kilo free models (OpenAI-compatible /v1)
-agent omp kilo               # Kilo free models through OMP's native provider
+agent claude kilo            # Kilo free models — BLOCKED 2026-12-24 (key 401, pending rotation)
+agent opencode kilo          # Kilo free models — BLOCKED 2026-12-24 (key 401, pending rotation)
+agent omp kilo               # Kilo free models — BLOCKED 2026-12-24 (key 401, pending rotation)
 agent claude requesty        # independent free path (org-wide 200/day, 20/min)
 agent opencode requesty
 agent omp requesty           # same allowance via omp_custom models.yml
 agent opencode ovhcloud      # anonymous: NO credential, 2 req/min
 agent omp ovhcloud           # anonymous via models.yml `auth: none`, 2 req/min
 agent omp groq               # Groq free tier (8k tokens/min: OMP only)
+agent opencode zen           # OpenCode Zen free tier (client-bound)
 ```
 
 | route | default model | credential | limit that matters |
 |---|---|---|---|
-| `claude.kilo`, `opencode.kilo`, `omp.kilo` | `nvidia/nemotron-3-ultra-550b-a55b:free` | Infisical `KILO_API_KEY`, `require_infisical` | 200 req/hour anonymous; per-upstream limits |
-| `claude.requesty`, `opencode.requesty`, `omp.requesty` | `nvidia/nemotron-3-ultra-550b-a55b` | Infisical `REQUESTY_API_KEY`, `require_infisical` | 200 req/day, 20 req/min per organization (all free models combined) |
+| `claude.kilo`, `opencode.kilo`, `omp.kilo` | `nvidia/nemotron-3.5-lightning:free` | Infisical `KILO_API_KEY`, `require_infisical` — **401 on 2026-12-24, routes blocked until rotation** | 200 req/hour anonymous; per-upstream limits |
+| `claude.requesty`, `opencode.requesty`, `omp.requesty` | `nvidia/nemotron-3.5-lightning-30b-a3b` | Infisical `REQUESTY_API_KEY`, `require_infisical` | 200 req/day, 20 req/min per organization + in-flight concurrency cap (429 observed 2026-12-24) |
 | `opencode.ovhcloud`, `omp.ovhcloud` | `gpt-oss-120b` | **none** (`anonymous = true`) | 2 req/min per IP and per model |
 | `omp.groq` | `openai/gpt-oss-120b` | Infisical `GROQ_API_KEY`, `require_infisical` | 8,000 tokens/min (binding), 1,000 req/day |
+| `opencode.zen` | `nemotron-3.5-lightning-free` | OpenCode stored auth (`OPENCODE_API_KEY` optional) | per-model free quota; "Free usage limit reached" is terminal for that model |
 
-Selectable alternatives: on `kilo`, `--model kilo-auto/free` (free-model
-router), `--model cohere/north-mini-code:free` (code specialist),
-`--model reflection/beam-free` (1M context, ~4× slower),
-`--model nvidia/nemotron-3.5-lightning:free`; on `requesty`,
-`--model nvidia/nemotron-3.5-lightning-30b-a3b` or
-`--model google/gemma-4-31b-it`; on `ovhcloud`, `--model gpt-oss-20b` or
+Selectable alternatives: on `kilo` (all currently 401-blocked pending key
+rotation), `--model kilo-auto/free` (free-model
+router), `--model reflection/beam-contributor`,
+`--model nvidia/nemotron-3.5-super-vl:free`; on `requesty`,
+`--model nvidia/nemotron-3-nano-omni-30b-a3b-reasoning` or
+`--model google/gemma-4-31b-it`; on `zen`, `--model flint-v1.1-free`,
+`--model iceman-free`, `--model deepseek-v4.1-flash-free`,
+`--model hy4-flash-free`, `--model mimo-v2.6-flash-free`,
+`--model muse-ember-1.1-free`, `--model nemotron-3.5-super-vl-free` or
+`--model big-pickle` (several were quota-limited on 2026-12-24); on
+`ovhcloud`, `--model gpt-oss-20b` or
 `--model Meta-Llama-3_3-70B-Instruct` (slower; timed out on the bug-fix
 evaluation).
 
@@ -126,6 +141,11 @@ evaluation).
   OpenCode turn's system prompt plus tool definitions alone requests
   ~9.9–10.7k tokens, so every real turn is rejected with 429 before a
   response. OMP's smaller prompt stays under it and completes real tasks.
+- **No `claude.zen` / `omp.zen`.** Zen's free tier answers only inside
+  OpenCode clients — non-OpenCode clients get HTTP 403 (pi client measured
+  2026-10-16). The client bound is enforced as route composition: exactly
+  one `*.zen` route exists and the contract test pins that set, so no other
+  harness can be added without changing the test.
 - **No `claude.ovhcloud`.** The endpoint is
   OpenAI-compatible only (`POST /v1/messages` → 404), and the Anthropic
   adapter must send an auth token — with a credential-free endpoint Claude
@@ -178,7 +198,7 @@ omp_custom = true               # OMP has no native `requesty` provider id:
                                  # and starts OMP with `--profile`.
 omp_api = "openai-completions"  # optional; defaults to this. Must be one of
                                  # OMP's documented wire protocols.
-[providers.requesty.omp_models."nvidia/nemotron-3-ultra-550b-a55b"]
+[providers.requesty.omp_models."nvidia/nemotron-3.5-lightning-30b-a3b"]
 context = 1048576               # per-model contextWindow/maxTokens for the
 output = 65536                  # generated models.yml; falls back to the
                                 # opencode_models limits when absent.
@@ -250,19 +270,28 @@ continuity profile (ADR-0017 mechanism, ADR-0018 policy). Inspect it first —
 `agent fallback <id>` only resolves and displays, it never executes:
 
 ```bash
-agent fallback free-kilo-quota          # Kilo exhausted -> Groq
-agent fallback opencode-requesty-quota  # Requesty exhausted -> Kilo (OpenCode)
+agent fallback free-kilo-quota          # profile inspect only — see note below
+agent fallback opencode-requesty-quota  # Requesty exhausted -> OpenRouter free (OpenCode)
 agent fallback <id> --json              # redacted machine-readable form
 ```
+
+`STATUS: USABLE` reports candidate eligibility only — it says nothing about
+the primary route's health. `free-kilo-quota` currently resolves `USABLE`
+because its `omp.groq` candidate is verified-live, while its primary
+`omp.kilo` is 401-blocked; do not run tasks against the kilo primary as
+normal operations. The profile stays defined (opt-in only, never implicit)
+so continuity resumes automatically once `KILO_API_KEY` is rotated and the
+routes re-verify — credential rotation itself is an operator action, not a
+launcher fallback.
 
 To actually run the task under a profile, dispatch it through Herdr with
 `agent task run` — the same resolution/authorization checks apply, and the
 executor only advances to a candidate on a *classified* failure (unknown
-failures stop):
+failures stop). Current operational example:
 
 ```bash
-agent task run omp.kilo --model nvidia/nemotron-3-ultra-550b-a55b:free \
-  --fallback free-kilo-quota --prompt "fix the failing test" \
+agent task run opencode.requesty --model nvidia/nemotron-3.5-lightning-30b-a3b \
+  --fallback opencode-requesty-quota --prompt "fix the failing test" \
   --accept "bun test script/ passes"
 agent task status <task-id>             # durable attempts/failures
 ```
@@ -435,9 +464,11 @@ or weaken freshness checks to avoid renewal.
 
 Logfare closed on 2026-12-17; its former routes are removed.
 
-`omp.requesty`, `omp.modelscope` and `omp.ovhcloud` likewise run through
-`omp_custom` profiles; their live response/tool-call verification is still
-pending and the route notes say so.
+`omp.requesty` and `omp.modelscope` likewise run through `omp_custom`
+profiles; Requesty was re-verified live on 2026-12-24 (real completion +
+tool call at `usage.cost = 0`, subject to an observed in-flight concurrency
+429). `omp.ovhcloud`/`opencode.ovhcloud` remain unmeasured — the anonymous
+tier returned persistent 429s on 2026-12-24 and the route stays `restricted`.
 
 The 2026-11-17 audit of every other provider × harness gap (including why
 `claude.mistral`, `opencode.opencode-go`, `claude.groq` and
