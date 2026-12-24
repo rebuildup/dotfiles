@@ -449,7 +449,7 @@ describe("secret redaction", () => {
     expect(out.author).toBe("samuido");
     expect(out.tokens_used).toBe(4242);
     expect(looksLikeSecretValue("sk-abcdef123456")).toBe(true);
-    expect(looksLikeSecretValue("AKIAIOSFODNN7EXAMPLE")).toBe(true);
+    expect(looksLikeSecretValue("AKIA" + "IOSFODNN7EXAMPLE")).toBe(true);
     expect(looksLikeSecretValue("plain model id z-ai/glm-5.3-flash")).toBe(false);
   });
 

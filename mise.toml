@@ -20,7 +20,7 @@ description = "Reconcile the adopted aude-skills set for the configured agents"
 run = """
 bunx skills@1.9.1 add rebuildup/aude-skills --skill \
   agent-delivery-estimation agent-recovery correctness-assurance design-refinement engineering-decisions \
-  github-delivery herdr-runtime interaction-discipline linear-release-control onboarding \
+  github-delivery herdr-runtime interaction-discipline onboarding \
   parallel-orchestration policy-evaluation quality-gate sandbox-runtime secrets-management \
   security-audit security-maintenance system-quality worktree-workflow \
   --agent claude-code --agent codex -y

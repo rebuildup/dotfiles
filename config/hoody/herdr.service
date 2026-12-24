@@ -7,8 +7,7 @@ Wants=network-online.target
 Type=simple
 User=user
 Group=user
-Environment=HOME=/home/user
-ExecStart=/home/user/.local/bin/herdr --session hoody server
+ExecStart=${HOME}/.local/bin/herdr --session hoody server
 Restart=on-failure
 RestartSec=5
 
