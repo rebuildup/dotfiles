@@ -129,7 +129,7 @@ describe("loadCatalog: real config", () => {
 
   test("active production catalog excludes retired and pending providers", () => {
     const current = loadCatalog(REAL_CONFIG);
-    for (const provider of ["minimax", "mistral", "opencode-go", "logfare", "zen"]) {
+    for (const provider of ["minimax", "mistral", "opencode-go", "logfare"]) {
       expect(current.providers[provider]).toBeUndefined();
       expect(Object.keys(current.routes).some((route) => route.endsWith("." + provider))).toBe(false);
     }

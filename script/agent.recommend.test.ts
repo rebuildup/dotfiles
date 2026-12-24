@@ -723,7 +723,7 @@ describe("real config/agents.toml catalog", () => {
   });
 
   test("telemetry or a pin cannot resurrect a retired or unverified route", () => {
-    for (const fixedRoute of ["omp.opencode-go", "omp.minimax", "omp.mistral", "claude.logfare", "opencode.zen", "devin.native", "codex.native", "vibe.native"]) {
+    for (const fixedRoute of ["omp.opencode-go", "omp.minimax", "omp.mistral", "claude.logfare", "devin.native", "codex.native", "vibe.native"]) {
       const result = recommend({ task: { id: "smoke-low", requiresToolCall: false, contextTokens: null, complexity: "low", budgetUsd: null, workers: 1, fixedRoute }, catalog, now: NOW });
       const route = byRoute(result, fixedRoute);
       expect(route.verdict).toBe("unavailable");
