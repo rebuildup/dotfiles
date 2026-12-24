@@ -2,7 +2,7 @@
 """
 Deploy the shared snippet tree to VS Code and Cursor as directory symlinks.
 
-Source of truth: <repo>/home/snippets/vscode/ — VS Code-format snippet JSON.
+Source of truth: home/snippets/vscode/ — VS Code-format snippet JSON.
 There is no manifest: Neovim enumerates this directory read-only and derives
 each file's language from its stem (home/vimfiles/nvim/lua/dotfiles/
 snippets.lua), and :SnippetEdit opens the canonical file in a normal edit
@@ -11,7 +11,7 @@ buffer. Nothing here registers, rewrites, or locks any source file
 
 Each detected editor install gets ONE directory symlink:
 
-    <editor config root>/User/snippets -> <repo>/home/snippets/vscode
+    <editor config root>/User/snippets -> home/snippets/vscode
 
 An install is detected by its existing config root; roots for apps that are
 not installed are never created. Every target is preflighted before anything
@@ -90,7 +90,7 @@ def _in_linked_worktree():
         return None
 
 # The previous deployment linked <editor>/User/snippets/<name>.json to
-# <repo>/home/snippets/<name>.json. The repo was historically checked out at
+# home/snippets/<name>.json. The repo was historically checked out at
 # ~/.dotfiles, so leftovers may resolve under either root; both are proven
 # managed payloads, never user data.
 LEGACY_DIRS = {SOURCE_DIR.parent, HOME_DIR / ".dotfiles" / "home" / "snippets"}

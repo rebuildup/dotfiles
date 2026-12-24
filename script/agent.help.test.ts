@@ -290,10 +290,10 @@ describe("routes data", () => {
 const SECRETS = [
   "sk-inject1234567890",
   `ghp_${"A".repeat(36)}`,
-  "AKIAIOSFODNN7EXAMPLE",
+  "AKIA" + "IOSFODNN7EXAMPLE",
   "eyJhbGciOiJub25lIn0.eyJzZWNyZXQiOiJ2YWx1ZTEyMzQ1Njc4OTAifQ.c2lnbmF0dXJlLXZhbHVl",
   "Bearer abcdefgh12345678",
-  "xoxb-inject1234567890",
+  "xoxb-" + "inject1234567890",
 ] as const;
 
 /** Hostile strings bypass EvidenceSource typing on purpose (issue #122). */

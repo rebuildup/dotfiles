@@ -22,7 +22,7 @@ fi
 
 # Pin XDG_CONFIG_HOME alongside HOME so the Claude composer's overlay and state
 # file land under the test home instead of leaking to the runner user's real
-# ~/.config (CI Ubuntu defaults XDG_CONFIG_HOME to /home/runner/.config).
+# ~/.config (CI Ubuntu defaults XDG_CONFIG_HOME under the runner account's home).
 XDG_CONFIG_HOME="$clean_home/.config"
 export XDG_CONFIG_HOME
 

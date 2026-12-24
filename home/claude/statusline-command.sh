@@ -34,19 +34,19 @@ ctx="$(printf '%s' "$input" | jq -r '
   | if . != null then ((. | floor) | tostring) + "%" else empty end
 ')"
 
-branch="$(git -C "$dir" --no-optional-locks symbolic-ref --short HEAD 2>/dev/null || true)"
-upstream="$(git -C "$dir" --no-optional-locks rev-parse --abbrev-ref '@{u}' 2>/dev/null || true)"
+branch="$(git -C "$dir" --no-optional-locks symbolic-ref --short HEAD 2>/dev/null)" || branch=""
+upstream="$(git -C "$dir" --no-optional-locks rev-parse --abbrev-ref '@{u}' 2>/dev/null)" || upstream=""
 
 ahead=""
 behind=""
 if [[ -n "$upstream" ]]; then
-  ahead="$(git -C "$dir" --no-optional-locks rev-list --count '@{u}..HEAD' 2>/dev/null || true)"
-  behind="$(git -C "$dir" --no-optional-locks rev-list --count 'HEAD..@{u}' 2>/dev/null || true)"
+  ahead="$(git -C "$dir" --no-optional-locks rev-list --count '@{u}..HEAD' 2>/dev/null)" || ahead=""
+  behind="$(git -C "$dir" --no-optional-locks rev-list --count 'HEAD..@{u}' 2>/dev/null)" || behind=""
 fi
 
 pr="$(printf '%s' "$input" | jq -r '.pr.url // empty')"
 if [[ -z "$pr" ]]; then
-  remote="$(git -C "$dir" --no-optional-locks remote get-url origin 2>/dev/null || true)"
+  remote="$(git -C "$dir" --no-optional-locks remote get-url origin 2>/dev/null)" || remote=""
   case "$remote" in
     *github.com*)
       pr="https://github.com/$(printf '%s' "$remote" | sed -E 's#(git@|https://)?github.com[:/]([^/]+)/([^/.]+)(\.git)?$#\2/\3#')/pulls"

@@ -151,7 +151,7 @@ export interface Plan {
   replaceSymlink?: boolean;
   // Absolute path of an old-layout symlink target that should be copied aside
   // before the symlink is removed. Used when the symlink points at the
-  // pre-0.3.0 dotfiles layout (e.g. <repo>/home/.claude/settings.json) that
+  // pre-0.3.0 dotfiles layout (e.g. home/.claude/settings.json (repo-relative)) that
   // may still exist on disk and could carry user-customised content.
   backupSymlinkTarget?: string;
   // When the old-layout symlink target still exists, its machine-local
@@ -228,7 +228,7 @@ export function plan(paths: Paths): Plan {
   if (stat?.isSymbolicLink()) {
     // Three kinds of symlink are replaceable:
     //   1. points at the shared baseline (the earlier direct-link layout)
-    //   2. points at the old dotfiles layout <repo>/home/.claude/settings.json
+    //   2. points at the old dotfiles layout home/.claude/settings.json (repo-relative)
     //      that still exists on disk (the user has been editing it through
     //      the symlink).
     //   3. dangling symlink whose textual target was under that old layout

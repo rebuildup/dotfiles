@@ -1,0 +1,25 @@
+# dotfiles quality profile
+# Lane declarations and waivers consumed by `guard check` (AG-CI-002,
+# AG-WAIVER-001). Lane commands must resolve to tracked tasks/scripts.
+schema_version: 1
+
+lanes:
+  fast: "bun run typecheck"
+  integration: "./script/test"
+
+waivers:
+  - rule_id: AG-PORT-001
+    reason: >-
+      Test fixtures intentionally embed POSIX/macOS absolute-home path
+      shapes (/home/<user>/, /Users/<user>/) to exercise path handling in
+      the launcher, link and devices suites; real leaks in config, scripts
+      and workflows were fixed in code under rebuildup/dotfiles#336.
+    issue: rebuildup/dotfiles#336
+    expires: 2027-03-24
+  - rule_id: AG-SKILL-001
+    reason: >-
+      rex-runtime is a project-local skill owned by this repository (its
+      SKILL.md states it is intentionally absent from skills-lock.json),
+      so the tracked skill file is not upstream-vendored content.
+    issue: rebuildup/dotfiles#336
+    expires: 2027-03-24
