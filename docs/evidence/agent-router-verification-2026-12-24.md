@@ -1,7 +1,12 @@
 # Agent-router verification — 2026-12-24 (#412)
 
-Measured on the operator workstation (macOS, arm64) against the v0.2.4
-baseline (`7b4153c9e00c1e3afb3f5e64d2e8ae4a594fbe81`). All provider calls
+Measured on the operator workstation (macOS, arm64) on the #412 ticket
+worktree. The committed form of the verified `config/agents.toml` and the
+unchanged `script/agent*` launcher runtime is
+`44c05b1b8b856ff47ad61356c9ac40499d5fc6b0`, on the v0.2.4 baseline
+`7b4153c9e00c1e3afb3f5e64d2e8ae4a594fbe81` — the baseline predates the
+zen provider and the new allowlist entries, so it is context, not
+execution evidence. All provider calls
 went through `script/with-secrets` (Infisical project `d4c2fc09-…`, env
 `dev`, 17 secrets injected); no secret values appear in this document.
 
@@ -29,9 +34,11 @@ codex 0.179.0, devin 3000.17.27. `vibe` is not installed on this machine.
   `nvidia/nemotron-3-ultra-550b-a55b` answers 404 (retired upstream).
 - `nvidia/nemotron-3-nano-omni-30b-a3b-reasoning` is newly allowlisted:
   real completion + `tool_call` verified, `usage.cost = 0`.
-- During harness E2E the organization hit an in-flight concurrency cap
-  (HTTP 429); raw probes succeeded. The 200/day, 20/min org-wide limits
-  stand; the concurrency cap is noted in the catalog.
+- Evidence layers are distinct: direct raw chat-completion probes
+  succeeded, while launcher-driven harness E2E turns hit an in-flight
+  concurrency cap (HTTP 429) for a period. The raw probe success does not
+  establish harness-level success for that window; the 200/day, 20/min
+  org-wide limits stand and the concurrency cap is noted in the catalog.
 
 ### kilo — credential dead
 
@@ -79,9 +86,10 @@ codex 0.179.0, devin 3000.17.27. `vibe` is not installed on this machine.
   the credential path.
 - Per-model account quota measured 2026-12-24: `nemotron-3.5-lightning-free`
   (full file-create E2E, `probe-zen.txt`), `flint-v1.1-free` and
-  `iceman-free` answered real completions; the remaining enabled ids
-  returned "Free usage limit reached" — expected per-model quota resets,
-  not billing routes.
+  `iceman-free` answered real completions — those three are the verified
+  successes. The other six enabled ids returned "Free usage limit
+  reached": a per-model quota state, neither a verified success nor a
+  billing route.
 - `subq-savant-1.4-free`, `jev-1.13-free`, `tidepool-alpha-free` dropped
   from the client list; not enabled.
 
@@ -101,6 +109,9 @@ injection or automatic fallback:
 - `agy` (Antigravity) — Google AI Pro keyring login.
 - `vibe` — CLI not installed on this machine.
 
+Login status was the only check performed; it is not evidence of per-task
+execution capability, which was not re-verified on 2026-12-24.
+
 ## Routing outcome
 
 - `openrouter-free` allowlist reduced to `nvidia/nemotron-3.5-lightning:free`
@@ -114,8 +125,12 @@ injection or automatic fallback:
   dead `opencode.kilo` ultra route to `opencode.openrouter-free` /
   `nvidia/nemotron-3.5-lightning:free`. `free-kilo-quota` unchanged
   (kilo primary, groq candidate).
-- All catalog e2e attestations use evidence sha
-  `7b4153c9e00c1e3afb3f5e64d2e8ae4a594fbe81` (v0.2.4 base).
+- Catalog attestations dated 2026-12-24 carry evidence sha
+  `44c05b1b8b856ff47ad61356c9ac40499d5fc6b0` — the commit that recorded
+  these observations (corrected under #416; the v0.2.4 base sha was wrong
+  because that tree contains neither `opencode.zen` nor the refreshed
+  allowlist). Attestations keep the sha of the commit that recorded them;
+  older entries are unchanged.
 
 ## Validation
 

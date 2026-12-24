@@ -13,7 +13,7 @@
  */
 
 import { describe, test, expect } from "bun:test";
-import { realpathSync } from "node:fs";
+import { readFileSync, realpathSync } from "node:fs";
 import { dirname, join } from "node:path";
 import {
   recommend,
@@ -683,6 +683,40 @@ describe("real config/agents.toml catalog", () => {
     maxAgeMs: 60 * 24 * 60 * 60 * 1000,
   });
 
+  // Freshness anchor derived from the committed evidence itself: the fixed
+  // NOW above predates the 2026-12-24 attestations, which would read as
+  // future-dated (invalid) evidence. Deriving `now` keeps the freshness
+  // checks exercised without coupling the suite to the renewal calendar.
+  const rawCatalog = Bun.TOML.parse(readFileSync(REAL_CONFIG, "utf8")) as { catalog?: unknown };
+  let freshestEvidenceMs = 0;
+  const collectEvidenceAt = (node: unknown): void => {
+    if (Array.isArray(node)) {
+      for (const item of node) collectEvidenceAt(item);
+      return;
+    }
+    if (node !== null && typeof node === "object") {
+      const record = node as Record<string, unknown>;
+      if (typeof record.at === "string") {
+        const ms = Date.parse(record.at);
+        if (Number.isFinite(ms) && ms > freshestEvidenceMs) freshestEvidenceMs = ms;
+      }
+      for (const value of Object.values(record)) collectEvidenceAt(value);
+    }
+  };
+  collectEvidenceAt(rawCatalog.catalog);
+  const EVIDENCE_NOW = freshestEvidenceMs + 24 * 60 * 60 * 1000;
+  const smokeTask = {
+    id: "smoke-low",
+    requiresToolCall: false,
+    contextTokens: null,
+    complexity: "low" as const,
+    budgetUsd: null,
+    workers: 1,
+    fixedRoute: null,
+  };
+  const recommendAtEvidenceTime = () =>
+    recommend({ task: smokeTask, catalog, now: EVIDENCE_NOW, maxAgeMs: 60 * 24 * 60 * 60 * 1000 });
+
   test("client-bound zen provider is unavailable from the observed restriction", () => {
     // zen has no route-level catalog entry; a measured record makes it a
     // candidate, and the provider-level observed 403 block must exclude it.
@@ -720,6 +754,33 @@ describe("real config/agents.toml catalog", () => {
     const zen = byRoute(withZen, "opencode.zen");
     expect(zen.verdict).toBe("unavailable");
     expect(zen.reasons.some((r) => r.kind === "quota" && r.impact === "blocking" && /403/.test(r.detail))).toBe(true);
+  });
+
+  test("opencode.zen is recommendable: client bound is route composition (#416)", () => {
+    // The committed catalog no longer carries a provider-level zen
+    // restriction — the 403 client bound is expressed by the route set
+    // (opencode.zen only, pinned in agent.catalog.test.ts). With fresh
+    // verified-live e2e evidence the route must not be blocked.
+    const fresh = recommendAtEvidenceTime();
+    const zen = byRoute(fresh, "opencode.zen");
+    expect(zen.verdict).not.toBe("unavailable");
+    expect(
+      zen.reasons.some((r) => r.impact === "blocking" && /restriction|403/.test(r.detail)),
+    ).toBe(false);
+  });
+
+  test("kilo routes stay unavailable while the 401 provider restriction is fresh (#416)", () => {
+    const fresh = recommendAtEvidenceTime();
+    // Only kilo routes carrying catalog evidence are scored; the provider
+    // restriction must block every one of them.
+    const kiloRoutes = fresh.routes.filter((r) => r.routeId.endsWith(".kilo"));
+    expect(kiloRoutes.length).toBeGreaterThan(0);
+    for (const route of kiloRoutes) {
+      expect(route.verdict).toBe("unavailable");
+      expect(
+        route.reasons.some((r) => r.impact === "blocking" && /401|restriction/.test(r.detail)),
+      ).toBe(true);
+    }
   });
 
   test("telemetry or a pin cannot resurrect a retired or unverified route", () => {
