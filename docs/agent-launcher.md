@@ -101,9 +101,9 @@ Policy: [ADR-0018](adr/ADR-0018.md). Measurements:
 These routes are explicit opt-in alternatives under the $0 boundary. Historical provider observations do not establish current entitlement. Only the separately authorized continuity profiles below can switch routes, and no code path may move from a free route to a paid one.
 
 ```bash
-agent claude kilo            # first choice: Kilo free models (bare-origin Anthropic endpoint)
-agent opencode kilo          # Kilo free models (OpenAI-compatible /v1)
-agent omp kilo               # Kilo free models through OMP's native provider
+agent claude kilo            # Kilo free models — BLOCKED 2026-12-24 (key 401, pending rotation)
+agent opencode kilo          # Kilo free models — BLOCKED 2026-12-24 (key 401, pending rotation)
+agent omp kilo               # Kilo free models — BLOCKED 2026-12-24 (key 401, pending rotation)
 agent claude requesty        # independent free path (org-wide 200/day, 20/min)
 agent opencode requesty
 agent omp requesty           # same allowance via omp_custom models.yml
@@ -121,7 +121,8 @@ agent opencode zen           # OpenCode Zen free tier (client-bound)
 | `omp.groq` | `openai/gpt-oss-120b` | Infisical `GROQ_API_KEY`, `require_infisical` | 8,000 tokens/min (binding), 1,000 req/day |
 | `opencode.zen` | `nemotron-3.5-lightning-free` | OpenCode stored auth (`OPENCODE_API_KEY` optional) | per-model free quota; "Free usage limit reached" is terminal for that model |
 
-Selectable alternatives: on `kilo`, `--model kilo-auto/free` (free-model
+Selectable alternatives: on `kilo` (all currently 401-blocked pending key
+rotation), `--model kilo-auto/free` (free-model
 router), `--model reflection/beam-contributor`,
 `--model nvidia/nemotron-3.5-super-vl:free`; on `requesty`,
 `--model nvidia/nemotron-3-nano-omni-30b-a3b-reasoning` or
@@ -140,6 +141,11 @@ evaluation).
   OpenCode turn's system prompt plus tool definitions alone requests
   ~9.9–10.7k tokens, so every real turn is rejected with 429 before a
   response. OMP's smaller prompt stays under it and completes real tasks.
+- **No `claude.zen` / `omp.zen`.** Zen's free tier answers only inside
+  OpenCode clients — non-OpenCode clients get HTTP 403 (pi client measured
+  2026-10-16). The client bound is enforced as route composition: exactly
+  one `*.zen` route exists and the contract test pins that set, so no other
+  harness can be added without changing the test.
 - **No `claude.ovhcloud`.** The endpoint is
   OpenAI-compatible only (`POST /v1/messages` → 404), and the Anthropic
   adapter must send an auth token — with a credential-free endpoint Claude
@@ -264,19 +270,28 @@ continuity profile (ADR-0017 mechanism, ADR-0018 policy). Inspect it first —
 `agent fallback <id>` only resolves and displays, it never executes:
 
 ```bash
-agent fallback free-kilo-quota          # Kilo exhausted -> Groq
+agent fallback free-kilo-quota          # profile inspect only — see note below
 agent fallback opencode-requesty-quota  # Requesty exhausted -> OpenRouter free (OpenCode)
 agent fallback <id> --json              # redacted machine-readable form
 ```
 
+`STATUS: USABLE` reports candidate eligibility only — it says nothing about
+the primary route's health. `free-kilo-quota` currently resolves `USABLE`
+because its `omp.groq` candidate is verified-live, while its primary
+`omp.kilo` is 401-blocked; do not run tasks against the kilo primary as
+normal operations. The profile stays defined (opt-in only, never implicit)
+so continuity resumes automatically once `KILO_API_KEY` is rotated and the
+routes re-verify — credential rotation itself is an operator action, not a
+launcher fallback.
+
 To actually run the task under a profile, dispatch it through Herdr with
 `agent task run` — the same resolution/authorization checks apply, and the
 executor only advances to a candidate on a *classified* failure (unknown
-failures stop):
+failures stop). Current operational example:
 
 ```bash
-agent task run omp.kilo --model nvidia/nemotron-3.5-lightning:free \
-  --fallback free-kilo-quota --prompt "fix the failing test" \
+agent task run opencode.requesty --model nvidia/nemotron-3.5-lightning-30b-a3b \
+  --fallback opencode-requesty-quota --prompt "fix the failing test" \
   --accept "bun test script/ passes"
 agent task status <task-id>             # durable attempts/failures
 ```

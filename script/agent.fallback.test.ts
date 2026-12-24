@@ -22,8 +22,12 @@ import {
   type CatalogAttestationMap,
   type CatalogAttestationValue,
 } from "./agent/fallback.ts";
-import { ContractError } from "./agent/contract.ts";
+import { ContractError, parseTomlTable } from "./agent/contract.ts";
 import { attest, type Attested, type Evidence, type VerificationStatus, type Provenance, type EvidenceSource } from "./agent/contract.ts";
+import { loadConfig } from "./agent/config.ts";
+import { getPrimaryQuotaScope, loadCatalog } from "./agent/catalog.ts";
+import { readFileSync, realpathSync } from "node:fs";
+import { dirname, join } from "node:path";
 
 // ---------------------------------------------------------------------------
 // Test fixtures
@@ -1578,5 +1582,114 @@ describe("positive-budget cap enforcement via the real parser", () => {
     const profile = parsedProfile(50, "nocap", "free");
     const res = resolveFallbackProfile(profile, catalogFor("free"), fresh(), "account:primary");
     expect(res.hasUsable).toBe(true);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Real committed config/agents.toml boundaries (#416): the client-bound zen
+// route must resolve as a same-harness fallback candidate while the kilo 401
+// stays provider-restricted. Offline: committed catalog evidence only — no
+// local probe state, no network, no secrets.
+// ---------------------------------------------------------------------------
+
+const REAL_REPO = dirname(dirname(realpathSync(import.meta.path)));
+const REAL_CONFIG = join(REAL_REPO, "config", "agents.toml");
+
+describe("real config/agents.toml fallback boundaries (#416)", () => {
+  const config = loadConfig(REAL_CONFIG);
+  const catalogFacts = loadCatalog(REAL_CONFIG);
+  const catalogLike = buildFallbackCatalog(config, catalogFacts);
+  const attestations = seedAttestationsFromCatalog(catalogFacts);
+  const parsedToml = parseTomlTable(readFileSync(REAL_CONFIG, "utf8"), REAL_CONFIG);
+
+  // Anchor `now` just after the freshest committed evidence so the freshness
+  // window matches the catalog tests instead of drifting with the calendar.
+  let nowMs = 0;
+  for (const att of attestations.values()) {
+    const at = att?.evidence?.at;
+    const ms = typeof at === "string" ? Date.parse(at) : NaN;
+    if (Number.isFinite(ms) && ms > nowMs) nowMs = ms;
+  }
+  nowMs += 24 * 60 * 60 * 1000;
+
+  const resolveReal = (id: string) => {
+    const profile = parseFallbackProfile(parsedToml, id)!;
+    return resolveFallbackProfile(
+      profile,
+      catalogLike,
+      attestations,
+      getPrimaryQuotaScope(catalogFacts, profile.primaryRoute),
+      nowMs,
+    );
+  };
+
+  const syntheticProfile = (primaryRoute: string, candidate: Record<string, unknown>) =>
+    parseFallbackProfile(
+      {
+        fallback_profile: {
+          probe: {
+            id: "probe",
+            version: 1,
+            description: "real-config boundary probe",
+            primary_route: primaryRoute,
+            authorized_at: "2026-12-24T00:00:00Z",
+            authorized_by: "test",
+            expires_at: "2027-12-31T23:59:59Z",
+            candidates: [candidate],
+          },
+        },
+      },
+      "probe",
+    )!;
+
+  it("committed profiles resolve against committed evidence", () => {
+    const requesty = resolveReal("opencode-requesty-quota");
+    expect(requesty.hasUsable).toBe(true);
+    expect(requesty.usable.map((c) => c.candidate.route)).toContain("opencode.openrouter-free");
+    // `usable` reports Groq candidate eligibility only — the kilo primary's
+    // 401 health is a separate documented fact, not a resolution input.
+    const kilo = resolveReal("free-kilo-quota");
+    expect(kilo.hasUsable).toBe(true);
+    expect(kilo.usable.map((c) => c.candidate.route)).toEqual(["omp.groq"]);
+  });
+
+  it("opencode.zen is an eligible same-harness candidate, not provider-restricted", () => {
+    const profile = syntheticProfile("opencode.requesty", {
+      route: "opencode.zen",
+      model: "nemotron-3.5-lightning-free",
+      billing: "free",
+      credential: "native-auth",
+      max_spend: 0,
+      scope: "local-writes",
+    });
+    const res = resolveFallbackProfile(
+      profile,
+      catalogLike,
+      attestations,
+      getPrimaryQuotaScope(catalogFacts, "opencode.requesty"),
+      nowMs,
+    );
+    expect(res.rejected).toHaveLength(0);
+    expect(res.usable.map((c) => c.candidate.route)).toEqual(["opencode.zen"]);
+  });
+
+  it("a kilo candidate stays rejected as provider-restricted (401 boundary)", () => {
+    const profile = syntheticProfile("omp.groq", {
+      route: "omp.kilo",
+      model: "nvidia/nemotron-3.5-lightning:free",
+      billing: "free",
+      credential: "infisical",
+      max_spend: 0,
+      scope: "local-writes",
+    });
+    const res = resolveFallbackProfile(
+      profile,
+      catalogLike,
+      attestations,
+      getPrimaryQuotaScope(catalogFacts, "omp.groq"),
+      nowMs,
+    );
+    expect(res.hasUsable).toBe(false);
+    expect(res.rejected.map((r) => r.reason)).toContain("provider-restricted");
   });
 });

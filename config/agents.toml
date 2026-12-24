@@ -753,7 +753,7 @@ provenance = "measured"
 [catalog.providers.openrouter-free.models."nvidia/nemotron-3.5-lightning:free".tool_call.evidence]
 at = "2026-12-24T00:16:00Z"
 source = "live-e2e"
-sha = "7b4153c9e00c1e3afb3f5e64d2e8ae4a594fbe81"
+sha = "44c05b1b8b856ff47ad61356c9ac40499d5fc6b0"
 note = "Real response + file-create tool call verified on disk through the launcher on opencode 2.6.6 and claude 2.1.355, 2026-12-24. Replaces nvidia/nemotron-3-ultra-550b-a55b:free whose upstream NVIDIA function is retired (404 on OpenRouter, Kilo and Requesty)."
 
 [catalog.providers.openrouter-free.models."nvidia/nemotron-3.5-lightning:free".pricing]
@@ -768,7 +768,7 @@ provenance = "official"
 [catalog.providers.openrouter-free.models."nvidia/nemotron-3.5-lightning:free".pricing.input_per_mtok.evidence]
 at = "2026-12-24T00:03:00Z"
 source = "provider-catalog"
-sha = "7b4153c9e00c1e3afb3f5e64d2e8ae4a594fbe81"
+sha = "44c05b1b8b856ff47ad61356c9ac40499d5fc6b0"
 note = "Public /api/v1/models: pricing.prompt = \"0\" (completion = \"0\"); measured completion also reported usage.cost = 0."
 
 [catalog.providers.openrouter-free.models."nvidia/nemotron-3.5-lightning:free".pricing.output_per_mtok]
@@ -779,7 +779,7 @@ provenance = "official"
 [catalog.providers.openrouter-free.models."nvidia/nemotron-3.5-lightning:free".pricing.output_per_mtok.evidence]
 at = "2026-12-24T00:03:00Z"
 source = "provider-catalog"
-sha = "7b4153c9e00c1e3afb3f5e64d2e8ae4a594fbe81"
+sha = "44c05b1b8b856ff47ad61356c9ac40499d5fc6b0"
 note = "Public /api/v1/models: pricing.completion = \"0\"."
 
 [catalog.providers.deepseek]
@@ -802,7 +802,7 @@ provenance = "measured"
 [catalog.routes."claude.openrouter-free".e2e.evidence]
 at = "2026-12-24T00:17:00Z"
 source = "live-e2e"
-sha = "7b4153c9e00c1e3afb3f5e64d2e8ae4a594fbe81"
+sha = "44c05b1b8b856ff47ad61356c9ac40499d5fc6b0"
 note = "Real response + file-create tool call (file verified on disk, content ok) via agent launcher print mode, claude 2.1.355, 2026-12-24."
 
 [catalog.routes."opencode.openrouter-free".e2e]
@@ -813,7 +813,7 @@ provenance = "measured"
 [catalog.routes."opencode.openrouter-free".e2e.evidence]
 at = "2026-12-24T00:16:00Z"
 source = "live-e2e"
-sha = "7b4153c9e00c1e3afb3f5e64d2e8ae4a594fbe81"
+sha = "44c05b1b8b856ff47ad61356c9ac40499d5fc6b0"
 note = "Real response + file-create tool call (file verified on disk, content ok) through the launcher run mode, opencode 2.6.6, 2026-12-24."
 
 [catalog.routes."omp.openrouter-free".e2e]
@@ -824,7 +824,7 @@ provenance = "measured"
 [catalog.routes."omp.openrouter-free".e2e.evidence]
 at = "2026-12-24T00:20:00Z"
 source = "live-e2e"
-sha = "7b4153c9e00c1e3afb3f5e64d2e8ae4a594fbe81"
+sha = "44c05b1b8b856ff47ad61356c9ac40499d5fc6b0"
 note = "Real response + file-create tool call (probe-omp-orf.txt verified on disk, content ok) via agent launcher print mode, omp 19.8.9, 2026-12-24."
 
 [catalog.routes."omp.deepseek".restriction]
@@ -864,7 +864,7 @@ note = "The Infisical KILO_API_KEY is rejected: POST /api/gateway/v1/chat/comple
 [catalog.providers.kilo.restriction.evidence]
 at = "2026-12-24T00:04:00Z"
 source = "probe"
-sha = "7b4153c9e00c1e3afb3f5e64d2e8ae4a594fbe81"
+sha = "44c05b1b8b856ff47ad61356c9ac40499d5fc6b0"
 note = "curl POST /v1/chat/completions with Bearer $KILO_API_KEY → 401 INVALID_TOKEN; same request without auth reaches upstream (different error), and GET /v1/models is anonymous."
 
 [catalog.providers.kilo.models."kilo-auto/free".tool_call]
@@ -953,7 +953,7 @@ provenance = "measured"
 [catalog.providers.requesty.models."nvidia/nemotron-3-nano-omni-30b-a3b-reasoning".tool_call.evidence]
 at = "2026-12-24T00:21:00Z"
 source = "live-e2e"
-sha = "7b4153c9e00c1e3afb3f5e64d2e8ae4a594fbe81"
+sha = "44c05b1b8b856ff47ad61356c9ac40499d5fc6b0"
 note = "Raw chat-completions probe with a forced tool: returned a well-formed get_weather tool_call, usage.cost = 0, 2026-12-24. New free id (841-entry catalog, input/output price 0)."
 
 [catalog.providers.requesty.models."nvidia/nemotron-3-nano-omni-30b-a3b-reasoning".context_window]
@@ -964,7 +964,7 @@ provenance = "official"
 [catalog.providers.requesty.models."nvidia/nemotron-3-nano-omni-30b-a3b-reasoning".context_window.evidence]
 at = "2026-12-24T00:03:00Z"
 source = "provider-catalog"
-sha = "7b4153c9e00c1e3afb3f5e64d2e8ae4a594fbe81"
+sha = "44c05b1b8b856ff47ad61356c9ac40499d5fc6b0"
 note = "GET router.requesty.ai/v1/models: context_window 131072, max_output_tokens 20480, supports_tool_calling true, input_price = output_price = 0."
 
 [catalog.providers.requesty.models."nvidia/nemotron-3-nano-omni-30b-a3b-reasoning".pricing]
@@ -979,7 +979,7 @@ provenance = "official"
 [catalog.providers.requesty.models."nvidia/nemotron-3-nano-omni-30b-a3b-reasoning".pricing.input_per_mtok.evidence]
 at = "2026-12-24T00:03:00Z"
 source = "provider-catalog"
-sha = "7b4153c9e00c1e3afb3f5e64d2e8ae4a594fbe81"
+sha = "44c05b1b8b856ff47ad61356c9ac40499d5fc6b0"
 note = "GET /v1/models: input_price = 0 and output_price = 0; measured response reported usage.cost = 0."
 
 [catalog.providers.ovhcloud]
@@ -1088,21 +1088,11 @@ note = "Config-declared judgment over the measured TPM ceiling and harness promp
 
 [catalog.providers.zen]
 billing = "free"
-terms = "Limited-time free models; only inside OpenCode clients. Official catalog https://opencode.ai/docs/console/models/ and the live `opencode models` client list were reconciled 2026-12-24 (opencode 2.6.6). Per-model account quota is enforced server-side: on 2026-12-24 nemotron-3.5-lightning-free, flint-v1.1-free and iceman-free answered while the other enabled ids returned 'Free usage limit reached'. DeepSeek 1214 and Hy4 have provider zero retention / no training per Console docs; other models may retain data."
+terms = "Limited-time free models; only inside OpenCode clients — free-tier chat models answer HTTP 403 to non-OpenCode clients (pi client measured 2026-10-16), so the client bound is expressed as route composition: opencode.zen is the only zen route and no claude/omp zen route may be added. Official catalog https://opencode.ai/docs/console/models/ and the live `opencode models` client list were reconciled 2026-12-24 (opencode 2.6.6). Per-model account quota is enforced server-side: on 2026-12-24 nemotron-3.5-lightning-free, flint-v1.1-free and iceman-free answered while the other enabled ids returned 'Free usage limit reached'. DeepSeek 1214 and Hy4 have provider zero retention / no training per Console docs; other models may retain data."
 
 [catalog.providers.zen.quota]
 scope = "account"
 id = "opencode-zen"
-
-[catalog.providers.zen.restriction]
-status = "restricted"
-provenance = "measured"
-note = "Free-tier chat models answer only inside OpenCode clients: HTTP 403 from the pi client (measured 2026-10-16), so only the opencode.zen route exists. Re-confirmed 2026-12-24 that the ids below are the live client list."
-
-[catalog.providers.zen.restriction.evidence]
-at = "2026-10-16T00:00:00Z"
-source = "live-e2e"
-sha = "17cf3483069f76c16b108bd4c9a81bf992eda60a"
 
 [catalog.routes."opencode.ovhcloud".restriction]
 status = "restricted"
@@ -1171,7 +1161,7 @@ provenance = "measured"
 [catalog.routes."omp.groq".e2e.evidence]
 at = "2026-12-24T00:09:00Z"
 source = "live-e2e"
-sha = "7b4153c9e00c1e3afb3f5e64d2e8ae4a594fbe81"
+sha = "44c05b1b8b856ff47ad61356c9ac40499d5fc6b0"
 note = "Real response + file-create tool call (probe-groq.txt verified on disk, content ok) through the launcher print mode, omp 19.8.9, 2026-12-24."
 
 [catalog.routes."opencode.modelscope".e2e]
@@ -1182,7 +1172,7 @@ provenance = "measured"
 [catalog.routes."opencode.modelscope".e2e.evidence]
 at = "2026-12-24T00:18:00Z"
 source = "live-e2e"
-sha = "7b4153c9e00c1e3afb3f5e64d2e8ae4a594fbe81"
+sha = "44c05b1b8b856ff47ad61356c9ac40499d5fc6b0"
 note = "Real response + write tool call through the launcher run mode, opencode 2.6.6, 2026-12-24; the workspace guard redirected the file to the harness temp dir where it was verified on disk (content ok)."
 
 [catalog.routes."opencode.zen".e2e]
@@ -1193,7 +1183,7 @@ provenance = "measured"
 [catalog.routes."opencode.zen".e2e.evidence]
 at = "2026-12-24T00:20:00Z"
 source = "live-e2e"
-sha = "7b4153c9e00c1e3afb3f5e64d2e8ae4a594fbe81"
+sha = "44c05b1b8b856ff47ad61356c9ac40499d5fc6b0"
 note = "Real response + file-create tool call (probe-zen.txt verified on disk, content ok) through the launcher run mode on the stored OpenCode auth, opencode 2.6.6, 2026-12-24. flint-v1.1-free and iceman-free also answered real completions the same day; the other enabled ids returned 'Free usage limit reached' (per-model account quota)."
 
 # ---------------------------------------------------------------------------
@@ -1245,7 +1235,7 @@ authorized_by = "operator-authorized $0 free-tier continuity (ADR-0018)"
 expires_at = "2026-12-31T23:59:59Z"
 global_max_spend = 0
 candidates = [
-  { route = "omp.groq", model = "openai/gpt-oss-120b", billing = "free", credential = "infisical", max_spend = 0, scope = "local-writes", note = "Independent free account; 8k tokens/min, slow (320s) but functional" },
+  { route = "omp.groq", model = "openai/gpt-oss-120b", billing = "free", credential = "infisical", max_spend = 0, scope = "local-writes", note = "Independent free account; 8k tokens/min, slow (320s, measured 2026-11-13) but functional" },
 ]
 
 # Same-harness means the candidates must be routes of the primary's harness:
