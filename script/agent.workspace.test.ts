@@ -102,7 +102,8 @@ function realRepo(): { repo: string; sha: string } {
   run(["git", "config", "user.name", "test"]);
   // Keep operator hooks (e.g. the global guard shim) out of the fixture
   // commit; same reason as script/test-workflow and link.windows.test.ts.
-  const emptyHooks = mkdtempSync(join(tmpdir(), "agent-workspace-hooks-"));
+  const emptyHooks = join(repo, ".git", "empty-hooks");
+  mkdirSync(emptyHooks);
   run(["git", "config", "core.hooksPath", emptyHooks]);
   writeFileSync(join(repo, "f.txt"), "one\n");
   run(["git", "add", "f.txt"]);
