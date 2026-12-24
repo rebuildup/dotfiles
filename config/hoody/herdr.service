@@ -7,7 +7,11 @@ Wants=network-online.target
 Type=simple
 User=user
 Group=user
-ExecStart=${HOME}/.local/bin/herdr --session hoody server
+# systemd does not expand variables in the executable position and %h
+# resolves to the service manager's home (/root), not User='s home.
+# HOME is set from the User= passwd entry (SetLoginEnvironment), so the
+# shell resolves the real service-user home at exec time.
+ExecStart=/bin/sh -c 'exec "$HOME"/.local/bin/herdr --session hoody server'
 Restart=on-failure
 RestartSec=5
 

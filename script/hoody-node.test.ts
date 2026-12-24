@@ -534,3 +534,54 @@ test('service install converges the herdr unit idempotently', () => {
     expect(argv).toContain('rm -f /etc/systemd/system/hoody-herdr.service');
   } finally { s.cleanup(); }
 });
+
+test('herdr.service ExecStart resolves under the User= home, never the manager home', () => {
+  const unitPath = join(import.meta.dir, '..', 'config', 'hoody', 'herdr.service');
+  const unit = readFileSync(unitPath, 'utf8');
+
+  // systemd expands no variables in the executable position and %h is the
+  // service manager's home, so the unit must exec a literal absolute
+  // wrapper that resolves the service user's $HOME (set by systemd from
+  // the User= passwd entry) at runtime.
+  const service = unit.split('[Service]')[1] ?? '';
+  const execLine = service.split('\n').find((l) => l.startsWith('ExecStart='));
+  expect(execLine).toBeDefined();
+  const execCmd = execLine!.slice('ExecStart='.length).trim();
+  const exe = execCmd.split(/\s+/)[0]!;
+  expect(exe).toMatch(/^\/[A-Za-z0-9_./-]+$/);
+  expect(exe).not.toMatch(/[$%~]/);
+  const body = unit.split('\n').filter((l) => !l.trimStart().startsWith('#')).join('\n');
+  expect(body).not.toMatch(/%h|\/home\/|\/root|Environment=HOME/);
+
+  const payload = execCmd.match(/-c '([^']+)'/)?.[1];
+  expect(payload).toBeDefined();
+  expect(payload).toContain('"$HOME"/.local/bin/herdr');
+  expect(payload).toContain('--session hoody server');
+
+  // Fixture: a stub herdr under a fake HOME proves the payload execs
+  // <HOME>/.local/bin/herdr with the intended argv, and fails closed
+  // when HOME does not contain the binary (no fallback to another home).
+  const home = mkdtempSync(join(tmpdir(), 'hoody-svc-home-'));
+  const binDir = join(home, '.local', 'bin');
+  mkdirSync(binDir, {recursive: true});
+  const stub = join(binDir, 'herdr');
+  writeFileSync(stub, '#!/bin/sh\necho "HERDR_STUB:$0:$*"\n');
+  chmodSync(stub, 0o755);
+  const ok = spawnSync('/bin/sh', ['-c', payload!], {env: {...process.env, HOME: home}});
+  expect(ok.status).toBe(0);
+  expect(ok.stdout.toString()).toContain(`HERDR_STUB:${stub}:--session hoody server`);
+  const missing = spawnSync('/bin/sh', ['-c', payload!], {
+    env: {...process.env, HOME: join(home, 'absent')},
+  });
+  expect(missing.status).not.toBe(0);
+
+  // Real syntax check where systemd is available (Linux nodes/CI); the
+  // authoritative run was verified on the hoody node (systemd 257).
+  const probe = spawnSync('systemd-analyze', ['--version'], {stdio: 'ignore'});
+  if (probe.status === 0) {
+    const tmp = join(mkdtempSync(join(tmpdir(), 'hoody-svc-unit-')), 'herdr.service');
+    writeFileSync(tmp, unit);
+    const verify = spawnSync('systemd-analyze', ['verify', tmp], {encoding: 'utf8'});
+    expect(verify.status).toBe(0);
+  }
+});
