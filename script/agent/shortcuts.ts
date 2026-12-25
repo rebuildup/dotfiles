@@ -55,14 +55,14 @@ export function resolveShortcut(config: Config, name: string): [string, string] 
       // launcher never deletes a link it did not create in this generation.
       throw new AgentError(
         `'${name}' is a retired Pi Worker shortcut; the slot moved to OMP. ` +
-          `Use '${name.replace(/^pi-/, "omp-")}' after 'agent shortcuts create', ` +
+          `Use '${name.replace(/^pi-/, "omp-")}' after 'agent-router shortcuts create', ` +
           `and remove the stale link if present: rm ${join(binDir(), name)}`
       );
     }
     const known = Object.keys(shortcutMap(config)).sort().join(", ");
     throw new AgentError(
       `unknown shortcut '${name}'; shortcuts exist for these routes: ${known}\n` +
-        "Define the route in config/agents.toml and run 'agent shortcuts create' to link it."
+        "Define the route in config/agents.toml and run 'agent-router shortcuts create' to link it."
     );
   }
   const [harnessKey, providerKey] = splitRouteKey(routeKey);
@@ -195,7 +195,7 @@ export function cmdShortcuts(config: Config, action: string | null, launcherTarg
       console.log(`  ${name.padEnd(24)} ${linkStatus(name, target)}`);
     }
     console.log(`location: ${where}   target: ${target}`);
-    console.log("create/remove with: agent shortcuts create | remove");
+    console.log("create/remove with: agent-router shortcuts create | remove");
     return 0;
   }
 
@@ -204,7 +204,7 @@ export function cmdShortcuts(config: Config, action: string | null, launcherTarg
     if (bad.length > 0) {
       console.error(
         `shortcuts not ready: ${bad.join(", ")}\n` +
-          `run 'agent shortcuts create' (location: ${where})`
+          `run 'agent-router shortcuts create' (location: ${where})`
       );
       return EXIT_RUNTIME;
     }
@@ -224,7 +224,7 @@ export function cmdShortcuts(config: Config, action: string | null, launcherTarg
     if (conflicts.length > 0) {
       throw new AgentError(
         `refusing to overwrite:\n  ${conflicts.join("\n  ")}\n` +
-          "remove or rename these entries, then re-run 'agent shortcuts create'",
+          "remove or rename these entries, then re-run 'agent-router shortcuts create'",
         EXIT_RUNTIME
       );
     }

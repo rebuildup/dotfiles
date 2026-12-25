@@ -264,7 +264,7 @@ describe("FallbackExhaustedError", () => {
   // pin — the same date-dependent trap as dotfiles#203. Deriving `now` from
   // the catalog keeps the freshness check itself running while making the
   // mechanics under test independent of the renewal calendar. Staleness
-  // detection for operators lives in `agent check` warnings / `agent
+  // detection for operators lives in `agent-router check` warnings / `agent
   // fallback`, not in this suite.
   const catalogFactsForClock = loadCatalog(realConfigPath);
   let freshestEvidenceMs = 0;

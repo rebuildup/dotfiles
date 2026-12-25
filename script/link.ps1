@@ -63,7 +63,8 @@ if ([System.Environment]::OSVersion.Platform -ne [System.PlatformID]::Win32NT) {
 # Relative to home/. Reason is printed so the skip is never silent.
 $PosixOnly = @{
     '.local/bin/devices'            = 'POSIX launcher; on Windows use script/devices.ps1'
-    '.local/bin/agent'              = 'POSIX symlink to agent.ts; on Windows use script/agent.ps1 and `agent shortcuts create`'
+    '.local/bin/agent-router'       = 'POSIX shim; on Windows use agent-router.cmd'
+    '.local/bin/agent'              = 'retired POSIX launcher'
     '.local/bin/place'              = 'POSIX bash launcher; on Windows run `bun ~/.dotfiles/script/placement.ts`'
     '.claude/statusline-command.sh' = 'bash status line renderer; not wired for Windows-native Claude Code'
     '.vimrc'                        = 'POSIX Vim entry point; Windows uses %LOCALAPPDATA%\Programs\Vim\_vimrc'
@@ -911,6 +912,14 @@ if ($Apply -and $composeHooks -and (Test-Path -LiteralPath (Join-Path $SourceRoo
     }
     finally { $env:HOME = $previousHome }
     }
+}
+
+# Native Windows launcher is the .cmd counterpart of the manifest POSIX
+# entry. Only apply it for a whole deployment or the explicitly selected entry.
+if ($Apply -and $failed -eq 0 -and $seenDests.ContainsKey('.local/bin/agent-router') -and
+    ($Only.Count -eq 0 -or $Only -contains '.local/bin/agent-router')) {
+    & (Join-Path $RepoRoot 'script\agent-entrypoint.ps1') install -BinDir (Join-Path $HomeDir '.local\bin')
+    if ($LASTEXITCODE -ne 0) { $failed++ }
 }
 
 if (-not $Apply) {

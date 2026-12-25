@@ -314,7 +314,7 @@ function ompRexStatusPath(remoteHome?: string): string {
 }
 
 /** True when the launcher itself runs inside a Rex block (interactive
- * `agent omp ...` inside Rex). Worker dispatch passes rexStatus explicitly
+ * `agent-router omp ...` inside Rex). Worker dispatch passes rexStatus explicitly
  * because the launcher process is not inside the block it creates. */
 function insideRex(): boolean {
   return Boolean(

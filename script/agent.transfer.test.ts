@@ -1,7 +1,7 @@
 #!/usr/bin/env bun
 /**
  * Tests for cross-harness portable session transfer (dotfiles#291 /
- * hoxay-plugins#503): `agent task transfer <task-id> --harness <key>`.
+ * hoxay-plugins#503): `agent-router task transfer <task-id> --harness <key>`.
  *
  * Each case spawns the real `script/agent.ts` CLI as a subprocess with a
  * private AGENT_STATE_DIR and stubbed boundaries — the sessions CLI
@@ -166,7 +166,7 @@ afterEach(() => {
   rmSync(dir, { recursive: true, force: true });
 });
 
-describe("agent task transfer (#291)", () => {
+describe("agent-router task transfer (#291)", () => {
   it("delivers materialized portable context to a fresh target-harness worker", () => {
     stubAll();
     const stateDir = join(dir, "state");

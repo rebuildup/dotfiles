@@ -49,11 +49,11 @@ else
   bad "valid fallback profile resolves"
 fi
 
-# P3: agent list shows configured routes
+# P3: agent-router list shows configured routes
 if bun script/agent.ts list >/dev/null 2>&1; then
-  pass "agent list works"
+  pass "agent-router list works"
 else
-  bad "agent list works"
+  bad "agent-router list works"
 fi
 
 # --- Negative controls: invalid behavior must fail ---

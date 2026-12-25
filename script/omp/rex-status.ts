@@ -4,7 +4,7 @@
 // 状態機械を持つ project 管理版。transport だけが異なる: Herdr socket では
 // なく、端末へ OSC 7501 escape sequence を直接書き出す。Rex は block 内の
 // program_status record としてこれを保持し、`rex block call program_status`
-// / `agent task --runtime rex` の observe・wait が読む。
+// / `agent-router task --runtime rex` の observe・wait が読む。
 //
 // 有効化条件: worker プロセスが Rex block 内で動いていること（REX_BLOCK 等）。
 // Herdr 内起動時は herdr extension が別途 --trusted-extension で読まれるため、
