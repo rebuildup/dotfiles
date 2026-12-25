@@ -751,9 +751,9 @@ shortcut form:
                               only; never persisted)
 
 native mode (provider omitted):
-  \`agent <harness>\` runs the harness natively: the environment is passed
-  through untouched — no endpoint, no model and no credential injection
-  (Claude Code uses its subscription login, opencode/omp their own account).
+  \`agent <harness>\` runs the harness natively with no endpoint, model or
+  credential injection. By default the environment passes through untouched.
+  Grok Build refuses an ambient XAI_API_KEY and disables its auto-update.
   A leading flag or '--' passes harness arguments:
     agent claude -p "say ok"
     agent opencode -- run "explain this repo"

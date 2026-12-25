@@ -36,6 +36,25 @@ agent task status <task-id>
 agent task reconcile <task-id>        # resolve journal UNKNOWNs vs evidence
 ```
 
+## Grok Build (native subscription)
+
+Provisioned by [pc-setup](https://github.com/rebuildup/pc-setup/issues/592).
+Sign in with the subscription account on each machine using `grok`.
+
+```bash
+agent grok
+agent grok -- agent stdio  # ACP over stdin/stdout
+```
+
+Both launcher commands prepend `--no-auto-update`; mise owns the binary
+version. An ambient `XAI_API_KEY` is refused before spawn, not injected or
+silently used. Grok has no provider route, model catalog, quota fallback or
+automatic recommendation/dispatch until separately verified. Account-side
+on-demand usage, prepaid credit and third-party model charging are outside
+the launcher's control; keep them disabled/unused for subscription-only use.
+Direct ACP clients can invoke the mise-managed `grok --no-auto-update agent stdio`
+with no API key in the inherited environment.
+
 ## Architecture
 
 | Module | Purpose |
