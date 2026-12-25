@@ -534,8 +534,9 @@ export const GUIDE_TOPICS: GuideTopicData[] = [
       "no implicit fallback. `agent pi` is retired: it exits 2 with a",
       "migration hint pointing at `agent omp <provider>`.",
       "",
-      "Native mode is explicit: `agent <harness>` passes the environment",
-      "through untouched. A failing route never falls back to native mode.",
+      "Native mode is explicit: `agent <harness>` normally passes the environment",
+      "through untouched, subject to the configured native launch policy.",
+      "A failing route never falls back to native mode.",
     ],
   },
 ];

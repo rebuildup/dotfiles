@@ -39,7 +39,8 @@ agent task reconcile <task-id>        # resolve journal UNKNOWNs vs evidence
 ## Grok Build (native subscription)
 
 Provisioned by [pc-setup](https://github.com/rebuildup/pc-setup/issues/592).
-Sign in with the subscription account on each machine using `grok`.
+Sign in with the subscription account on each machine using
+`grok --no-auto-update` (or `agent grok` once the launcher is deployed).
 
 ```bash
 agent grok
