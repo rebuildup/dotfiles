@@ -1,14 +1,14 @@
 #!/usr/bin/env bun
 /**
- * Windows-only tests for the native `agent` entry point: script/agent.cmd
+ * Windows-only tests for the native `agent-router` entry point: script/agent.cmd
  * (thin wrapper over agent.ts) and script/agent-entrypoint.ps1 (shim install,
  * conflict and shadowing detection). Covers idempotence, argv forwarding, exit
- * codes, `agent list` and `agent check`. No network, no real secrets; the
+ * codes, `agent-router list` and `agent-router check`. No network, no real secrets; the
  * harness is a .cmd stub and "Grok Build" is simulated by a dummy agent.exe.
  * Real files outside the temp directory are never touched.
  */
 
-import { describe, test } from "bun:test";
+import { describe, test as bunTest } from "bun:test";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -19,6 +19,9 @@ const ENTRYPOINT_PS1 = join(REPO, "script", "agent-entrypoint.ps1");
 const PWSH = Bun.which("pwsh") || "pwsh";
 
 const describeWin = process.platform !== "win32" ? describe.skip : describe;
+// Several cases spawn multiple PowerShell processes; CI Windows startup
+// latency must not be mistaken for a failed command-resolution contract.
+const test = (name: string, fn: () => void) => bunTest(name, fn, { timeout: 30_000 });
 
 const ARGV_CAPTURE = `@echo off
 > "%AGENT_TEST_OUT%" echo %*
