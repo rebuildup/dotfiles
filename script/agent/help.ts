@@ -534,8 +534,9 @@ export const GUIDE_TOPICS: GuideTopicData[] = [
       "no implicit fallback. `agent pi` is retired: it exits 2 with a",
       "migration hint pointing at `agent omp <provider>`.",
       "",
-      "Native mode is explicit: `agent <harness>` passes the environment",
-      "through untouched. A failing route never falls back to native mode.",
+      "Native mode is explicit: `agent <harness>` normally passes the environment",
+      "through untouched, subject to the configured native launch policy.",
+      "A failing route never falls back to native mode.",
     ],
   },
 ];
@@ -751,9 +752,9 @@ shortcut form:
                               only; never persisted)
 
 native mode (provider omitted):
-  \`agent <harness>\` runs the harness natively: the environment is passed
-  through untouched — no endpoint, no model and no credential injection
-  (Claude Code uses its subscription login, opencode/omp their own account).
+  \`agent <harness>\` runs the harness natively with no endpoint, model or
+  credential injection. By default the environment passes through untouched.
+  Grok Build refuses an ambient XAI_API_KEY and disables its auto-update.
   A leading flag or '--' passes harness arguments:
     agent claude -p "say ok"
     agent opencode -- run "explain this repo"
