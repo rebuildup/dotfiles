@@ -17,7 +17,7 @@
 .codex/AGENTS.md	instructions/codex.md
 .config/opencode/AGENTS.md	instructions/opencode.md
 .pi/agent/AGENTS.md	instructions/pi.md
-.local/bin/agent	bin/agent
+.local/bin/agent-router	bin/agent
 .local/bin/agy	bin/agy
 .local/bin/antigravity	bin/antigravity
 .local/bin/devices	bin/devices

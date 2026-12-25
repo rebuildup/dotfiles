@@ -12,7 +12,11 @@ Measured on this workstation (macOS, opencode 2.6.6, claude 2.1.355, omp 19.8.9,
 - **Native harnesses**: `devin` (logged in, SWE-2 Flash parallel implementation track record; SWE-2.1 not default until remeasured), `codex` (ChatGPT login), `agy` (Antigravity, Google AI Pro keyring) are passthrough native logins with no API-allowance accounting; `vibe` is not installed on this machine. No separate API allowance, secret injection or automatic fallback.
 - Only `free-kilo-quota` and `opencode-requesty-quota` remain as explicitly authorized profiles, subject to existing freshness and $0 checks; the requesty profile's candidate moved from the dead kilo route to `opencode.openrouter-free`.
 
-Unified launcher for AI coding harnesses (`agent` command).
+Unified launcher for AI coding harnesses (`agent-router` command).
+
+The public command is `agent-router`; the old dotfiles-owned `agent` link/shim
+is retired on deployment so vendor CLIs can own that command. The provider
+shortcuts, internal scripts, state, and native ACP subcommands are unchanged.
 
 ## Overview
 
@@ -21,30 +25,30 @@ with exactly one provider. No implicit provider switching, no silent model
 fallback, no quota failover.
 
 ```bash
-agent <harness> <provider> [--model <id>] [-- <harness args>...]
-agent <harness>                    # native mode (no injection)
+agent-router <harness> <provider> [--model <id>] [-- <harness args>...]
+agent-router <harness>                    # native mode (no injection)
 <harness>-<provider>               # shortcut form
-agent list | models <provider> | shortcuts [list|check|create|remove]
-agent check | help | guide [topic] | routes [--json]
-agent fallback <profile-id> [--json]
-agent task run <route> [--model <id>] [--fallback <profile-id>]
+agent-router list | models <provider> | shortcuts [list|check|create|remove]
+agent-router check | help | guide [topic] | routes [--json]
+agent-router fallback <profile-id> [--json]
+agent-router task run <route> [--model <id>] [--fallback <profile-id>]
     [--prompt <text>] [--accept <criteria>]... [--timeout <ms>]
-agent task resume <task-id> [--prompt <text>] [--timeout <ms>]
-agent task transfer <task-id> --harness <key>
+agent-router task resume <task-id> [--prompt <text>] [--timeout <ms>]
+agent-router task transfer <task-id> --harness <key>
     [--prompt <text>] [--cwd <path>] [--observe <ms>]
-agent task status <task-id>
-agent task reconcile <task-id>        # resolve journal UNKNOWNs vs evidence
+agent-router task status <task-id>
+agent-router task reconcile <task-id>        # resolve journal UNKNOWNs vs evidence
 ```
 
 ## Grok Build (native subscription)
 
 Provisioned by [pc-setup](https://github.com/rebuildup/pc-setup/issues/592).
 Sign in with the subscription account on each machine using
-`grok --no-auto-update` (or `agent grok` once the launcher is deployed).
+`grok --no-auto-update` (or `agent-router grok` once the launcher is deployed).
 
 ```bash
-agent grok
-agent grok -- agent stdio  # ACP over stdin/stdout
+agent-router grok
+agent-router grok -- agent stdio  # ACP over stdin/stdout
 ```
 
 Both launcher commands prepend `--no-auto-update`; mise owns the binary
@@ -85,7 +89,7 @@ worker and credential): [ADR-0019](adr/ADR-0019.md).
 
 ## OpenCode session isolation and Mace attribution
 
-For session-starting routes, `agent opencode <provider>` starts a private
+For session-starting routes, `agent-router opencode <provider>` starts a private
 OpenCode TCP server on `127.0.0.1`, waits up to 12 seconds for authenticated
 `GET /api/info`, then connects the client with `--server`. The server and client
 share the route's process-scoped config and credentials. The launcher stops
@@ -121,16 +125,16 @@ Policy: [ADR-0018](adr/ADR-0018.md). Measurements:
 These routes are explicit opt-in alternatives under the $0 boundary. Historical provider observations do not establish current entitlement. Only the separately authorized continuity profiles below can switch routes, and no code path may move from a free route to a paid one.
 
 ```bash
-agent claude kilo            # Kilo free models — BLOCKED 2026-12-24 (key 401, pending rotation)
-agent opencode kilo          # Kilo free models — BLOCKED 2026-12-24 (key 401, pending rotation)
-agent omp kilo               # Kilo free models — BLOCKED 2026-12-24 (key 401, pending rotation)
-agent claude requesty        # independent free path (org-wide 200/day, 20/min)
-agent opencode requesty
-agent omp requesty           # same allowance via omp_custom models.yml
-agent opencode ovhcloud      # anonymous: NO credential, 2 req/min
-agent omp ovhcloud           # anonymous via models.yml `auth: none`, 2 req/min
-agent omp groq               # Groq free tier (8k tokens/min: OMP only)
-agent opencode zen           # OpenCode Zen free tier (client-bound)
+agent-router claude kilo            # Kilo free models — BLOCKED 2026-12-24 (key 401, pending rotation)
+agent-router opencode kilo          # Kilo free models — BLOCKED 2026-12-24 (key 401, pending rotation)
+agent-router omp kilo               # Kilo free models — BLOCKED 2026-12-24 (key 401, pending rotation)
+agent-router claude requesty        # independent free path (org-wide 200/day, 20/min)
+agent-router opencode requesty
+agent-router omp requesty           # same allowance via omp_custom models.yml
+agent-router opencode ovhcloud      # anonymous: NO credential, 2 req/min
+agent-router omp ovhcloud           # anonymous via models.yml `auth: none`, 2 req/min
+agent-router omp groq               # Groq free tier (8k tokens/min: OMP only)
+agent-router opencode zen           # OpenCode Zen free tier (client-bound)
 ```
 
 | route | default model | credential | limit that matters |
@@ -234,11 +238,11 @@ pre-spawn sha256 recheck. Ambient `OMP_PROFILE` /
 `PI_*` overrides are rejected on managed-profile routes because the launcher
 passes `--profile` explicitly.
 
-`agent check` validates both, plus that a provider declaring `opencode_npm`
+`agent-router check` validates both, plus that a provider declaring `opencode_npm`
 is reachable from at least one `opencode` route (otherwise the custom-provider
 block would sit silently inert). It also validates every declared
 `[fallback_profile.*]` (identity, `primary_route`, billing, scope and caps), so
-a malformed profile fails CI here rather than at `agent fallback` time.
+a malformed profile fails CI here rather than at `agent-router fallback` time.
 
 ### Data handling
 
@@ -246,7 +250,7 @@ Every Kilo free id reports `mayTrainOnYourPrompts = true`, and Kilo's Auto
 Free docs warn that prompts may be logged by the upstream provider; the
 NVIDIA-hosted free ids are trial-only under NVIDIA's API Trial Terms. Use
 these routes for code and non-sensitive work — not for credentials, customer
-data or private material. `agent routes` shows each provider's `terms`.
+data or private material. `agent-router routes` shows each provider's `terms`.
 
 ### What these routes do not guarantee
 
@@ -287,12 +291,12 @@ added (with fresh E2E evidence, per ADR-0018).
 Normal launches never switch providers. To continue the *same authorized
 work* at $0 after a 429 / exhausted allowance, use an explicit opt-in
 continuity profile (ADR-0017 mechanism, ADR-0018 policy). Inspect it first —
-`agent fallback <id>` only resolves and displays, it never executes:
+`agent-router fallback <id>` only resolves and displays, it never executes:
 
 ```bash
-agent fallback free-kilo-quota          # profile inspect only — see note below
-agent fallback opencode-requesty-quota  # Requesty exhausted -> OpenRouter free (OpenCode)
-agent fallback <id> --json              # redacted machine-readable form
+agent-router fallback free-kilo-quota          # profile inspect only — see note below
+agent-router fallback opencode-requesty-quota  # Requesty exhausted -> OpenRouter free (OpenCode)
+agent-router fallback <id> --json              # redacted machine-readable form
 ```
 
 `STATUS: USABLE` reports candidate eligibility only — it says nothing about
@@ -305,18 +309,18 @@ routes re-verify — credential rotation itself is an operator action, not a
 launcher fallback.
 
 To actually run the task under a profile, dispatch it through Herdr with
-`agent task run` — the same resolution/authorization checks apply, and the
+`agent-router task run` — the same resolution/authorization checks apply, and the
 executor only advances to a candidate on a *classified* failure (unknown
 failures stop). Current operational example:
 
 ```bash
-agent task run opencode.requesty --model nvidia/nemotron-3.5-lightning-30b-a3b \
+agent-router task run opencode.requesty --model nvidia/nemotron-3.5-lightning-30b-a3b \
   --fallback opencode-requesty-quota --prompt "fix the failing test" \
   --accept "bun test script/ passes"
-agent task status <task-id>             # durable attempts/failures
+agent-router task status <task-id>             # durable attempts/failures
 ```
 
-`--prompt` may be omitted when stdin is piped. `agent task run` requires
+`--prompt` may be omitted when stdin is piped. `agent-router task run` requires
 Herdr; the worker is pinned to the route's provider/model and candidates
 run on their own workers in the same harness. Task state (attempts,
 generations, classified failures, credential *scopes* — never values) is
@@ -329,7 +333,7 @@ whose credential is resolved from Infisical into a managed `models.yml`
 profile (`omp_custom`, and `require_infisical` native providers) hand the
 worker no secret at all — OMP re-resolves the key itself. Ambient-credential
 routes (e.g. OpenRouter/DeepSeek with `require_infisical = false`)
-are therefore **rejected fail-closed** by `agent task run`; they remain
+are therefore **rejected fail-closed** by `agent-router task run`; they remain
 available through the interactive launcher unchanged.
 
 **Fallback scope.** A `--fallback` profile re-prompts workers whose side
@@ -342,7 +346,7 @@ acknowledgement.
 dispatch and resume is journaled under the attempt's exclusive lease.
 A Herdr send whose outcome cannot be proven (stall, CLI loss, crash
 between pre and post) stays `pre`-pending and blocks any subsequent run,
-candidate or resume. `agent task reconcile <task-id>` resolves pending
+candidate or resume. `agent-router task reconcile <task-id>` resolves pending
 effects only against observed evidence — a `prompt-send` succeeds solely
 when exactly one provider session observed that prompt turn, and a
 `worker-start` when the worker still exists; ambiguity or absence keeps
@@ -362,7 +366,7 @@ with failing criteria exits non-zero.
 **`--timeout`.** Bounds every prompt wait (primary, each fallback
 candidate, and resume); it does not change the worker's own runtime.
 
-**`agent task resume`.** Re-prompts the *recorded* worker of an attempt
+**`agent-router task resume`.** Re-prompts the *recorded* worker of an attempt
 with a continue instruction — for single-route and fallback-profile tasks
 alike (after a candidate served, the recorded worker IS the candidate's).
 It never re-enters dispatch or candidate selection, so no duplicate
@@ -374,7 +378,7 @@ the durable status follows the same worker-success AND
 acceptance-verified rule as dispatch: a completed worker with failing
 criteria is recorded `failed`, never `completed`.
 
-**`agent task transfer`.** Moves the task's *logical session* onto a
+**`agent-router task transfer`.** Moves the task's *logical session* onto a
 different harness (dotfiles#291, hoxay-plugins session/v1). Where
 `resume` continues the recorded worker in place, `transfer` is the
 cross-harness path: it resolves `portable_context_refs` via
@@ -441,7 +445,7 @@ rejects a candidate when:
   declares its own quota is compared by that quota;
 - its attestation is `restricted`, `unknown` or stale.
 
-`agent fallback` seeds attestations from the **committed** `[catalog.routes.*]`
+`agent-router fallback` seeds attestations from the **committed** `[catalog.routes.*]`
 E2E/restriction records, then merges local probe state by **severity first,
 then evidence timestamp**: any observed `restricted` entry wins over a
 non-restricted one regardless of recency (catalog evidence is day-precision, so
@@ -461,7 +465,7 @@ not usable.
 
 ### Attestation renewal
 
-`agent attest status [--json]` is the read-only renewal report: it lists every
+`agent-router attest status [--json]` is the read-only renewal report: it lists every
 fallback candidate's route/model, usable verdict, rejection reason, attestation
 status/provenance, and evidence timestamp/source/SHA without calling a provider
 or reading credentials. The scheduled **Attestation renewal** workflow runs the
@@ -469,7 +473,7 @@ same report weekly and opens or comments on an issue only when a candidate is
 `attestation-stale` or `attestation-unknown`. GitHub runs scheduled workflows
 only from the repository default branch, so this schedule stays dormant while
 the workflow lives on `release/*`; it becomes active after the authorized
-`release-* -> main` landing. Until then, run `agent attest status --json`
+`release-* -> main` landing. Until then, run `agent-router attest status --json`
 manually (or `workflow_dispatch` where available) and track the first
 post-main scheduled/dispatch run as release acceptance evidence.
 

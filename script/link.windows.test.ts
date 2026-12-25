@@ -175,6 +175,28 @@ describeWin("link.ps1 (Windows adoption adapter)", () => {
     });
   });
 
+  test("deploys the renamed router without claiming the vendor agent", () => {
+    withTemp((root) => {
+      const repo = makeRepo(root, { initSubmodule: true });
+      const home = join(root, "home");
+      const bin = join(home, ".local", "bin");
+      mkdirSync(bin, { recursive: true });
+      mkdirSync(join(repo, "script"));
+      const scripts = dirname(LINK_PS1);
+      for (const name of ["agent-entrypoint.ps1", "agent.cmd"]) {
+        writeFileSync(join(repo, "script", name), readFileSync(join(scripts, name)));
+      }
+      const manifest = join(repo, "home", "manifest");
+      writeFileSync(manifest, readFileSync(manifest, "utf8").replace(".local/bin/agent\t", ".local/bin/agent-router\t"));
+      writeFileSync(join(bin, "agent.exe"), "vendor");
+      const r = link(repo, home, "-Apply", { Path: `${bin};${process.env.Path || process.env.PATH}` });
+      expect(r.code).toBe(0);
+      expect(existsSync(join(bin, "agent-router.cmd"))).toBe(true);
+      expect(readFileSync(join(bin, "agent.exe"), "utf8")).toBe("vendor");
+      expect(existsSync(join(bin, "agent.cmd"))).toBe(false);
+    });
+  });
+
   test("-Only applies just the selected manifest entry", () => {
     withTemp((root) => {
       const repo = makeRepo(root, { initSubmodule: true });

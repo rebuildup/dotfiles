@@ -7,7 +7,7 @@
 #   agent.ps1 list | models <provider> | shortcuts [list|check|create|remove] | check | help
 #
 # Short commands (`<harness>-<provider>`) work here directly as the first
-# argument; `agent shortcuts create` additionally generates minimal .cmd
+# argument; `agent-router shortcuts create` additionally generates minimal .cmd
 # entry points derived from config/agents.toml.
 $ErrorActionPreference = 'Stop'
 $launcher = Join-Path $PSScriptRoot 'agent.ts'

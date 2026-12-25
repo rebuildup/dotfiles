@@ -795,7 +795,7 @@ describe("resolveFallbackProfile: no paid drift", () => {
   });
 });
 // ---------------------------------------------------------------------------
-// Durable catalog evidence seeding (ADR-0018). `agent fallback` must resolve a
+// Durable catalog evidence seeding (ADR-0018). `agent-router fallback` must resolve a
 // profile on a fresh machine from the REVIEWED config, not only from
 // ephemeral local probe state — while never inventing a fact it does not have.
 // ---------------------------------------------------------------------------

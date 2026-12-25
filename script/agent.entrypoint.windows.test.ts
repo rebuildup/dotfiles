@@ -1,14 +1,14 @@
 #!/usr/bin/env bun
 /**
- * Windows-only tests for the native `agent` entry point: script/agent.cmd
+ * Windows-only tests for the native `agent-router` entry point: script/agent.cmd
  * (thin wrapper over agent.ts) and script/agent-entrypoint.ps1 (shim install,
  * conflict and shadowing detection). Covers idempotence, argv forwarding, exit
- * codes, `agent list` and `agent check`. No network, no real secrets; the
+ * codes, `agent-router list` and `agent-router check`. No network, no real secrets; the
  * harness is a .cmd stub and "Grok Build" is simulated by a dummy agent.exe.
  * Real files outside the temp directory are never touched.
  */
 
-import { describe, test } from "bun:test";
+import { describe, test as bunTest } from "bun:test";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -19,6 +19,9 @@ const ENTRYPOINT_PS1 = join(REPO, "script", "agent-entrypoint.ps1");
 const PWSH = Bun.which("pwsh") || "pwsh";
 
 const describeWin = process.platform !== "win32" ? describe.skip : describe;
+// Several cases spawn multiple PowerShell processes; CI Windows startup
+// latency must not be mistaken for a failed command-resolution contract.
+const test = (name: string, fn: () => void) => bunTest(name, fn, { timeout: 30_000 });
 
 const ARGV_CAPTURE = `@echo off
 > "%AGENT_TEST_OUT%" echo %*
@@ -164,7 +167,7 @@ describeWin("agent-entrypoint.ps1 registration", () => {
       const first = f.entrypoint("install", [f.binDir, f.stub]);
       check(first.exitCode === 0, `install failed (${first.exitCode}): ${text(first.stderr)}`);
       check(text(first.stdout).includes("created"), `expected created: ${text(first.stdout)}`);
-      const shim = join(f.binDir, "agent.cmd");
+      const shim = join(f.binDir, "agent-router.cmd");
       const before = readFileSync(shim, "utf8");
       check(before.includes("rem managed-by: agent-entrypoint "), "shim must carry the ownership marker");
 
@@ -182,41 +185,65 @@ describeWin("agent-entrypoint.ps1 registration", () => {
     "installed_shim_runs_list_check_args_and_exit_code",
     withFixture((f) => {
       check(f.entrypoint("install", [f.binDir, f.stub]).exitCode === 0, "install failed");
-      const list = f.cmd("agent list", [f.binDir, f.stub]);
+      const list = f.cmd("agent-router list", [f.binDir, f.stub]);
       check(list.exitCode === 0 && text(list.stdout).includes("win.p1"), `agent list via shim: ${text(list.stderr)}`);
-      const chk = f.cmd("agent check", [f.binDir, f.stub]);
+      const chk = f.cmd("agent-router check", [f.binDir, f.stub]);
       check(chk.exitCode === 0 && text(chk.stdout).includes("config OK"), `agent check via shim: ${text(chk.stderr)}`);
-      const run = f.cmd(`agent win p1 -- one "two three"`, [f.binDir, f.stub]);
+      const run = f.cmd(`agent-router win p1 -- one "two three"`, [f.binDir, f.stub]);
       check(run.exitCode === 0 && f.captured() === `one "two three"`, `argv via shim: ${f.captured()}`);
-      const bad = f.cmd("agent win --model x", [f.binDir, f.stub]);
+      const bad = f.cmd("agent-router win --model x", [f.binDir, f.stub]);
       check(bad.exitCode === 2, `exit code via shim must be 2, got ${bad.exitCode}`);
     }),
   );
 
   test(
-    "shadowing_agent_exe_fails_and_is_never_touched",
+    "vendor_agent_exe_and_router_coexist_in_either_path_order",
     withFixture((f) => {
       const grok = join(f.shadowDir, "agent.exe");
+      const old = join(f.binDir, "agent.cmd");
       writeFileSync(grok, "not the dotfiles launcher");
-      const lost = f.entrypoint("install", [f.shadowDir, f.binDir, f.stub]);
-      check(lost.exitCode === 1, `shadowed install must fail, got ${lost.exitCode}`);
-      check(
-        text(lost.stderr).includes("shadowed") && text(lost.stderr).includes(grok),
-        `no shadow report: ${text(lost.stderr)}`,
-      );
-      check(readFileSync(grok, "utf8") === "not the dotfiles launcher", "shadowing file was modified");
-      const chk = f.entrypoint("check", [f.shadowDir, f.binDir, f.stub]);
-      check(chk.exitCode === 1, "check must stay failing while shadowed");
-      // Flipped directory order: the dotfiles side wins, so it passes.
-      const win = f.entrypoint("check", [f.binDir, f.shadowDir, f.stub]);
-      check(win.exitCode === 0, `check must pass when the shim comes first: ${text(win.stderr)}`);
+      const content = `@echo off\r\nrem managed-by: agent-entrypoint ${AGENT_CMD}\r\n"${AGENT_CMD}" %*\r\n`;
+      writeFileSync(old, content);
+      const install = f.entrypoint("install", [f.shadowDir, f.binDir, f.stub]);
+      check(install.exitCode === 0, `install failed: ${text(install.stderr)}`);
+      check(!existsSync(old), "owned legacy shim still exists");
+      for (const path of [[f.shadowDir, f.binDir, f.stub], [f.binDir, f.shadowDir, f.stub]]) {
+        check(f.entrypoint("check", path).exitCode === 0, "router resolution failed");
+        check(f.cmd("agent-router list", path).exitCode === 0, "router failed");
+      }
+      check(readFileSync(grok, "utf8") === "not the dotfiles launcher", "vendor file was modified");
+    }),
+  );
+
+  test(
+    "new_name_shadowing_fails_without_retiring_legacy",
+    withFixture((f) => {
+      const shadow = join(f.shadowDir, "agent-router.exe");
+      const old = join(f.binDir, "agent.cmd");
+      writeFileSync(shadow, "foreign router");
+      const content = `@echo off\r\nrem managed-by: agent-entrypoint ${AGENT_CMD}\r\n"${AGENT_CMD}" %*\r\n`;
+      writeFileSync(old, content);
+      const r = f.entrypoint("install", [f.shadowDir, f.binDir, f.stub]);
+      check(r.exitCode === 1, "shadowed router accepted");
+      check(readFileSync(old, "utf8") === content, "legacy retired before new resolution");
+      check(readFileSync(shadow, "utf8") === "foreign router", "foreign router modified");
+    }),
+  );
+
+  test(
+    "foreign_legacy_agent_cmd_is_preserved",
+    withFixture((f) => {
+      const old = join(f.binDir, "agent.cmd");
+      writeFileSync(old, "@echo vendor\r\n");
+      check(f.entrypoint("install", [f.binDir, f.stub]).exitCode === 0, "install failed");
+      check(readFileSync(old, "utf8") === "@echo vendor\r\n", "legacy vendor changed");
     }),
   );
 
   test(
     "unmanaged_agent_cmd_is_a_conflict",
     withFixture((f) => {
-      const shim = join(f.binDir, "agent.cmd");
+      const shim = join(f.binDir, "agent-router.cmd");
       writeFileSync(shim, "@echo someone else\r\n");
       const r = f.entrypoint("install", [f.binDir, f.stub]);
       check(r.exitCode === 1, `unmanaged shim must fail, got ${r.exitCode}`);
@@ -231,7 +258,7 @@ describeWin("agent-entrypoint.ps1 registration", () => {
     withFixture((f) => {
       check(f.entrypoint("install", [f.binDir, f.stub]).exitCode === 0, "install failed");
       const rm = f.entrypoint("remove", [f.binDir, f.stub]);
-      check(rm.exitCode === 0 && !existsSync(join(f.binDir, "agent.cmd")), `remove failed: ${text(rm.stderr)}`);
+      check(rm.exitCode === 0 && !existsSync(join(f.binDir, "agent-router.cmd")), `remove failed: ${text(rm.stderr)}`);
       check(f.entrypoint("remove", [f.binDir, f.stub]).exitCode === 0, "second remove must be a no-op");
     }),
   );

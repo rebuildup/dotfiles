@@ -14,9 +14,9 @@ import type { Harness } from "./config.ts";
 // ---------------------------------------------------------------------------
 
 const FORBIDDEN_PASSTHRU: Record<string, string> = {
-  "--model": "use the launcher's model option instead (--model for `agent …`, --agent-model for shortcuts)",
-  "-m": "use the launcher's model option instead (--model for `agent …`, --agent-model for shortcuts)",
-  "--provider": "the provider is chosen as: agent <harness> <provider>",
+  "--model": "use the launcher's model option instead (--model for `agent-router …`, --agent-model for shortcuts)",
+  "-m": "use the launcher's model option instead (--model for `agent-router …`, --agent-model for shortcuts)",
+  "--provider": "the provider is chosen as: agent-router <harness> <provider>",
   "--api-key": "credentials come from Infisical via script/with-secrets",
   "--fallback-model": "automatic model fallback is intentionally unsupported",
 };
@@ -68,14 +68,14 @@ function parseTaskArgs(argv: string[]): Action {
   const sub = argv[0];
   if (sub === "status") {
     if (argv.length !== 2) {
-      throw new AgentError("usage: agent task status <task-id>");
+      throw new AgentError("usage: agent-router task status <task-id>");
     }
     return ["task", "status", argv[1]];
   }
   if (sub === "reconcile") {
     const taskId = argv[1];
     if (!taskId || taskId.startsWith("-")) {
-      throw new AgentError("usage: agent task reconcile <task-id>");
+      throw new AgentError("usage: agent-router task reconcile <task-id>");
     }
     return ["task", "reconcile", taskId];
   }
@@ -83,7 +83,7 @@ function parseTaskArgs(argv: string[]): Action {
     const taskId = argv[1];
     if (!taskId || taskId.startsWith("-")) {
       throw new AgentError(
-        "usage: agent task resume <task-id> [--prompt <text>] [--timeout <ms>]"
+        "usage: agent-router task resume <task-id> [--prompt <text>] [--timeout <ms>]"
       );
     }
     const opts: TaskResumeOptions = { prompt: null, timeoutMs: null };
@@ -112,7 +112,7 @@ function parseTaskArgs(argv: string[]): Action {
     const taskId = argv[1];
     if (!taskId || taskId.startsWith("-")) {
       throw new AgentError(
-        "usage: agent task transfer <task-id> --harness <key> [--prompt <text>] [--cwd <path>] [--observe <ms>]"
+        "usage: agent-router task transfer <task-id> --harness <key> [--prompt <text>] [--cwd <path>] [--observe <ms>]"
       );
     }
     const opts: TaskTransferOptions = { harness: "", prompt: null, cwd: null, observeMs: null };
@@ -144,13 +144,13 @@ function parseTaskArgs(argv: string[]): Action {
   }
   if (sub !== "run") {
     throw new AgentError(
-      `unknown task action '${sub ?? ""}'; usage: agent task run|resume|status|reconcile|transfer ...`
+      `unknown task action '${sub ?? ""}'; usage: agent-router task run|resume|status|reconcile|transfer ...`
     );
   }
   const route = argv[1];
   if (!route || route.startsWith("-")) {
     throw new AgentError(
-      "usage: agent task run <harness.provider> [--model <id>] [--fallback <profile-id>] " +
+      "usage: agent-router task run <harness.provider> [--model <id>] [--fallback <profile-id>] " +
         "[--runtime herdr|rex] [--rex-host <label>] [--cwd <path>] " +
         "[--session-id <ses_…>] " +
         "[--prompt <text>] [--accept <criteria>]..."
@@ -193,7 +193,7 @@ function parseTaskArgs(argv: string[]): Action {
       opts.timeoutMs = ms;
     } else {
       throw new AgentError(
-        `unexpected argument '${token}'; usage: agent task run <route> ` +
+        `unexpected argument '${token}'; usage: agent-router task run <route> ` +
           "[--model <id>] [--fallback <profile-id>] [--runtime herdr|rex] " +
           "[--rex-host <label>] [--cwd <path>] [--session-id <ses_…>] " +
           "[--prompt <text>] " +
@@ -251,7 +251,7 @@ export type Action =
   | ["run", string, string, string | null, string[]]
   | ["fallback", string, boolean]  // profile-id, json
   | ["attest", "status", boolean]  // renewal status report, json
-  | ["review", string[]]           // `agent review ...` tokens after the verb
+  | ["review", string[]]           // `agent-router review ...` tokens after the verb
   | TaskAction
 export function parseArgs(argv: string[]): Action {
   // Parse argv without touching the config.
@@ -285,7 +285,7 @@ export function parseArgs(argv: string[]): Action {
   }
   if (head === "models") {
     if (argv.length !== 2) {
-      throw new AgentError("usage: agent models <provider>");
+      throw new AgentError("usage: agent-router models <provider>");
     }
     return ["models", argv[1]];
   }
@@ -298,31 +298,31 @@ export function parseArgs(argv: string[]): Action {
     }
     throw new AgentError(
       `unknown shortcuts action '${argv.slice(1).join(" ")}'; ` +
-        "usage: agent shortcuts [list|check|create|remove]"
+        "usage: agent-router shortcuts [list|check|create|remove]"
     );
   }
   if (head === "task") {
     return parseTaskArgs(argv.slice(1));
   }
   if (head === "review") {
-    // `agent review run|run-file ...` — parsed by cmdReview; kept out of the
+    // `agent-router review run|run-file ...` — parsed by cmdReview; kept out of the
     // harness/provider grammar so 'review' is never mistaken for a harness.
     return ["review", argv.slice(1)];
   }
   if (head === "attest") {
     if (argv[1] !== "status") {
-      throw new AgentError("usage: agent attest status [--json]");
+      throw new AgentError("usage: agent-router attest status [--json]");
     }
     let json = false;
     for (let i = 2; i < argv.length; i++) {
       if (argv[i] === "--json") json = true;
-      else throw new AgentError(`unexpected argument '${argv[i]}'; usage: agent attest status [--json]`);
+      else throw new AgentError(`unexpected argument '${argv[i]}'; usage: agent-router attest status [--json]`);
     }
     return ["attest", "status", json];
   }
   if (head === "fallback") {
     if (argv.length < 2) {
-      throw new AgentError("usage: agent fallback <profile-id> [--json]");
+      throw new AgentError("usage: agent-router fallback <profile-id> [--json]");
     }
     const profileId = argv[1];
     let json = false;
@@ -330,7 +330,7 @@ export function parseArgs(argv: string[]): Action {
       if (argv[i] === "--json") {
         json = true;
       } else {
-        throw new AgentError(`unexpected argument '${argv[i]}'; usage: agent fallback <profile-id> [--json]`);
+        throw new AgentError(`unexpected argument '${argv[i]}'; usage: agent-router fallback <profile-id> [--json]`);
       }
     }
     return ["fallback", profileId, json];
@@ -348,7 +348,7 @@ export function parseArgs(argv: string[]): Action {
   }
   if (argv[1] === "--model" || argv[1] === "-m") {
     throw new AgentError(
-      `--model requires a provider route: agent ${harnessKey} <provider> --model <id> ` +
+      `--model requires a provider route: agent-router ${harnessKey} <provider> --model <id> ` +
         "(native mode keeps the harness's own model selection)"
     );
   }
@@ -384,7 +384,7 @@ export function parseArgs(argv: string[]): Action {
     }
     throw new AgentError(
       `unexpected argument '${token}'; pass harness arguments after '--' ` +
-        `(e.g. agent ${harnessKey} ${providerKey} -- <args>)`
+        `(e.g. agent-router ${harnessKey} ${providerKey} -- <args>)`
     );
   }
   return ["run", harnessKey, providerKey, model, passthru];

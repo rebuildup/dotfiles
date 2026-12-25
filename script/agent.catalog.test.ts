@@ -3,7 +3,7 @@
  *
  * Pure unit/contract tests over fixtures and the real config: no network,
  * no secrets, no harness binaries, no launcher execution. One integration
- * test runs `agent check` as a child process to prove the additive
+ * test runs `agent-router check` as a child process to prove the additive
  * `[catalog.*]` tables leave the launcher's config validation untouched.
  *
  * Run: bun test script/agent.catalog.test.ts
@@ -26,7 +26,7 @@ const RETIRED_CONFIG = join(REPO, "script", "test-fixtures", "contract", "retire
  * the same date-dependent trap as dotfiles#203; deriving `now` from the
  * catalog keeps the freshness check itself exercised without coupling the
  * suite to the renewal calendar. Operator-facing staleness detection lives
- * in `agent check` warnings, not here. */
+ * in `agent-router check` warnings, not here. */
 let NOW = Date.parse("2026-11-06T12:00:00Z");
 
 let catalog: Catalog;
@@ -457,7 +457,7 @@ id = "test-plan"
 });
 
 describe("launcher compatibility", () => {
-  test("agent check still passes with the additive catalog tables", () => {
+  test("agent-router check still passes with the additive catalog tables", () => {
     const proc = Bun.spawnSync([process.execPath, join(REPO, "script", "agent.ts"), "check"], {
       cwd: REPO,
       stdout: "pipe",

@@ -5,9 +5,9 @@
  * Reads the declarative config (config/agents.toml) and starts exactly one
  * harness with exactly one provider:
  *
- *     agent <harness> <provider> [--model <id>] [-- <harness args>...]
+ *     agent-router <harness> <provider> [--model <id>] [-- <harness args>...]
  *     <harness>-<provider> [<harness args>...]      # shortcut form
- *     agent list | models <provider> | shortcuts [list|check|create|remove]
+ *     agent-router list | models <provider> | shortcuts [list|check|create|remove]
  *         | check | help
  *
  * Design contract:
@@ -28,7 +28,7 @@
  *   * No implicit provider switching, no silent model fallback, no quota
  *     failover. Plain `claude` remains native and untouched.
  *
- * Shortcuts are exact route names (`opencode-zen` = `agent opencode zen`)
+ * Shortcuts are exact route names (`opencode-zen` = `agent-router opencode zen`)
  * resolved against config/agents.toml. They are provided as symlinks to
  * this script (Unix) or generated .cmd entry points (Windows); the invoked
  * name is recovered from the kernel-level argv because Bun resolves
@@ -92,6 +92,7 @@ async function main(argv: string[]): Promise<number> {
     if (
       name !== LAUNCHER_BASENAME &&
       name !== "agent" &&
+      name !== PROGRAM &&
       name !== "bun" &&
       name.includes("-")
     ) {
@@ -107,7 +108,7 @@ async function main(argv: string[]): Promise<number> {
     return EXIT_USAGE;
   }
 
-  // Portable shortcut spelling: `agent opencode-zen [args...]`
+  // Portable shortcut spelling: `agent-router opencode-zen [args...]`
   const config = loadConfig();
   const first = argv[0];
   if (
@@ -127,7 +128,7 @@ async function main(argv: string[]): Promise<number> {
     return cmdRoutes(config, argv.slice(1));
   }
 
-  // `agent hoody …` — Hoody dev-node headless jobs (dotfiles#320). Kept out
+  // `agent-router hoody …` — Hoody dev-node headless jobs (dotfiles#320). Kept out
   // of the harness/provider grammar like guide/routes; a configured harness
   // named `hoody` always wins.
   if (first === "hoody" && !(first in config.harnesses)) {

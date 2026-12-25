@@ -28,7 +28,7 @@ import { PROGRAM, which } from "./util.ts";;
 export function requireHarness(config: Config, harnessKey: string): Harness {
   if (harnessKey === "pi") {
     throw new AgentError(
-      "the Pi Worker slot moved to OMP; use 'agent omp <provider>' (native 'pi' " +
+      "the Pi Worker slot moved to OMP; use 'agent-router omp <provider>' (native 'pi' " +
         "is still available outside the launcher)"
     );
   }
@@ -47,7 +47,7 @@ export function selectRoute(config: Config, harnessKey: string, providerKey: str
     const known = Object.keys(config.providers).sort().join(", ");
     throw new AgentError(
       `unknown provider '${providerKey}'; known providers: ${known}; ` +
-        "(harness arguments go after '--'; `agent <harness>` needs no provider)"
+        "(harness arguments go after '--'; `agent-router <harness>` needs no provider)"
     );
   }
   const route = config.routes[`${harnessKey}.${providerKey}`];
@@ -157,8 +157,8 @@ export function cmdList(config: Config): number {
   }
   console.log("");
   console.log("models per route are validated against config/agents.toml; run");
-  console.log("'agent models <provider>' for credential names and the full list.");
-  console.log("'agent shortcuts' shows which shortcut commands are linked.");
+  console.log("'agent-router models <provider>' for credential names and the full list.");
+  console.log("'agent-router shortcuts' shows which shortcut commands are linked.");
   return 0;
 }
 
@@ -252,7 +252,7 @@ export function cmdModels(config: Config, providerKey: string): number {
 export function cmdCheck(config: Config): number {
   // Validate every declared fallback profile, not just the provider/route
   // tables: a malformed profile (bad primary_route, bad cap, bad billing) must
-  // fail CI here rather than at `agent fallback` time with a stack trace.
+  // fail CI here rather than at `agent-router fallback` time with a stack trace.
   let profileCount = 0;
   let parsedToml: Record<string, unknown>;
   try {
@@ -270,7 +270,7 @@ export function cmdCheck(config: Config): number {
   // Attestation freshness is time-dependent: committed e2e evidence older
   // than DEFAULT_MAX_EVIDENCE_AGE_MS silently disables every fallback
   // candidate (dotfiles#203). Surface rejections as warnings on every
-  // `agent check` run — CI prints them — without failing the structural
+  // `agent-router check` run — CI prints them — without failing the structural
   // check, since renewal needs real provider calls CI cannot perform.
   try {
     const catalogFacts = loadCatalog(config.path);
@@ -310,7 +310,7 @@ export function cmdCheck(config: Config): number {
 }
 
 /**
- * `agent attest status [--json]`: report every fallback candidate's current
+ * `agent-router attest status [--json]`: report every fallback candidate's current
  * attestation state without executing providers. This is the read-only side of
  * the weekly renewal loop: stale/unknown entries identify exactly which
  * route+model pairs need a fresh measured E2E before they can be verified.
@@ -418,21 +418,21 @@ export function cmdAttestStatus(config: Config, json: boolean): number {
 // Progressive disclosure (issue #88): help --json / guide / routes
 // ---------------------------------------------------------------------------
 
-/** `agent help --json`: the usage text plus its subcommand index as JSON. */
+/** `agent-router help --json`: the usage text plus its subcommand index as JSON. */
 export function cmdHelpJson(_config: Config): number {
   console.log(redactJson(buildHelpData(usageText())));
   return 0;
 }
 
 /**
- * `agent guide [topic] [--json]`: progressive disclosure. The overview lists
+ * `agent-router guide [topic] [--json]`: progressive disclosure. The overview lists
  * the topics; each topic is read on demand — no giant always-on prompt.
  */
 export function cmdGuide(argv: string[]): number {
   const json = argv.includes("--json");
   const rest = argv.filter((token) => token !== "--json");
   if (rest.length > 1) {
-    throw new AgentError("usage: agent guide [topic] [--json]");
+    throw new AgentError("usage: agent-router guide [topic] [--json]");
   }
   const topic = rest[0] ?? null;
   let data;
@@ -449,14 +449,14 @@ export function cmdGuide(argv: string[]): number {
 }
 
 /**
- * `agent routes [--json]`: every configured route with its catalog facts
+ * `agent-router routes [--json]`: every configured route with its catalog facts
  * (quota scope, rate limits, restrictions, e2e evidence). Unknown stays
  * unknown; readiness/usage/reset/recommendation are marked not-yet-available
  * (issues #90/#91/#94). A malformed [catalog.*] table fails closed (exit 1).
  */
 export function cmdRoutes(config: Config, argv: string[]): number {
   if (argv.filter((token) => token !== "--json").length > 0) {
-    throw new AgentError("usage: agent routes [--json]");
+    throw new AgentError("usage: agent-router routes [--json]");
   }
   let catalog;
   try {
@@ -473,7 +473,7 @@ export function cmdRoutes(config: Config, argv: string[]): number {
 }
 
 /**
- * `agent fallback <profile-id> [--json]`: resolve and display an opt-in
+ * `agent-router fallback <profile-id> [--json]`: resolve and display an opt-in
  * continuity profile (issue #136). Shows usable candidates, rejected candidates
  * with reasons, and overall status. Does not execute any fallback — only
  * validates the profile against current catalog and attestation state.
@@ -551,8 +551,8 @@ export function cmdFallback(config: Config, profileId: string, json: boolean): n
 const TASK_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
 
 /**
- * `agent hoody …`: Hoody dev-node headless jobs (dotfiles#320). Lazily
- * imported like the task stack so `agent check` etc. stay light.
+ * `agent-router hoody …`: Hoody dev-node headless jobs (dotfiles#320). Lazily
+ * imported like the task stack so `agent-router check` etc. stay light.
  */
 export async function cmdHoody(args: string[]): Promise<number> {
   const hoody = await import("./hoody.ts");
@@ -560,12 +560,12 @@ export async function cmdHoody(args: string[]): Promise<number> {
 }
 
 /**
- * `agent task run|status`: the thin CLI entrypoint issue #100 specifies for
+ * `agent-router task run|status`: the thin CLI entrypoint issue #100 specifies for
  * Herdr dispatch. `run` goes through runTaskToCompletion — dispatch, prompt
  * with the opt-in fallback profile's candidate execution, and collect from
  * the worker that actually served. `status` reads the durable task state.
  * The task modules are imported lazily so the launcher stays importable
- * without dragging the Herdr/task stack into `agent check` etc.
+ * without dragging the Herdr/task stack into `agent-router check` etc.
  */
 export async function cmdTask(config: Config, action: TaskAction): Promise<number> {
   const sub = action[1];
@@ -747,17 +747,17 @@ export async function cmdTask(config: Config, action: TaskAction): Promise<numbe
 
 
 // ---------------------------------------------------------------------------
-// `agent review` — Antigravity visual review harness (dotfiles#219)
+// `agent-router review` — Antigravity visual review harness (dotfiles#219)
 // ---------------------------------------------------------------------------
 
 const REVIEW_USAGE =
-  "usage: agent review run --image <path>... --spec <text>|--spec-file <path> " +
+  "usage: agent-router review run --image <path>... --spec <text>|--spec-file <path> " +
   "[--schema-file <path>] [--model <id>] [--out <dir>] [--protect <dir>] " +
   "[--executor local|herdr] [--timeout <ms>] [--no-quota] " +
-  "[--min-remaining <0..1>] [--no-exclusive] | agent review quota";
+  "[--min-remaining <0..1>] [--no-exclusive] | agent-router review quota";
 
 /**
- * `agent review run|run-file`: single-shot `agy -p` review with layered
+ * `agent-router review run|run-file`: single-shot `agy -p` review with layered
  * read-only verification. Exit 0 only for classification "review-completed";
  * every other outcome (denied ops, invalid output, auth, timeout, executor
  * failure) exits non-zero so schedulers fail closed. The result JSON is always
@@ -768,7 +768,7 @@ export async function cmdReview(args: string[]): Promise<number> {
   const sub = args[0];
   if (sub === "quota") {
     if (args.length > 1) {
-      throw new AgentError("usage: agent review quota", EXIT_USAGE);
+      throw new AgentError("usage: agent-router review quota", EXIT_USAGE);
     }
     console.log(redactJson(await review.fetchAgyQuota()));
     return 0;
@@ -776,7 +776,7 @@ export async function cmdReview(args: string[]): Promise<number> {
   if (sub === "run-file") {
     const workdir = args[1];
     if (!workdir || args.length > 2) {
-      throw new AgentError("usage: agent review run-file <workdir>", EXIT_USAGE);
+      throw new AgentError("usage: agent-router review run-file <workdir>", EXIT_USAGE);
     }
     const result = await review.runAgyReviewFile(workdir);
     console.log(redactJson(result));
