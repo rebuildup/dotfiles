@@ -19,7 +19,8 @@
 #   - Plain `claude` (without `agent`) always keeps official native auth.
 #   - `agent <harness>` without a provider runs that harness NATIVELY:
 #     no route lookup and no environment injection whatsoever (the
-#     harness's own subscription/account auth). Model flags still need a
+#     harness's own subscription/account auth). Explicit native policy can
+#     reject ambient credentials and prepend management flags. Model flags still need a
 #     provider route; a failed route never falls back to native.
 
 [defaults]
@@ -53,6 +54,7 @@ drop_env = [
   "KILO_API_KEY",
   "SILICONFLOW_API_KEY",
   "LOGFARE_API_KEY",
+  "XAI_API_KEY",
   # OMP model-role selectors. The launcher pins every role with explicit
   # flags on Infisical-backed routes, so an ambient value must never redirect
   # a route. Profile selection is not dropped silently: the OMP guard rejects
@@ -531,6 +533,15 @@ adapter = "passthrough"
 label = "Devin CLI"
 command = "devin"
 adapter = "passthrough"
+
+# Grok Build uses the subscription login, not an ambient xAI API key.
+# ACP: agent grok -- agent stdio (the native policy prepends the update flag).
+[harnesses.grok]
+label = "Grok Build"
+command = "grok"
+adapter = "passthrough"
+native_args = ["--no-auto-update"]
+native_deny_env = ["XAI_API_KEY"]
 
 [harnesses.codex]
 label = "Codex CLI"

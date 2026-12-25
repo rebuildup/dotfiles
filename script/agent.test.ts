@@ -62,7 +62,7 @@ const REAL_SHORTCUTS = Object.keys(
   })
   .sort();
 
-const HARNESSES = ["claude", "opencode", "omp", "dsh", "vibe", "devin", "codex"];
+const HARNESSES = ["claude", "opencode", "omp", "dsh", "vibe", "devin", "codex", "grok"];
 
 const FAKE_HARNESS = `#!/usr/bin/env bash
 set -euo pipefail
@@ -3065,6 +3065,44 @@ test(
     check(!("ANTHROPIC_MODEL" in env), "native mode must not inject a model");
     // no script/with-secrets stage either (no Infisical involvement)
     check(!existsSync(fixture.marker), "native mode must not invoke with-secrets");
+  }),
+);
+
+test(
+  "test_grok_native_acp_subscription_only",
+  withFixture((fixture) => {
+    const native = fixture.run(["grok"], { config: REAL_CONFIG });
+    expect(native.exitCode).toBe(0);
+    expect(fixture.child()[0]).toEqual(["--no-auto-update"]);
+    const acp = fixture.run(["grok", "--", "agent", "stdio"], { config: REAL_CONFIG });
+    expect(acp.exitCode).toBe(0);
+    expect(fixture.child()[0]).toEqual(["--no-auto-update", "agent", "stdio"]);
+    expect(fixture.child()[1]).not.toHaveProperty("XAI_API_KEY");
+    expect(existsSync(fixture.marker)).toBe(false);
+  }),
+);
+
+test(
+  "test_grok_native_refuses_api_key_and_route",
+  withFixture((fixture) => {
+    const paid = fixture.run(["grok", "--", "agent", "stdio"], {
+      config: REAL_CONFIG, env: { XAI_API_KEY: "fixture-not-a-real-key" },
+    });
+    expect(paid.exitCode).toBe(2);
+    expect(paid.stderr.toString()).toContain("refuses ambient XAI_API_KEY");
+    expect(paid.stderr.toString()).not.toContain("fixture-not-a-real-key");
+    expect(existsSync(fixture.out)).toBe(false);
+    expect(existsSync(fixture.marker)).toBe(false);
+    const route = fixture.run(["grok", "openrouter"], { config: REAL_CONFIG });
+    expect(route.exitCode).toBe(2);
+    expect(existsSync(fixture.out)).toBe(false);
+    expect(existsSync(fixture.marker)).toBe(false);
+    const other = fixture.run(["claude"], {
+      config: REAL_CONFIG, env: { XAI_API_KEY: "fixture-not-a-real-key" },
+    });
+    expect(other.exitCode).toBe(0);
+    expect(fixture.child()[0]).toEqual([]);
+    expect(fixture.child()[1]["XAI_API_KEY"]).toBe("fixture-not-a-real-key");
   }),
 );
 

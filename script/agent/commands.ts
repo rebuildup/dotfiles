@@ -108,11 +108,9 @@ export function cmdRunShortcut(config: Config, name: string, argv: string[], lau
 }
 
 export function cmdRunNative(config: Config, harnessKey: string, passthru: string[]): Promise<number> {
-  // Native mode: no provider, no route, no Plan — the environment is passed
-  // through exactly as-is (nothing injected, filtered or unset), matching
-  // the contract of running the harness directly (subscription login,
-  // harness-owned auth/model), plus the launcher's resolution, argument
-  // guard and exit-code/signal handling.
+  // Native mode: no provider, no route, no Plan, and no injected credentials.
+  // The default is transparent passthrough; an explicit native policy can
+  // reject ambient credentials and prepend management flags.
   const harness = requireHarness(config, harnessKey);
   checkPassthru(passthru, harness);
   console.error(
@@ -123,6 +121,12 @@ export function cmdRunNative(config: Config, harnessKey: string, passthru: strin
   for (const [name, value] of Object.entries(process.env)) {
     if (value !== undefined) env[name] = value;
   }
+  for (const name of harness.native_deny_env ?? []) {
+    // Windows environment names are case-insensitive.
+    if (Object.keys(env).some((key) => (process.platform === "win32" ? key.toUpperCase() : key) === name && env[key])) {
+      throw new AgentError(`native harness '${harnessKey}' refuses ambient ${name}; unset it to use the subscription login`);
+    }
+  }
   const resolvedCmd = which(harness.command, env["PATH"]);
   if (!resolvedCmd) {
     throw new AgentError(
@@ -130,7 +134,7 @@ export function cmdRunNative(config: Config, harnessKey: string, passthru: strin
       EXIT_RUNTIME
     );
   }
-  return runInherited(launchArgv(resolvedCmd, passthru, env), env);
+  return runInherited(launchArgv(resolvedCmd, [...(harness.native_args ?? []), ...passthru], env), env);
 }
 
 export function cmdList(config: Config): number {

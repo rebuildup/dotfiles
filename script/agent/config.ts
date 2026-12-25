@@ -81,6 +81,8 @@ export interface Harness {
   command: string;
   adapter: string;
   env: Record<string, string>;
+  native_args?: string[];
+  native_deny_env?: string[];
 }
 
 export interface Route {
@@ -529,12 +531,26 @@ export function loadConfig(path?: string): Config {
     if (adapter === "opencode" && !("config_content" in env)) {
       throw new AgentError(`${where}: adapter opencode requires env name 'config_content'`);
     }
+    const nativeArgs = table["native_args"] === undefined
+      ? []
+      : stringList(table["native_args"], where, "native_args");
+    const nativeDenyEnv = table["native_deny_env"] === undefined
+      ? []
+      : stringList(table["native_deny_env"], where, "native_deny_env");
+    if ((nativeArgs.length || nativeDenyEnv.length) && adapter !== "passthrough") {
+      throw new AgentError(`${where}: native launch policy requires the passthrough adapter`);
+    }
+    if (nativeDenyEnv.some((name) => !/^[A-Z_][A-Z0-9_]*$/.test(name))) {
+      throw new AgentError(`${where}: native_deny_env must contain environment variable names`);
+    }
     harnesses[key] = {
       key,
       label: requireStr(table, "label", where),
       command: requireStr(table, "command", where),
       adapter,
       env,
+      native_args: nativeArgs,
+      native_deny_env: nativeDenyEnv,
     };
   }
   if (Object.keys(harnesses).length === 0) {

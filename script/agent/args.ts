@@ -339,8 +339,8 @@ export function parseArgs(argv: string[]): Action {
 
    const harnessKey = head;
   if (argv.length < 2) {
-    // Provider omitted: native mode — run the harness untouched (no
-    // endpoint/model/credential injection; its own subscription/account).
+    // Provider omitted: native mode — no endpoint/model/credential
+    // injection; the configured native policy governs subscription launch.
     return ["native", harnessKey, []];
   }
   if (argv[1] === "--help" || argv[1] === "-h" || argv[1] === "help") {
