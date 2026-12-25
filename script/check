@@ -54,6 +54,10 @@ else
 
     printf 'ok      %s\n' "$target"
   done < <(sources)
+  if managed_legacy_agent_link "$target_root" "$source_root"; then
+    printf 'stale   %s (retired launcher; run script/link)\n' "$target_root/.local/bin/agent" >&2
+    status=1
+  fi
 fi
 
 # Editor snippet deployment is part of the managed contract (dotfiles#360):

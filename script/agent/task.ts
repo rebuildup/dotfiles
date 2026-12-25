@@ -877,7 +877,7 @@ export async function dispatchTask(
     cwd,
     ...(rexHost !== undefined ? { host: rexHost } : {}),
     ...(descriptor.sessionId !== undefined ? { sessionId: descriptor.sessionId } : {}),
-    note: `agent task ${descriptor.id}`,
+    note: `agent-router task ${descriptor.id}`,
   });
 
   // Create the runtime surface for the task (Herdr workspace / Rex session).
@@ -1059,7 +1059,7 @@ export function routeWorkerEnv(provider: Provider): Record<string, string> {
 }
 
 /**
- * Credential handoff policy for the Herdr task path (`agent task run` and
+ * Credential handoff policy for the Herdr task path (`agent-router task run` and
  * fallback candidates). Herdr 0.9.5 offers only `--env NAME=VALUE`, which
  * places the secret in process argv and server state; there is no
  * secret-safe channel (pane run/send-text are argv channels too). Until
@@ -1075,7 +1075,7 @@ function taskWorkerEnv(provider: Provider): Record<string, string> {
   throw new ContractError(
     "policy",
     `provider '${provider.key}' uses an ambient credential that would transit ` +
-      "worker argv; agent task run supports managed-profile (Infisical-" +
+      "worker argv; agent-router task run supports managed-profile (Infisical-" +
       "resolved) and anonymous providers only. Use the interactive launcher " +
       "for this route.",
   );
@@ -1427,7 +1427,7 @@ function recordCandidateAttempt(
         ...(state.descriptor.cwd !== undefined ? { cwd: state.descriptor.cwd } : {}),
         ...(parent.rexHost !== undefined ? { host: parent.rexHost } : {}),
         ...(state.descriptor.sessionId !== undefined ? { sessionId: state.descriptor.sessionId } : {}),
-        note: `agent task ${parent.taskId}`,
+        note: `agent-router task ${parent.taskId}`,
       }) ?? undefined;
   } else if (servingRouteId !== formatRouteId(parent.route)) {
     observeTaskExecution({
@@ -1438,7 +1438,7 @@ function recordCandidateAttempt(
       route: servingRouteId,
       ...(state.descriptor.cwd !== undefined ? { cwd: state.descriptor.cwd } : {}),
       ...(parent.rexHost !== undefined ? { host: parent.rexHost } : {}),
-      note: `agent task ${parent.taskId}`,
+      note: `agent-router task ${parent.taskId}`,
     });
   }
   const attempt: TaskAttempt = {
@@ -2112,7 +2112,7 @@ export async function runTaskToCompletion(
   // has read the serving worker. The primary's root pane is never closed
   // here (paneId is set only for candidate workers).
   // The serving candidate's pane stays OPEN after collect, exactly like the
-  // primary's: `agent task resume` targets the recorded worker, and closing
+  // primary's: `agent-router task resume` targets the recorded worker, and closing
   // it here would make every fallback-served task unresumable. Pane cleanup
   // is the same lifecycle as the primary worker's (operator/Herdr GC).
   return { ...collected, ...(acceptance ? { acceptance } : {}) };
@@ -2378,7 +2378,7 @@ export async function resumeTaskAttempt(
       throw new ContractError(
         "state",
         `task '${taskId}' worker '${attemptWorkerId(attempt)}' is not present in ${runtime}; ` +
-          "re-dispatch with agent task run",
+          "re-dispatch with agent-router task run",
       );
     }
     resumeHandle = {

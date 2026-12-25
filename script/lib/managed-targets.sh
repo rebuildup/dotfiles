@@ -606,3 +606,12 @@ managed_sources() {
     printf '%s\t%s\0' "$source" "$dest"
   done < "$source_root/manifest"
 }
+
+# Only the two literal source spellings previously produced by script/link
+# are owned by this migration. Keep regular files and every foreign link.
+managed_legacy_agent_link() {
+  local target="$1/.local/bin/agent" source_root="$2" current
+  [[ -L "$target" ]] || return 1
+  current="$(readlink "$target")"
+  [[ "$current" == "$source_root/bin/agent" || "$current" == "$source_root/.local/bin/agent" ]]
+}

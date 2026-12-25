@@ -2,7 +2,7 @@
 /**
  * Tests for the shared runtime contract (dotfiles#196, ADR-0021):
  * runtime selection helpers, attempt<->handle mapping, and the
- * `agent task run --runtime` CLI surface. No runtime process is spawned.
+ * `agent-router task run --runtime` CLI surface. No runtime process is spawned.
  */
 
 import { describe, it, expect } from "bun:test";

@@ -1,5 +1,5 @@
 # config/agents.toml — declarative harness/provider routes for the unified
-# `agent` launcher (script/agent.ts, run by Bun).
+# `agent-router` launcher (script/agent.ts, run by Bun).
 #
 # This file is the source of truth for providers (endpoint, credential
 # secret/env names, models), harnesses (command, adapter) and routes
@@ -16,8 +16,8 @@
 #   - No implicit provider switching, no silent model fallback, no quota
 #     failover. Unknown or unconfigured combinations fail fast with a
 #     message that lists the supported ones.
-#   - Plain `claude` (without `agent`) always keeps official native auth.
-#   - `agent <harness>` without a provider runs that harness NATIVELY:
+#   - Plain `claude` (without `agent-router`) always keeps official native auth.
+#   - `agent-router <harness>` without a provider runs that harness NATIVELY:
 #     no route lookup and no environment injection whatsoever (the
 #     harness's own subscription/account auth). Explicit native policy can
 #     reject ambient credentials and prepend management flags. Model flags still need a
@@ -535,7 +535,7 @@ command = "devin"
 adapter = "passthrough"
 
 # Grok Build uses the subscription login, not an ambient xAI API key.
-# ACP: agent grok -- agent stdio (the native policy prepends the update flag).
+# ACP: agent-router grok -- agent stdio (the native policy prepends the update flag).
 [harnesses.grok]
 label = "Grok Build"
 command = "grok"
@@ -556,7 +556,7 @@ adapter = "passthrough"
 
 # Antigravity CLI (agy): Google AI Pro subscription auth via OS keyring, no
 # Infisical secret. `agent agy` / `agent native agy` run it untouched; the
-# read-only visual review contract lives in `agent review` (agy-review.ts,
+# read-only visual review contract lives in `agent-router review` (agy-review.ts,
 # ADR-0023), not in a provider route.
 [harnesses.agy]
 label = "Antigravity"

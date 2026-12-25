@@ -1,6 +1,6 @@
 #!/usr/bin/env bun
 /**
- * Execution-runtime adapters for `agent task` (dotfiles#196, ADR-0021).
+ * Execution-runtime adapters for `agent-router task` (dotfiles#196, ADR-0021).
  *
  * One logical contract — create surface, create pane, start worker, prompt,
  * read, wait, probe, close — implemented once per runtime:

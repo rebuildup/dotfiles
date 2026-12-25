@@ -198,7 +198,7 @@ XDG_CONFIG_HOME="$upgrade_home/.config" HOME="$upgrade_home" bun "$repo_root/scr
 for pair in \
   '.gitconfig|git/gitconfig' \
   '.config/git/ignore|git/ignore' \
-  '.local/bin/agent|bin/agent' \
+  '.local/bin/agent-router|bin/agent' \
   '.vimrc|vim/posix-vimrc'; do
   dest="${pair%%|*}"
   src="${pair#*|}"
@@ -208,7 +208,24 @@ for pair in \
   fi
 done
 
+[[ ! -L "$upgrade_home/.local/bin/agent" ]] || { echo 'legacy launcher still linked' >&2; exit 1; }
+printf 'vendor\n' > "$upgrade_home/.local/bin/agent"
 second_run="$(XDG_CONFIG_HOME="$upgrade_home/.config" HOME="$upgrade_home" "$repo_root/script/link" 2>&1)"
+[[ "$(cat "$upgrade_home/.local/bin/agent")" == vendor ]] || { echo 'foreign agent modified' >&2; exit 1; }
+ln -s "$repo_root" "$upgrade_home/.dotfiles"
+chmod +x "$upgrade_home/.local/bin/agent"
+printf '#!/bin/sh\nprintf "vendor\\n"\n' > "$upgrade_home/.local/bin/agent"
+HOME="$upgrade_home" PATH="$upgrade_home/.local/bin:$PATH" agent-router list >/dev/null
+[[ "$(HOME="$upgrade_home" PATH="$upgrade_home/.local/bin:$PATH" agent)" == vendor ]] || exit 1
+collision_home="$tmp/router-name-collision"
+mkdir -p "$collision_home/.local/bin"
+printf 'foreign router\n' > "$collision_home/.local/bin/agent-router"
+ln -s "$repo_root/home/bin/agent" "$collision_home/.local/bin/agent"
+if HOME="$collision_home" "$repo_root/script/link" >/dev/null 2>&1; then
+  echo 'new launcher name collision unexpectedly succeeded' >&2; exit 1
+fi
+[[ -L "$collision_home/.local/bin/agent" && "$(cat "$collision_home/.local/bin/agent-router")" == 'foreign router' ]] || exit 1
+
 if grep -q 'relocated' <<<"$second_run"; then
   printf 'second link run was not a no-op: %s\n' "$second_run" >&2
   exit 1

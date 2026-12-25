@@ -53,7 +53,7 @@ pwsh -NoProfile -File script/link.ps1 -Apply   # target が存在しない entry
 - symlink entry は git index (mode 120000) から読む。`core.symlinks=false` では plain file として checkout されるため。
 - symlink entry の target は directory (agent submodule unit の `.dsh` など) と file (sibling alias の `home/bin/antigravity` -> `agy` など) の両方を扱う。相対 target は `home/` ではなく symlink 自身の directory から解決する。
 - manifest で source が directory の entry (`vimfiles`, `.config/nvim`, `AppData/Local/nvim`, `.config/agy`) は directory 単位の symlink 1 本として配備する。旧 per-file 配備の leftover link だけを含む実 directory は `home/manifest.retired` を証拠に adopt し、unmanaged content を含む directory は conflict として触らない (ADR-0028)。
-- 未初期化 submodule の unit (`.dsh`) と POSIX 専用 entry (`.local/bin/agent`, `.claude/statusline-command.sh`, `.config/nvim`, `.vimrc`) は理由付きで skip する。Windows の agent は `script/agent.ps1` と `agent shortcuts create` を使う。
+- 未初期化 submodule の unit (`.dsh`) と POSIX 専用 entry (`.local/bin/agent-router`, `.claude/statusline-command.sh`, `.config/nvim`, `.vimrc`) は理由付きで skip する。Windows のルーターは `agent-router.cmd` を配備し、`agent-router shortcuts create` で provider shortcut を生成する。
 - checkout は LF 前提。`.gitattributes` が text file を LF で checkout する (Windows の `*.cmd` だけ CRLF)。CRLF のままだと POSIX 側の `script/link` / `script/check` が `home/manifest` の全 entry を "source missing" として扱い、link も check も何もできない。
 
 ### Direct dotfiles recovery
@@ -150,11 +150,13 @@ Canonical binding:
 
 A new machine reuses this binding. Normal setup only needs user authentication against the self-hosted instance; `infisical init` is not part of the normal bootstrap.
 
-## Agent launcher (`agent`)
+## Agent launcher (`agent-router`)
 
-The native `claude` command keeps the official Claude Code login and is never wrapped, aliased or overridden. Routes to other API providers (OpenRouter, DeepSeek, Kilo, and other configured providers) are explicit and opt-in through the unified `agent` launcher: one declarative config (`config/agents.toml`), one thin Bun/TypeScript implementation (`script/agent.ts`, linked to `~/.local/bin/agent` by `script/link`; PowerShell entry `script/agent.ps1` on Windows) that reads the TOML with `Bun.TOML.parse()`, builds a filtered process-scoped environment through the existing Infisical wrapper (`script/with-secrets`, or `script/with-secrets.ps1` on Windows) and starts the native harness CLI. Short `<harness>-<provider>` commands (e.g. `opencode-kilo`) derive from the same routes.
+The command name supersedes `agent` to avoid native CLI collisions ([ADR-0034](docs/adr/ADR-0034.md)). The provider shortcuts remain unchanged.
 
-See [agent launcher](docs/agent-launcher.md). For example `agent list`, `agent claude deepseek -- -p 'say ok'`, `agent opencode kilo`, `agent opencode kilo -- run 'say ok'` or plain `agent claude` (native mode: no provider, no injection).
+The native `claude` command keeps the official Claude Code login and is never wrapped, aliased or overridden. Routes to other API providers (OpenRouter, DeepSeek, Kilo, and other configured providers) are explicit and opt-in through the unified `agent-router` launcher: one declarative config (`config/agents.toml`), one thin Bun/TypeScript implementation (`script/agent.ts`, linked to `~/.local/bin/agent-router` by `script/link`; PowerShell entry `script/agent.ps1` on Windows) that reads the TOML with `Bun.TOML.parse()`, builds a filtered process-scoped environment through the existing Infisical wrapper (`script/with-secrets`, or `script/with-secrets.ps1` on Windows) and starts the native harness CLI. Short `<harness>-<provider>` commands (e.g. `opencode-kilo`) derive from the same routes.
+
+See [agent launcher](docs/agent-launcher.md). For example `agent-router list`, `agent-router claude deepseek -- -p 'say ok'`, `agent-router opencode kilo`, `agent-router opencode kilo -- run 'say ok'` or plain `agent-router claude` (native mode: no provider, no injection).
 
 ## Workspace placement
 
@@ -290,7 +292,7 @@ entry point; the configuration itself lives once under `home/vimfiles/`:
 - [`ADR-0006`](docs/adr/ADR-0006.md) — self-hosted Infisical control plane
 - [`ADR-0007`](docs/adr/ADR-0007.md) — WSL Infisical file-vault / bounded runtime validation
 - [`ADR-0008`](docs/adr/ADR-0008.md) — provider-neutral Claude common configuration / isolated providers
-- [`ADR-0009`](docs/adr/ADR-0009.md) — agent launcher in Bun + TypeScript (`agent <harness> <provider>`)
+- [`ADR-0009`](docs/adr/ADR-0009.md) — agent launcher in Bun + TypeScript (`agent-router <harness> <provider>`)
 - [`ADR-0010`](docs/adr/ADR-0010.md) — effective Claude settings composed from the shared submodule baseline and a machine-local overlay
 - [`ADR-0011`](docs/adr/ADR-0011.md) — one owner per global Agent Skill placement (dotfiles, app updaters, projects)
 - [`ADR-0024`](docs/adr/ADR-0024.md) — boundary between dotfiles and the independent global development-rules enforcement tool

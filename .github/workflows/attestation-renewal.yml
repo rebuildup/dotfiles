@@ -48,7 +48,7 @@ jobs:
 
           $summary
 
-          Renewal procedure: re-run the real route/model probe (`agent task run` for omp routes or the harness-native run/print path for opencode/claude), confirm tool-call/file effects on disk, then update only the measured \`catalog.routes.*.e2e\` entries with the new \`at\`, \`sha\`, and note. Do not mark unverified routes verified-live; do not extend TTL or weaken checks. \`agent attest status --json\` is the read-only status command; this workflow never calls providers or uses credentials.
+          Renewal procedure: re-run the real route/model probe (`agent-router task run` for omp routes or the harness-native run/print path for opencode/claude), confirm tool-call/file effects on disk, then update only the measured \`catalog.routes.*.e2e\` entries with the new \`at\`, \`sha\`, and note. Do not mark unverified routes verified-live; do not extend TTL or weaken checks. \`agent-router attest status --json\` is the read-only status command; this workflow never calls providers or uses credentials.
           EOF
           )
           existing=$(gh issue list --repo "$GITHUB_REPOSITORY" --state open --search 'in:title "Attestation renewal due"' --json number --jq '.[0].number // empty')

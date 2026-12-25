@@ -9,7 +9,7 @@
  *   the real config (no network, no secrets, no harness binaries).
  *
  * The cold-reader tests pin the progressive-disclosure contract: the short
- * `agent help` must stay small while every deeper fact stays reachable.
+ * `agent-router help` must stay small while every deeper fact stays reachable.
  *
  * Run: bun test script/agent.help.test.ts
  */
@@ -199,13 +199,13 @@ describe("guide data", () => {
   test("guide text and JSON are rendered from the same data", () => {
     const data = buildGuideData("status");
     const text = renderGuideText(data);
-    expect(text).toContain("agent guide status");
+    expect(text).toContain("agent-router guide status");
     expect(text).toContain("unknown");
     expect(JSON.parse(redactJson(data))).toEqual(data);
     const overview = buildGuideData(null);
     const overviewText = renderGuideText(overview);
     for (const topic of GUIDE_TOPICS) {
-      expect(overviewText).toContain(`agent guide ${topic.id}`);
+      expect(overviewText).toContain(`agent-router guide ${topic.id}`);
     }
   });
 
@@ -461,16 +461,16 @@ describe("human output redaction boundary (#122)", () => {
 
 describe("help data", () => {
   test("subcommands and further entries are backed by the usage text", () => {
-    const usage = "usage:\n  agent list\n  agent models <provider>\n  agent shortcuts\n  agent check\n  agent attest status [--json]\n  agent guide [topic]\n  agent routes [--json]\n  agent help\n";
+    const usage = "usage:\n  agent-router list\n  agent-router models <provider>\n  agent-router shortcuts\n  agent-router check\n  agent-router attest status [--json]\n  agent-router guide [topic]\n  agent-router routes [--json]\n  agent-router help\n";
     const data = buildHelpData(usage);
     expect(data.usage).toBe(usage);
     // Every listed subcommand's first word must exist in the usage text.
     for (const sub of data.subcommands) {
       const head = sub.name.split(" ")[0];
-      expect(usage).toContain(`agent ${head}`);
+      expect(usage).toContain(`agent-router ${head}`);
     }
     for (const entry of data.further) {
-      expect(entry.command).toMatch(/^agent (guide|routes)/);
+      expect(entry.command).toMatch(/^agent-router (guide|routes)/);
     }
   });
 });
@@ -480,20 +480,20 @@ describe("help data", () => {
 // ---------------------------------------------------------------------------
 
 describe("launcher integration", () => {
-  test("`agent help` keeps its short entry point and points deeper", () => {
+  test("`agent-router help` keeps its short entry point and points deeper", () => {
     const result = run(["help"]);
     expect(result.exitCode).toBe(0);
     expect(result.stdout).toContain("usage:");
     // Progressive disclosure: the entry stays bounded and names the doors.
-    // 130 leaves headroom for new subcommand entries (#219 `agent review`,
-    // #291 `agent task transfer`) while still failing if help degenerates
+    // 130 leaves headroom for new subcommand entries (#219 `agent-router review`,
+    // #291 `agent-router task transfer`) while still failing if help degenerates
     // into an unbounded dump.
     expect(result.stdout.split("\n").length).toBeLessThanOrEqual(130);
-    expect(result.stdout).toContain("agent guide [topic]");
-    expect(result.stdout).toContain("agent routes [--json]");
+    expect(result.stdout).toContain("agent-router guide [topic]");
+    expect(result.stdout).toContain("agent-router routes [--json]");
   }, 60000);
 
-  test("`agent help --json` quotes the same usage text", () => {
+  test("`agent-router help --json` quotes the same usage text", () => {
     const human = run(["help"]);
     const result = run(["help", "--json"]);
     expect(result.exitCode).toBe(0);
@@ -503,7 +503,7 @@ describe("launcher integration", () => {
     expect(data.usage + "\n").toBe(human.stdout);
   }, 60000);
 
-  test("`agent help --json` accepts exactly that form; extra args exit 2", () => {
+  test("`agent-router help --json` accepts exactly that form; extra args exit 2", () => {
     expect(run(["help", "--json", "extra"]).exitCode).toBe(2);
     expect(run(["--help", "--json"]).exitCode).toBe(2);
   }, 60000);
@@ -521,7 +521,7 @@ describe("launcher integration", () => {
     for (const topic of GUIDE_TOPICS) {
       const detail = run(["guide", topic.id]);
       expect(detail.exitCode).toBe(0);
-      expect(detail.stdout).toContain(`agent guide ${topic.id}`);
+      expect(detail.stdout).toContain(`agent-router guide ${topic.id}`);
     }
     // The overview itself stays small: no giant always-on prompt.
     expect(overview.stdout.split("\n").length).toBeLessThanOrEqual(20);
@@ -536,7 +536,7 @@ describe("launcher integration", () => {
     expect(run(["routes", "--json", "extra"]).exitCode).toBe(2);
   }, 60000);
 
-  test("`agent routes` human and --json agree on the route set and credentials", () => {
+  test("`agent-router routes` human and --json agree on the route set and credentials", () => {
     const human = run(["routes"]);
     expect(human.exitCode).toBe(0);
     const json = run(["routes", "--json"]);
@@ -583,14 +583,14 @@ describe("launcher integration", () => {
     expect(json.stdout).toContain("DEEPSEEK_API_KEY");
   }, 60000);
 
-  test("`agent list` output contract is unchanged", () => {
+  test("`agent-router list` output contract is unchanged", () => {
     const result = run(["list"]);
     expect(result.exitCode).toBe(0);
     expect(result.stdout).toContain("ROUTE");
-    expect(result.stdout).toContain("'agent models <provider>' for credential names");
+    expect(result.stdout).toContain("'agent-router models <provider>' for credential names");
   }, 60000);
 
-  test("`agent guide` never launches a process (no harness, no injection)", () => {
+  test("`agent-router guide` never launches a process (no harness, no injection)", () => {
     const result = run(["guide", "misfire"]);
     expect(result.exitCode).toBe(0);
     expect(result.stdout).not.toContain("ARGV");

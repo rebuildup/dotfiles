@@ -534,8 +534,8 @@ test(
         result.stdout.toString().includes("config OK"),
       result.stdout.toString(),
     );
-    // `agent check` must validate fallback profiles too, so a malformed profile
-    // fails CI rather than `agent fallback` time.
+    // `agent-router check` must validate fallback profiles too, so a malformed profile
+    // fails CI rather than `agent-router fallback` time.
     check(
       result.stdout.toString().includes("fallback profiles"),
       `check must report fallback profiles: ${result.stdout.toString()}`,
@@ -560,7 +560,7 @@ test(
     );
     const bad = fixture.run(["attest"], { config: REAL_CONFIG });
     check(bad.exitCode === 2, "bare attest must exit 2");
-    check(bad.stderr.toString().includes("agent attest status"), bad.stderr.toString());
+    check(bad.stderr.toString().includes("agent-router attest status"), bad.stderr.toString());
   }),
 );
 
@@ -620,7 +620,7 @@ candidates = [
       );
 
       // The same malformed profile must not produce a raw stack trace from
-      // `agent fallback` either.
+      // `agent-router fallback` either.
       const fb = fixture.run(["fallback", "bad"], { config });
       check(fb.exitCode !== 0, `${label}: fallback should fail`);
       check(
@@ -628,7 +628,7 @@ candidates = [
         `${label}: raw stack trace leaked: ${fb.stderr.toString()}`,
       );
       check(
-        fb.stderr.toString().includes("agent:"),
+        fb.stderr.toString().includes("agent-router:"),
         `${label}: expected a formatted launcher error: ${fb.stderr.toString()}`,
       );
     });
@@ -1867,13 +1867,13 @@ test(
   "test_pi_harness_migration_hint",
   withFixture((fixture) => {
     const result = fixture.run(["pi", "opencode-go"], { config: RETIRED_CONFIG });
-    check(result.exitCode !== 0, `agent pi must fail, got ${result.exitCode}`);
+    check(result.exitCode !== 0, `agent-router pi must fail, got ${result.exitCode}`);
     check(result.stderr.toString().includes("moved to OMP"), result.stderr.toString());
-    check(result.stderr.toString().includes("agent omp"), result.stderr.toString());
+    check(result.stderr.toString().includes("agent-router omp"), result.stderr.toString());
     check(!existsSync(fixture.marker), "credentials must not be fetched first");
 
     const native = fixture.run(["pi"], { config: RETIRED_CONFIG });
-    check(native.exitCode !== 0, `agent pi (native) must fail, got ${native.exitCode}`);
+    check(native.exitCode !== 0, `agent-router pi (native) must fail, got ${native.exitCode}`);
     check(native.stderr.toString().includes("moved to OMP"), native.stderr.toString());
   }),
 );
@@ -1912,7 +1912,7 @@ test(
 test(
   "test_shortcut_equivalence",
   withFixture((fixture) => {
-    // `opencode-zen` must start exactly what `agent opencode zen` starts.
+    // `opencode-zen` must start exactly what `agent-router opencode zen` starts.
     const result = fixture.run(["opencode", "zen"], { config: RETIRED_CONFIG });
     check(result.exitCode === 0, result.stderr.toString());
     const [refArgv, refEnv] = fixture.child();
@@ -3053,11 +3053,11 @@ models = ["@cf/meta/llama"]
 test(
   "test_native_provider_omitted_no_injection",
   withFixture((fixture) => {
-    // `agent claude` = native mode: spawn the harness untouched.
+    // `agent-router claude` = native mode: spawn the harness untouched.
     const result = fixture.run(["claude"], { config: REAL_CONFIG });
     check(result.exitCode === 0, `native run failed: ${result.stderr.toString()}`);
     const [argv, env] = fixture.child();
-    // FAKE_HARNESS dumps its arguments only (no $0): bare `agent claude`
+    // FAKE_HARNESS dumps its arguments only (no $0): bare `agent-router claude`
     // passes nothing
     check(argv.length === 0, `expected empty native argv, got: ${JSON.stringify(argv)}`);
     check(!("ANTHROPIC_BASE_URL" in env), "native mode must not inject an endpoint");
@@ -3299,7 +3299,7 @@ test("test_kilo_adapter_endpoints", withFixture((fixture) => {
   check(!JSON.stringify(parsed).includes("secret-kilo"), "secret leaked into config content");
   check(ocEnv["KILO_API_KEY"] === "secret-kilo", JSON.stringify(ocEnv["KILO_API_KEY"]));
 
-  // `agent models` must show BOTH endpoint spellings when they differ, so an
+  // `agent-router models` must show BOTH endpoint spellings when they differ, so an
   // operator can see why the adapters disagree; showing only base_url would
   // hide the /v1 the OpenCode block actually uses.
   const models = fixture.run(["models", "kilo"], { config: RETIRED_CONFIG });
@@ -3644,7 +3644,7 @@ output = 1024
 
 test("test_fallback_reads_catalog_state", withFixture((fixture) => {
   // Regression: loadAttestations used readdirSync without importing it, so
-  // `agent fallback` died with a raw ReferenceError the moment ANY catalog
+  // `agent-router fallback` died with a raw ReferenceError the moment ANY catalog
   // state existed — the exact state the durable/local merge is written for.
   // No state dir existed on the dev machine, which is why the suite was green.
   const stateDir = join(fixture.tmp, "state");
@@ -3826,13 +3826,13 @@ test("test_agent_task_cli", withFixture((fixture) => {
   const usageCases: Array<[string[], string]> = [
     [["task"], "run|resume|status"],
     [["task", "bogus"], "run|resume|status"],
-    [["task", "status"], "usage: agent task status"],
-    [["task", "run"], "usage: agent task run"],
+    [["task", "status"], "usage: agent-router task status"],
+    [["task", "run"], "usage: agent-router task run"],
     [["task", "run", "omp.kilo", "--bogus"], "unexpected argument"],
     [["task", "run", "omp.kilo", "--timeout", "abc"], "--timeout"],
     [["task", "status", "../escape"], "invalid task id"],
     [["task", "status", "a/b"], "invalid task id"],
-    [["task", "resume"], "usage: agent task resume"],
+    [["task", "resume"], "usage: agent-router task resume"],
     [["task", "resume", "a/b"], "invalid task id"],
     [["task", "resume", "task-x", "--bogus"], "unexpected argument"],
   ];

@@ -12,7 +12,7 @@ RexはHerdrと並列の第2のagent execution runtimeである（ADR-0021）。H
 ## When to use
 
 - Mac上でRex GUIからsessionを直接監視・操作したい
-- `agent task run --runtime rex` でWorkerをdispatchし、block単位でobserve/wait/collectしたい
+- `agent-router task run --runtime rex` でWorkerをdispatchし、block単位でobserve/wait/collectしたい
 - Rex block内から既存Herdr CLI（`herdr agent list/prompt/read` 等）を使ってHerdr sessionを操作したい
 - OSC 7501対応program（OMP + `rex-status.ts` extension等）のstatusをterminal経由で観測したい
 
@@ -23,11 +23,11 @@ RexはHerdrと並列の第2のagent execution runtimeである（ADR-0021）。H
 
 ## Preconditions
 
-- `rex` CLIがPATH上にある（`agent task run --runtime rex` はavailability checkでfail closed）
+- `rex` CLIがPATH上にある（`agent-router task run --runtime rex` はavailability checkでfail closed）
 - Rex serverが起動している（`rex ls` が応答する）
-- OMP workerのprogram-statusが必要な場合、worker argvに `--trusted-extension script/omp/rex-status.ts` が含まれること（`agent task --runtime rex` は自動付与）
+- OMP workerのprogram-statusが必要な場合、worker argvに `--trusted-extension script/omp/rex-status.ts` が含まれること（`agent-router task --runtime rex` は自動付与）
 
-block内では `REX_BLOCK` / `REX_SESSION` / `REX_SERVER` が設定される。interactiveにRex内で `agent omp ...` を起動した場合も同extensionが有効になる。
+block内では `REX_BLOCK` / `REX_SESSION` / `REX_SERVER` が設定される。interactiveにRex内で `agent-router omp ...` を起動した場合も同extensionが有効になる。
 
 ## Responsibility split
 
@@ -41,7 +41,7 @@ block内では `REX_BLOCK` / `REX_SESSION` / `REX_SERVER` が設定される。i
 
 ## Mapping
 
-`agent task` のruntime adapter契約に対応するRex側のshape:
+`agent-router task` のruntime adapter契約に対応するRex側のshape:
 
 | Logical capability | Rex Practice |
 | --- | --- |
@@ -66,7 +66,7 @@ Herdrの `agent prompt/wait/read/attach` 相当は **Rex block API経由**で行
 ## Herdr coexistence
 
 - 既定runtimeはherdrのまま。`--runtime` 省略時の挙動は不変
-- `agent task run --runtime rex` はHerdrに一切触れない（surfaceもmappingも別namespace: `rex-tasks/` vs `herdr-tasks/`）
+- `agent-router task run --runtime rex` はHerdrに一切触れない（surfaceもmappingも別namespace: `rex-tasks/` vs `herdr-tasks/`）
 - Herdr停止中でもRex経路は独立して完走する。Rex GUIがMac限定の間、Windows/WSLはHerdr経路を使い続ける
 - OMP workerにはruntimeに応じて Herdr extension（HERDR_ENV内）またはRex status extension（REX_* env内）のみが状態報告する。両方が同時に有効になることはない
 

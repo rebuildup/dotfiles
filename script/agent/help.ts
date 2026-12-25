@@ -112,7 +112,7 @@ function notYetAvailableFooter(): string {
 }
 
 // ---------------------------------------------------------------------------
-// agent routes
+// agent-router routes
 // ---------------------------------------------------------------------------
 
 /** Catalog facts for one model, as far as they are known (else null). */
@@ -176,7 +176,7 @@ export function buildRoutesData(config: RoutesInput, catalog: Catalog): RoutesDa
     const provider = config.providers[route.provider];
     const harness = config.harnesses[route.harness];
     if (!provider || !harness) {
-      // Config validation (agent check) rejects this first; never guess.
+      // Config validation (agent-router check) rejects this first; never guess.
       throw new Error(`route '${key}' references an unknown harness or provider`);
     }
     const providerEntry = catalog.providers[route.provider] ?? null;
@@ -363,12 +363,12 @@ export function renderRoutesText(data: RoutesData): string {
     lines.push("");
   }
   lines.push(notYetAvailableFooter());
-  lines.push("'agent models <provider>' shows credential names and the full model list.");
+  lines.push("'agent-router models <provider>' shows credential names and the full model list.");
   return lines.join("\n");
 }
 
 // ---------------------------------------------------------------------------
-// agent guide
+// agent-router guide
 // ---------------------------------------------------------------------------
 
 export interface GuideTopicData {
@@ -393,18 +393,18 @@ export const GUIDE_TOPICS: GuideTopicData[] = [
       "harness-native default (last step only for passthrough harnesses).",
       "",
       "Entry forms:",
-      "  agent <harness> <provider> [--model <id>] [-- <args>...]   route mode",
-      "  agent <harness> [-- <args>...]                             native mode",
+      "  agent-router <harness> <provider> [--model <id>] [-- <args>...]   route mode",
+      "  agent-router <harness> [-- <args>...]                             native mode",
       "  <harness>-<provider> [args...]                             shortcut",
       "",
-      "OS support: macOS/WSL/Linux use the ~/.local/bin/agent shim plus",
-      "symlinked shortcuts; Windows native uses script/agent.ps1 and generated",
-      ".cmd shortcuts. The portable spelling `agent <harness>-<provider>`",
+      "OS support: macOS/WSL/Linux use the ~/.local/bin/agent-router shim plus",
+      "symlinked shortcuts; Windows native uses agent-router.cmd and generated",
+      ".cmd shortcuts. The portable spelling `agent-router <harness>-<provider>`",
       "works everywhere without a link. Windows .cmd shims reject arguments",
       "containing quotes or % (exit 1) instead of corrupting them.",
       "",
-      "Inspect: agent list (all routes), agent models <provider> (credentials",
-      "+ models), agent routes (catalog facts), agent shortcuts (link state).",
+      "Inspect: agent-router list (all routes), agent-router models <provider> (credentials",
+      "+ models), agent-router routes (catalog facts), agent-router shortcuts (link state).",
     ],
   },
   {
@@ -413,12 +413,12 @@ export const GUIDE_TOPICS: GuideTopicData[] = [
     summary: "Where route/quota/limit facts live and how to read their provenance",
     details: [
       "Static facts (always available, offline):",
-      "  agent check               validate config/agents.toml (CI runs this)",
-      "  agent list                every configured route + shortcut name",
-      "  agent models <provider>   credential names and model list",
-      "  agent routes              routes + catalog facts (quota scopes, rate",
+      "  agent-router check               validate config/agents.toml (CI runs this)",
+      "  agent-router list                every configured route + shortcut name",
+      "  agent-router models <provider>   credential names and model list",
+      "  agent-router routes              routes + catalog facts (quota scopes, rate",
       "                            limits, restrictions, e2e observations)",
-      "  agent routes --json       the same data as redacted canonical JSON",
+      "  agent-router routes --json       the same data as redacted canonical JSON",
       "",
       "Every catalog fact carries an attestation: status (configured /",
       "verified-live / restricted / unknown), provenance (measured / official",
@@ -438,7 +438,7 @@ export const GUIDE_TOPICS: GuideTopicData[] = [
       "Quota scopes are `<kind>:<id>` with kind account | api-key | plan |",
       "machine. Equal keys mean one shared allowance: concurrent routes and",
       "machines drawing the same scope must dedupe on it, not double-count.",
-      "`agent routes` shows the effective scope per route (route-level",
+      "`agent-router routes` shows the effective scope per route (route-level",
       "override wins over the provider scope).",
       "",
       "Rate limits and concurrency come from the [catalog.*] tables in",
@@ -447,7 +447,7 @@ export const GUIDE_TOPICS: GuideTopicData[] = [
       "never infer them from rate limits.",
       "",
       "Observed blocks (HTTP 402/403/429 from the account) are recorded as",
-      "restriction attestations and shown by `agent routes`. On 401/402/429:",
+      "restriction attestations and shown by `agent-router routes`. On 401/402/429:",
       "stop and report; never switch provider, model or endpoint yourself,",
       "and never fall back to another route or native mode.",
     ],
@@ -525,16 +525,16 @@ export const GUIDE_TOPICS: GuideTopicData[] = [
       "Wrong harness or model started: Ctrl+C. Nothing is persisted —",
       "--model/--agent-model affect one process only.",
       "",
-      "Help: `agent <harness> <provider> --help` prints THIS launcher's help;",
-      "`agent <harness> <provider> -- --help` asks the harness itself.",
-      "`agent guide` (this command) never launches a process.",
+      "Help: `agent-router <harness> <provider> --help` prints THIS launcher's help;",
+      "`agent-router <harness> <provider> -- --help` asks the harness itself.",
+      "`agent-router guide` (this command) never launches a process.",
       "",
       "Fail-closed errors (exit 2) list the valid choices: unknown harness,",
       "unknown provider, no route, unknown model, unknown shortcut. There is",
-      "no implicit fallback. `agent pi` is retired: it exits 2 with a",
-      "migration hint pointing at `agent omp <provider>`.",
+      "no implicit fallback. `agent-router pi` is retired: it exits 2 with a",
+      "migration hint pointing at `agent-router omp <provider>`.",
       "",
-      "Native mode is explicit: `agent <harness>` normally passes the environment",
+      "Native mode is explicit: `agent-router <harness>` normally passes the environment",
       "through untouched, subject to the configured native launch policy.",
       "A failing route never falls back to native mode.",
     ],
@@ -563,7 +563,7 @@ export type GuideData = GuideOverviewData | GuideDetailData;
 /** Exit-2 error for an unknown topic, with the valid choices. */
 export class UnknownGuideTopicError extends Error {}
 
-/** Guide data for `agent guide` (overview) or `agent guide <topic>`. */
+/** Guide data for `agent-router guide` (overview) or `agent-router guide <topic>`. */
 export function buildGuideData(topic: string | null): GuideData {
   if (topic === null) {
     return {
@@ -595,20 +595,20 @@ export function buildGuideData(topic: string | null): GuideData {
 export function renderGuideText(data: GuideData): string {
   const lines: string[] = [];
   if (data.topic === null) {
-    lines.push("agent guide — progressive disclosure; read one topic at a time:");
+    lines.push("agent-router guide — progressive disclosure; read one topic at a time:");
     lines.push("");
     for (const topic of data.topics) {
-      lines.push(`  agent guide ${boundaryText(topic.id).padEnd(12)} ${boundaryText(topic.summary)}`);
+      lines.push(`  agent-router guide ${boundaryText(topic.id).padEnd(12)} ${boundaryText(topic.summary)}`);
     }
     lines.push("");
     lines.push(notYetAvailableFooter());
   } else {
-    lines.push(`agent guide ${boundaryText(data.topic)} — ${boundaryText(data.title)}`);
+    lines.push(`agent-router guide ${boundaryText(data.topic)} — ${boundaryText(data.title)}`);
     lines.push("");
     lines.push(...data.details.map(boundaryText));
     lines.push("");
     lines.push(
-      `related topics: agent guide ${data.related.map(boundaryText).join(" | agent guide ")}`
+      `related topics: agent-router guide ${data.related.map(boundaryText).join(" | agent-router guide ")}`
     );
     lines.push(notYetAvailableFooter());
   }
@@ -616,12 +616,12 @@ export function renderGuideText(data: GuideData): string {
 }
 
 // ---------------------------------------------------------------------------
-// agent help --json
+// agent-router help --json
 // ---------------------------------------------------------------------------
 
 export interface HelpData {
   command: "help";
-  /** The exact human-facing usage text (same string `agent help` prints). */
+  /** The exact human-facing usage text (same string `agent-router help` prints). */
   usage: string;
   subcommands: Array<{ name: string; summary: string }>;
   /** Deeper entry points (progressive disclosure). */
@@ -649,8 +649,8 @@ export function buildHelpData(usage: string): HelpData {
       { name: "routes", summary: "route table with catalog facts (see --json)" },
     ],
     further: [
-      { command: "agent guide", summary: "topics: routes, status, limits, distributed, recovery, quality, misfire" },
-      { command: "agent routes --json", summary: "route catalog facts as redacted canonical JSON" },
+      { command: "agent-router guide", summary: "topics: routes, status, limits, distributed, recovery, quality, misfire" },
+      { command: "agent-router routes --json", summary: "route catalog facts as redacted canonical JSON" },
     ],
     not_yet_available: NOT_YET_AVAILABLE,
   };
@@ -662,55 +662,55 @@ export function buildHelpData(usage: string): HelpData {
 
 const USAGE = `\
 usage:
-  agent <harness> <provider> [--model <id>] [-- <harness args>...]
-  agent <harness> [-- <harness args>...]        # native: no provider, no injection
-  <harness>-<provider> [<harness args>...]      # shortcut (agent shortcuts create)
-  agent list
-  agent models <provider>
-  agent shortcuts [list|check|create|remove]
-  agent check
-  agent attest status [--json]
-  agent guide [topic]
-  agent routes [--json]
-  agent fallback <profile-id> [--json]
-  agent task run <route> --model <id> [--fallback <profile-id>]
+  agent-router <harness> <provider> [--model <id>] [-- <harness args>...]
+  agent-router <harness> [-- <harness args>...]        # native: no provider, no injection
+  <harness>-<provider> [<harness args>...]      # shortcut (agent-router shortcuts create)
+  agent-router list
+  agent-router models <provider>
+  agent-router shortcuts [list|check|create|remove]
+  agent-router check
+  agent-router attest status [--json]
+  agent-router guide [topic]
+  agent-router routes [--json]
+  agent-router fallback <profile-id> [--json]
+  agent-router task run <route> --model <id> [--fallback <profile-id>]
       [--session-id <ses_…>]
       [--prompt <text>] [--accept <criteria>]...
-  agent task resume <task-id> [--prompt <text>] [--timeout <ms>]
-  agent task transfer <task-id> --harness <key>
+  agent-router task resume <task-id> [--prompt <text>] [--timeout <ms>]
+  agent-router task transfer <task-id> --harness <key>
       [--prompt <text>] [--cwd <path>] [--observe <ms>]
-  agent task status|reconcile <task-id>
-  agent hoody <dispatch|status|result|cancel|list|check>   Hoody dev-node jobs
-  agent review run --image <p>... --spec <t>|--spec-file <f>
+  agent-router task status|reconcile <task-id>
+  agent-router hoody <dispatch|status|result|cancel|list|check>   Hoody dev-node jobs
+  agent-router review run --image <p>... --spec <t>|--spec-file <f>
       [--protect <dir>] [--executor local|herdr] [--out <dir>] [--no-quota]
       [--min-remaining <0..1>] [--no-exclusive]
-  agent review quota
-  agent help
+  agent-router review quota
+  agent-router help
 subcommands:
-  agent help                 show this help
-  agent list                 show every configured harness/provider route
+  agent-router help                 show this help
+  agent-router list                 show every configured harness/provider route
                              (with its shortcut name)
-  agent models <provider>    show a provider's credential names and models
-  agent shortcuts            list the shortcut names derived from the routes
+  agent-router models <provider>    show a provider's credential names and models
+  agent-router shortcuts            list the shortcut names derived from the routes
                              and whether each link is in place
-  agent shortcuts check      exit non-zero unless every shortcut link is ours
-  agent shortcuts create     create ~/.local/bin/<harness>-<provider> entry
+  agent-router shortcuts check      exit non-zero unless every shortcut link is ours
+  agent-router shortcuts create     create ~/.local/bin/<harness>-<provider> entry
                              points (Unix: symlinks to this launcher;
                              Windows: generated .cmd files). Idempotent;
                              never overwrites a file or command it does not own
-  agent shortcuts remove     remove only the entries that point at this
+  agent-router shortcuts remove     remove only the entries that point at this
                              launcher; other files are left untouched
-  agent check                validate config/agents.toml (used by CI)
-  agent attest status        report fallback attestation freshness for every
+  agent-router check                validate config/agents.toml (used by CI)
+  agent-router attest status        report fallback attestation freshness for every
                              configured candidate; --json for machine-readable
                              renewal status (no provider calls)
-  agent guide [topic]        progressive disclosure: routes, status, limits,
+  agent-router guide [topic]        progressive disclosure: routes, status, limits,
                              distributed, recovery, quality, misfire
-  agent routes               route table with catalog facts (quota scopes,
+  agent-router routes               route table with catalog facts (quota scopes,
                              rate limits, restrictions, e2e evidence);
                              --json emits the same data as redacted JSON
-  agent fallback <profile-id> [--json]  resolve and display an opt-in continuity profile for authorized same-harness fallback (#136); does not execute fallback
-  agent task run <route>               dispatch a prompt to a worker on
+  agent-router fallback <profile-id> [--json]  resolve and display an opt-in continuity profile for authorized same-harness fallback (#136); does not execute fallback
+  agent-router task run <route>               dispatch a prompt to a worker on
                              <harness>.<provider>; --model picks the model
                              (route default); --fallback names an opt-in
                              continuity profile; --prompt supplies task
@@ -721,43 +721,43 @@ subcommands:
                              logical session (default: resolved via the
                              sessions CLI when installed);
                              --fallback needs --accept, git cwd, or --allow-unobserved-effects
-  agent task resume <task-id>          continue an attempt in place
-  agent task transfer <task-id>        move the task's logical session to
+  agent-router task resume <task-id>          continue an attempt in place
+  agent-router task transfer <task-id>        move the task's logical session to
                              another harness via portable context
                              (handoff preamble + settle; --observe <ms>
                              reads the worker's status afterwards)
-  agent task status|reconcile <task-id> durable state / resolve journal UNKNOWNs
-  agent hoody dispatch --cwd <ws> (--prompt <t>|--workflow <w>)
+  agent-router task status|reconcile <task-id> durable state / resolve journal UNKNOWNs
+  agent-router hoody dispatch --cwd <ws> (--prompt <t>|--workflow <w>)
       [--fix] [--via ssh|kit] [--model <id>] [--timeout-ms <ms>] [-- <args>]
       Hoody dev-node job (free model); --via kit where SSH is unavailable;
       status|result|cancel <job-id> via local record; list; check [--json]
-  agent review run                     single-shot agy visual review in an
+  agent-router review run                     single-shot agy visual review in an
                              isolated, read-only-verified workdir; prints a
                              classified result JSON (exit 0 only on
                              review-completed); --executor herdr = same
                              contract in a Herdr pane; --min-remaining gates
                              on /quota (model-scoped), single-flight lock is
                              default (#219/#221)
-  agent review quota                   print normalized agy quota buckets
-  agent help --json          machine-readable help (quotes this text)
+  agent-router review quota                   print normalized agy quota buckets
+  agent-router help --json          machine-readable help (quotes this text)
 
 shortcut form:
   Invoking <harness>-<provider> (e.g. opencode-zen) is resolved by exact
   match against the routes in config/agents.toml — never by splitting on
-  hyphens — and behaves exactly like \`agent <harness> <provider>\`.
-  \`agent <harness>-<provider>\` is the portable spelling of the same route.
+  hyphens — and behaves exactly like \`agent-router <harness> <provider>\`.
+  \`agent-router <harness>-<provider>\` is the portable spelling of the same route.
   Arguments go to the harness directly (no '--' needed; a leading '--' is
   tolerated). The launcher-owned model option is:
     --agent-model <id>        equals the route's --model <id> (this process
                               only; never persisted)
 
 native mode (provider omitted):
-  \`agent <harness>\` runs the harness natively with no endpoint, model or
+  \`agent-router <harness>\` runs the harness natively with no endpoint, model or
   credential injection. By default the environment passes through untouched.
   Grok Build refuses an ambient XAI_API_KEY and disables its auto-update.
   A leading flag or '--' passes harness arguments:
-    agent claude -p "say ok"
-    agent opencode -- run "explain this repo"
+    agent-router claude -p "say ok"
+    agent-router opencode -- run "explain this repo"
   --model / -m still require a provider route (exit 2); use plain
   \`<harness>\` when you want the harness's own model flags. A failing
   route never falls back to native mode.
@@ -773,17 +773,17 @@ model resolution for a run:
   (harness-native applies only to passthrough harnesses such as dsh)
 
 examples:
-  agent opencode zen
-  agent opencode zen -- run "explain this repo"
-  agent opencode logfare -- run "say ok" # Logfare (explicit route; 5k req/day)
-  agent claude deepseek -- -p "say ok"
-  agent claude opencode-go -- -p "say ok"   # Go plan, default DeepSeek V4.1 Flash
-  agent omp opencode-go -- -p "hello"       # Go plan, default MiMo V2.6 Flash
-  agent claude minimax -- -p "say ok"   # default MiniMax-M3.1-Flash (--model overrides)
-  agent omp openrouter -- -p "hello"
-  agent dsh deepseek -- web
-  agent claude -p "say ok"              # native: subscription login, no injection
-  agent dsh -- web                      # native dsh (args after '--')
+  agent-router opencode zen
+  agent-router opencode zen -- run "explain this repo"
+  agent-router opencode logfare -- run "say ok" # Logfare (explicit route; 5k req/day)
+  agent-router claude deepseek -- -p "say ok"
+  agent-router claude opencode-go -- -p "say ok"   # Go plan, default DeepSeek V4.1 Flash
+  agent-router omp opencode-go -- -p "hello"       # Go plan, default MiMo V2.6 Flash
+  agent-router claude minimax -- -p "say ok"   # default MiniMax-M3.1-Flash (--model overrides)
+  agent-router omp openrouter -- -p "hello"
+  agent-router dsh deepseek -- web
+  agent-router claude -p "say ok"              # native: subscription login, no injection
+  agent-router dsh -- web                      # native dsh (args after '--')
   opencode-zen -- run "explain this repo"   # shortcut form
   claude                       # plain claude keeps official native auth
 

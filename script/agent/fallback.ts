@@ -291,8 +291,8 @@ export function parseFallbackProfile(
   const version = validateProfileVersion(t.version, `${key}.version`);
   const description = requireStr(t, "description", key);
   const primaryRoute = requireStr(t, "primary_route", key);
-  // Validate the identity eagerly so `agent check` rejects a malformed profile
-  // and `agent fallback` cannot die with a raw ContractError stack trace.
+  // Validate the identity eagerly so `agent-router check` rejects a malformed profile
+  // and `agent-router fallback` cannot die with a raw ContractError stack trace.
   try {
     parseRouteId(primaryRoute);
   } catch {
@@ -448,7 +448,7 @@ export interface FallbackCatalogFacts {
  * `[catalog.*]` tables (never guessed): a provider with no catalogued billing
  * resolves to `unknown` and is therefore ineligible as a fallback candidate.
  *
- * Single implementation shared by `agent fallback` and
+ * Single implementation shared by `agent-router fallback` and
  * `executeWithFallback`, so the CLI display and the executor cannot disagree
  * about which candidates are safe.
  */
@@ -535,7 +535,7 @@ export type CatalogAttestationMap = Map<string, CatalogAttestation>;
  * Seed the attestation map with the DURABLE catalog evidence from
  * `config/agents.toml` (`[catalog.routes.*.e2e]` / `.restriction`).
  *
- * Without this, `agent fallback` only sees ephemeral local probe state, so a
+ * Without this, `agent-router fallback` only sees ephemeral local probe state, so a
  * route whose real E2E is committed in the config would be reported
  * `attestation-unknown` and no profile could ever resolve on a fresh machine.
  * The committed catalog is the reviewed record; local state may override it.

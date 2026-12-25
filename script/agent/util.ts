@@ -19,7 +19,7 @@ import {
 import { delimiter, dirname, join } from "node:path";
 
 /** CLI program name used in diagnostics and version output. */
-export const PROGRAM = "agent";
+export const PROGRAM = "agent-router";
 
 /** True on Windows hosts; single owner so every module agrees. */
 export const IS_WINDOWS = process.platform === "win32";

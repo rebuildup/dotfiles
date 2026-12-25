@@ -194,6 +194,45 @@ while IFS= read -r -d '' entry; do
   status=1
 done < <(sources)
 
+# When the deployment bin is on this process's PATH, do not mistake
+# a shadowed new command for a successful migration. Do not edit PATH.
+case ":$PATH:" in
+  *":$target_root/.local/bin:"*)
+    if [[ "$status" -eq 0 && -L "$target_root/.local/bin/agent-router" && "$(command -v agent-router || true)" != "$target_root/.local/bin/agent-router" ]]; then
+      printf 'conflict agent-router does not resolve to %s\n' "$target_root/.local/bin/agent-router" >&2
+      status=1
+    fi
+    ;;
+esac
+
+# Retire only the old dotfiles link, and only after the new entry is linked.
+# Move into a private staging directory, then recheck the literal ownership
+# before deleting. If a racing replacement was moved, preserve/restore it.
+if [[ "$status" -eq 0 && -L "$target_root/.local/bin/agent-router" &&
+      "$(readlink "$target_root/.local/bin/agent-router")" == "$source_root/bin/agent" ]] &&
+   managed_legacy_agent_link "$target_root" "$source_root"; then
+  legacy="$target_root/.local/bin/agent"
+  retire_dir="$(mktemp -d "$target_root/.local/bin/.dotfiles-agent-retire.XXXXXX")"
+  if mv -- "$legacy" "$retire_dir/agent"; then
+    if [[ -L "$retire_dir/agent" ]] &&
+       { [[ "$(readlink "$retire_dir/agent")" == "$source_root/bin/agent" ]] ||
+         [[ "$(readlink "$retire_dir/agent")" == "$source_root/.local/bin/agent" ]]; }; then
+      rm -- "$retire_dir/agent"
+      rmdir -- "$retire_dir"
+    else
+      if [[ ! -e "$legacy" && ! -L "$legacy" ]] && mv -- "$retire_dir/agent" "$legacy"; then
+        rmdir -- "$retire_dir"
+      else
+        printf 'conflict previous agent preserved at %s\n' "$retire_dir/agent" >&2
+      fi
+      status=1
+    fi
+  else
+    rmdir -- "$retire_dir"
+    status=1
+  fi
+fi
+
 if [[ "$status" -eq 0 && -f "$source_root/guard/agent-guard.mjs" ]]; then
   bun "$repo_root/script/agent-hooks.ts" compose || status=1
   if [[ -f "$repo_root/agent-config/claude/settings.json" ]]; then
