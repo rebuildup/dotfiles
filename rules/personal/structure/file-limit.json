@@ -52,16 +52,6 @@
       "contract": "evaluation fixture data contract"
     },
     {
-      "path": "script/**",
-      "reason": "Script directories collect executable utilities as a flat namespace.",
-      "contract": "executable script collection convention"
-    },
-    {
-      "path": "templates/**",
-      "reason": "Template directories collect scaffold artifacts as a flat namespace.",
-      "contract": "template collection convention"
-    },
-    {
       "path": "skills/**",
       "reason": "skills/ holds committed agent-managed links into .agents/skills/; its entries are the skill namespace contract owned by the Agent Skills lifecycle, not directory organization.",
       "contract": "Agent Skills lifecycle link convention"
@@ -92,11 +82,6 @@
       "contract": "fixture scenario data contract"
     },
     {
-      "path": "public/**",
-      "reason": "Served asset directories mirror URL structure and cannot be regrouped without breaking URLs.",
-      "contract": "static asset URL contract"
-    },
-    {
       "path": "external/**",
       "reason": "Vendored upstream trees keep producer-assigned layout.",
       "contract": "vendored upstream project contract"
@@ -112,29 +97,9 @@
       "contract": "migration history archive contract"
     },
     {
-      "path": "docs/",
-      "reason": "The docs root holds the canonical top-level documentation set prescribed by the vendored onboarding skill (architecture.md, development.md, release.md, etc.).",
-      "contract": "canonical documentation root convention"
-    },
-    {
-      "path": "mockups/css/variants/",
-      "reason": "The 11 CSS theme variants are an enumeration compared side by side in mockups; grouping adds path depth without separating responsibility.",
-      "contract": "mockup theme variant enumeration"
-    },
-    {
       "path": "src/vendor/**",
       "reason": "Vendored upstream trees keep producer-assigned file layout.",
       "contract": "vendored upstream project contract"
-    },
-    {
-      "path": "src/routes/",
-      "reason": "TanStack file-based routing mandates a flat route-file namespace; route files cannot be grouped into subdirectories without changing published URLs.",
-      "contract": "TanStack Start file routing contract"
-    },
-    {
-      "path": "src/content/",
-      "reason": "src/content/ is a flat content-collection registry with one module per site section; the flat listing is the domain classification.",
-      "contract": "content collection registry convention"
     }
   ],
   "examples": {
@@ -151,6 +116,7 @@
       }
     ]
   },
-  "message": "{path}: too many direct files; group by responsibility or remove redundant files",
-  "required": true
+  "message": "{path}: too many direct files; remove redundancy, integrate existing responsibilities, or group by a real distinction",
+  "required": true,
+  "rationale": "Limit direct tracked files to make existing responsibilities easier to understand. The limit does not justify introducing a new directory, name or abstraction merely to pass the check. Prefer integration or removal; group only by an existing meaningful distinction. An exception must protect an actual external contract, not the current organization of a particular project."
 }
