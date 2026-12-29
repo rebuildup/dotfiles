@@ -8,6 +8,7 @@ import {
   parseMarginGib,
   parsePlatform,
   parseVolumeFreeBytes,
+  probeRemote,
   type DeviceState,
   GIB,
 } from './placement.ts';
@@ -37,6 +38,12 @@ describe('parseVolumeFreeBytes', () => {
 });
 
 describe('parseMarginGib', () => {
+  test('rejects ambiguous or malformed thresholds instead of keeping a plausible line', () => {
+    for (const suffix of ['warn_free_gib = 2', 'warn_free_gib = broken', 'bad TOML']) {
+      expect(parseMarginGib(`[thresholds.disk]\nwarn_free_gib = 20\n${suffix}`)).toBeNull();
+    }
+    expect(parseMarginGib('# [thresholds.disk]\nwarn_free_gib = 20')).toBeNull();
+  });
   test('reads the disk margin from a res config', () => {
     const config = [
       '[thresholds.disk]',
@@ -69,6 +76,48 @@ describe('parseMarginGib', () => {
   test('reads an assignment that carries a trailing comment', () => {
     const config = ['[thresholds.disk]', 'warn_free_gib = 30.0 # operating margin'].join('\n');
     expect(parseMarginGib(config)).toBe(30);
+  });
+});
+
+describe('remote placement admission', () => {
+  const status = JSON.stringify({
+    environment: { platform: 'windows' }, data: { capacity: { volume_free_bytes: 30 * GIB } },
+  });
+  const config = 'C:\\Users\\fixture\\AppData\\Roaming\\res\\config.toml\r\n[thresholds.disk]\nwarn_free_gib = 20.0\n';
+  const doctor = JSON.stringify({ data: {
+    config_path: 'C:\\Users\\fixture\\AppData\\Roaming\\res\\config.toml',
+    data_dir: 'C:\\res', db_path: 'C:\\res\\db',
+  } });
+  function probe(outputs: [number, string][]) {
+    return probeRemote('device-windows', () => {
+      const [code, out] = outputs.shift()!;
+      return { code, out };
+    });
+  }
+  test('recovers only a missing POSIX command and checks the retry status', () => {
+    const linux = status.replace('windows', 'linux');
+    const margin = config.slice(config.indexOf('[')).replace('20.0', '100.0');
+    expect(probe([[127, ''], [0, linux], [0, margin]]).marginBytes).toBe(100 * GIB);
+    expect(probe([[127, ''], [1, linux]]).reachable).toBe(false);
+    expect(probe([[127, linux]]).reachable).toBe(false);
+  });
+  test('accepts only successful reads from the system volume at or above the managed floor', () => {
+    const ok = probe([[0, status], [0, doctor], [0, config]]);
+    expect(decidePlacement([ok], 10 * GIB).choice).toBe('remote');
+    expect(decidePlacement([ok], 11 * GIB).choice).toBe('blocked');
+    for (const device of [
+      probe([[255, status]]),
+      probe([[1, status]]),
+      probe([[0, status], [1, doctor]]),
+      probe([[0, status], [0, doctor.replaceAll('C:', 'D:')]]),
+      probe([[0, status], [0, doctor], [1, config]]),
+      probe([[0, status], [0, doctor], [0, config.replace('fixture', 'other')]]),
+      probe([[0, status], [0, doctor], [0, '']]),
+      probe([[0, status], [0, doctor], [0, config.replace('20.0', '1.0')]]),
+    ]) {
+      expect(device.note).toBeTruthy();
+      expect(decidePlacement([device], GIB).choice).toBe('blocked');
+    }
   });
 });
 

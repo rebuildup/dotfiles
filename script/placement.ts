@@ -18,6 +18,7 @@ import { spawnSync } from 'node:child_process';
 import { existsSync, readFileSync } from 'node:fs';
 import { homedir, platform } from 'node:os';
 import { join } from 'node:path';
+import { thresholdsForDevice } from './res.ts';
 
 export const GIB = 1024 * 1024 * 1024;
 
@@ -31,7 +32,7 @@ export const GIB = 1024 * 1024 * 1024;
  * Windows, `$XDG_CONFIG_HOME` or `~/.config` elsewhere).
  */
 const REMOTE_CONFIG_READ: Record<string, string> = {
-  windows: 'cmd /c type "%APPDATA%\\res\\config.toml"',
+  windows: 'cmd /d /c "echo %APPDATA%\\res\\config.toml&& type "%APPDATA%\\res\\config.toml""',
   macos: 'cat "${XDG_CONFIG_HOME:-$HOME/.config}/res/config.toml"',
   linux: 'cat "${XDG_CONFIG_HOME:-$HOME/.config}/res/config.toml"',
   wsl: 'cat "${XDG_CONFIG_HOME:-$HOME/.config}/res/config.toml"',
@@ -60,7 +61,7 @@ export function parseVolumeFreeBytes(statusJson: string): number | null {
   try {
     const doc = JSON.parse(statusJson);
     const free = doc?.data?.capacity?.volume_free_bytes;
-    return typeof free === 'number' ? free : null;
+    return Number.isSafeInteger(free) && free >= 0 ? free : null;
   } catch {
     return null;
   }
@@ -80,26 +81,17 @@ export function parsePlatform(statusJson: string): string | null {
 /**
  * Reads the disk margin from a res config.
  *
- * The active assignment wins: a commented-out line is not a value, and a
- * config that carries both a commented default and an active override must
- * report the override. A trailing comment on the assignment itself is legal
- * TOML and does not change the value. The last active assignment is the
- * effective one.
+ * Parse the whole document: a matching line in a comment, malformed table
+ * or duplicate assignment must not grant capacity.
  */
 export function parseMarginGib(configText: string): number | null {
-  const disk = /\[thresholds\.disk\]([\s\S]*?)(\n\[|$)/.exec(configText);
-  if (!disk) return null;
-  let value: number | null = null;
-  for (const line of disk[1].split(/\r?\n/)) {
-    const trimmed = line.trim();
-    if (trimmed === '' || trimmed.startsWith('#')) continue;
-    const assignment = trimmed.split('#')[0].trim();
-    const m = /^warn_free_gib\s*=\s*([0-9.]+)$/.exec(assignment);
-    if (!m) continue;
-    const parsed = Number(m[1]);
-    if (Number.isFinite(parsed)) value = parsed;
+  try {
+    const config = Bun.TOML.parse(configText) as { thresholds?: { disk?: { warn_free_gib?: unknown } } };
+    const value = config.thresholds?.disk?.warn_free_gib;
+    return typeof value === 'number' && Number.isFinite(value) && value > 0 ? value : null;
+  } catch {
+    return null;
   }
-  return value;
 }
 
 /**
@@ -143,7 +135,7 @@ export function decidePlacement(
     return {
       choice: 'remote',
       host: best.device.host,
-      reason: `local device would cross its margin; ${best.device.host} keeps ${fmt(best.headroom)} above its margin`,
+      reason: `${best.device.host} keeps ${fmt(best.headroom)} above its margin`,
       headroomBytes: best.headroom,
     };
   }
@@ -154,7 +146,7 @@ export function decidePlacement(
   return {
     choice: 'blocked',
     reason: best
-      ? `no device keeps the job above its margin (best: ${best.device.host}, ${fmt(best.headroom)} short)`
+      ? `no device keeps the job above its margin (best: ${best.device.host}, ${fmt(-best.headroom)} short)`
       : 'no device has capacity for the job',
   };
 }
@@ -183,14 +175,15 @@ export function localMarginBytes(home: string): number {
   const path = resConfigPath(home);
   if (!existsSync(path)) return 0;
   const gib = parseMarginGib(readFileSync(path, 'utf8'));
-  return gib ? gib * GIB : 0;
+  const floor = thresholdsForDevice()?.disk.warn_free_gib;
+  return gib && floor && gib >= Number(floor) ? gib * GIB : 0;
 }
 
 export function localDevice(home: string): DeviceState {
   const margin = localMarginBytes(home);
   const status = run(['res', 'status', '--json'], { timeout: 30_000 });
   const free = parseVolumeFreeBytes(status.out);
-  if (free === null) {
+  if (status.code !== 0 || free === null) {
     return {
       host: 'local',
       freeBytes: 0,
@@ -218,58 +211,62 @@ export function fleetAliases(home: string): string[] {
   return hosts.sort();
 }
 
-/**
- * Reads a remote device's own operating margin from its res config.
- *
- * The margin is the device's own contract, so it is read from the device
- * rather than assumed from its role: a device whose config states a margin
- * different from the canonical table must be judged by that margin. A device
- * whose margin cannot be read is excluded from the decision (margin 0).
- */
-export function probeRemoteMargin(host: string, os: string | null): number {
-  const read = os ? REMOTE_CONFIG_READ[os] : undefined;
-  if (!read) return 0;
+function remoteRead(host: string, command: string) {
   const p = spawnSync(
     'ssh',
-    ['-o', 'BatchMode=yes', '-o', 'ConnectTimeout=8', host, read],
+    ['-o', 'BatchMode=yes', '-o', 'ConnectTimeout=8', host, command],
     { encoding: 'utf8', timeout: 25_000 },
   );
-  if (p.error) return 0;
-  const gib = parseMarginGib(`${p.stdout ?? ''}`);
-  return gib ? gib * GIB : 0;
+  return { code: p.error ? -1 : p.status ?? -1, out: p.stdout ?? '' };
 }
 
-/** Probes one remote device. Read-only and bounded. */
-export function probeRemote(host: string): DeviceState {
-  // A non-interactive ssh session does not load the login profile, so the
-  // res binary may be missing from PATH. The plain command resolves res on the
-  // devices that put it on PATH (Windows and macOS); only a POSIX device
-  // without it needs the shell-profile PATH, so the plain attempt comes
-  // first and the recovery only runs when it fails.
-  const attempts = [
-    'res status --json',
-    'export PATH="$HOME/.local/share/mise/shims:$HOME/.local/bin:$PATH"; res status --json',
-  ];
-  let last = '';
-  for (const command of attempts) {
-    const p = spawnSync(
-      'ssh',
-      ['-o', 'BatchMode=yes', '-o', 'ConnectTimeout=8', host, command],
-      { encoding: 'utf8', timeout: 25_000 },
-    );
-    if (p.error) {
-      return { host, freeBytes: 0, marginBytes: 0, reachable: false, note: p.error.message };
-    }
-    const out = `${p.stdout ?? ''}`;
-    const free = parseVolumeFreeBytes(out);
-    if (free === null) {
-      last = `ssh exit ${p.status}`;
-      continue;
-    }
-    const marginBytes = probeRemoteMargin(host, parsePlatform(out));
-    return { host, freeBytes: free, marginBytes, reachable: true };
+/** res reports capacity for its data directory; Windows jobs target C: only. */
+function windowsConfigPath(text: string): string | null {
+  try {
+    const data = JSON.parse(text).data;
+    return [data.data_dir, data.db_path, data.config_path].every(
+      (path) => typeof path === 'string' && /^C:\\/i.test(path),
+    ) && /\\res\\config\.toml$/i.test(data.config_path) ? data.config_path : null;
+  } catch {
+    return null;
   }
-  return { host, freeBytes: 0, marginBytes: 0, reachable: false, note: last || 'no capacity in status' };
+}
+
+/** Probes one remote device. Never parse partial output from a failed command. */
+export function probeRemote(host: string, read = remoteRead): DeviceState {
+  const reject = (note: string): DeviceState =>
+    ({ host, freeBytes: 0, marginBytes: 0, reachable: false, note });
+  let status = read(host, 'res status --json');
+  // Only recover a missing command, never a failed res or SSH connection.
+  if (status.code === 127 && !status.out.trim()) {
+    status = read(host, 'export PATH="$HOME/.local/share/mise/shims:$HOME/.local/bin:$PATH"; res status --json');
+  }
+  if (status.code !== 0) return reject(`res status: ssh exit ${status.code}`);
+  const freeBytes = parseVolumeFreeBytes(status.out);
+  if (freeBytes === null) return reject('res status: invalid capacity');
+  const os = parsePlatform(status.out);
+  if (!os || !Object.hasOwn(REMOTE_CONFIG_READ, os)) return reject('res status: unknown platform');
+  let expected: string | null = null;
+  if (os === 'windows') {
+    const doctor = read(host, 'res doctor --json');
+    if (doctor.code !== 0) return reject(`res doctor: ssh exit ${doctor.code}`);
+    expected = windowsConfigPath(doctor.out);
+    if (!expected) return reject('res doctor: C: data/config not verified');
+  }
+  const config = read(host, REMOTE_CONFIG_READ[os]);
+  if (config.code !== 0) return reject(`res config: ssh exit ${config.code}`);
+  let text = config.out;
+  if (expected) {
+    const [path, ...lines] = text.split(/\r?\n/);
+    if (path.toLowerCase() !== expected.toLowerCase()) return reject('res config: path mismatch');
+    text = lines.join('\n');
+  }
+  const gib = parseMarginGib(text);
+  if (!gib) return reject('res config: missing or invalid disk margin');
+  const key = os === 'windows' ? 'win32' : os === 'macos' ? 'darwin' : 'linux';
+  const floor = thresholdsForDevice(key)?.disk.warn_free_gib;
+  if (!floor || gib < Number(floor)) return reject('res config: disk margin below managed minimum');
+  return { host, freeBytes, marginBytes: gib * GIB, reachable: true };
 }
 
 /** The outcome of a size measurement: the tool exit code and its output. */
@@ -304,7 +301,8 @@ function usage(): string {
     'usage: place <command> [options]',
     '',
     '  status                     local device capacity against its own margin',
-    '  decide [--need-gib N] [--repo PATH]',
+    '  decide [--need-gib N] [--repo PATH] [--host ALIAS]',
+    '                             --host evaluates only that managed remote',
     '                             decide where a heavy job should run; probes the',
     '                             fleet on demand and prints the command to use',
     '  collect HOST REMOTE_PATH LOCAL_DEST',
@@ -347,6 +345,7 @@ export function main(argv: string[], home: string = homedir()): number {
     // An explicit `--need-gib 0` asks for no capacity at all, which is
     // different from omitting the option: the omitted case measures the repo.
     let needGib: number | undefined;
+    let target: string | undefined;
     let repo = process.cwd();
     for (let i = 0; i < rest.length; i += 1) {
       if (rest[i] === '--need-gib') {
@@ -356,7 +355,13 @@ export function main(argv: string[], home: string = homedir()): number {
           return 2;
         }
         needGib = parsed;
-      } else if (rest[i] === '--repo') repo = rest[++i];
+      } else if (rest[i] === '--repo' && rest[i + 1]) repo = rest[++i];
+      else if (rest[i] === '--host' && !target && fleetAliases(home).includes(rest[i + 1])) {
+        target = rest[++i];
+      } else {
+        console.log('place: invalid option or unknown managed host');
+        return 2;
+      }
     }
     const estimate = needGib === undefined ? estimateNeedBytes(repo) : needGib * GIB;
     if (estimate === null) {
@@ -364,13 +369,12 @@ export function main(argv: string[], home: string = homedir()): number {
       return 20;
     }
     const need = estimate;
-    const local = localDevice(home);
-    const devices: DeviceState[] = [local];
+    const devices = target ? [probeRemote(target)] : [localDevice(home)];
     // The local device is preferred, so it is judged before the fleet is
     // probed: an unavailable remote must not cost the caller a wait when the
     // local device already satisfies the decision.
-    let decision = decidePlacement([local], need);
-    if (decision.choice !== 'local') {
+    let decision = decidePlacement(devices, need);
+    if (!target && decision.choice !== 'local') {
       for (const alias of fleetAliases(home)) devices.push(probeRemote(alias));
       decision = decidePlacement(devices, need);
     }

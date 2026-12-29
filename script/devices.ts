@@ -169,8 +169,19 @@ export function identityCommand(os:Device['os']){
  if(os==='windows')return 'powershell -NoProfile -Command "Write-Output Windows; Write-Output $env:USERNAME; (Get-ItemProperty HKLM:\\SOFTWARE\\Microsoft\\Cryptography).MachineGuid"';
  return os==='linux'?'uname -s; id -un; cat /etc/machine-id':"uname -s; id -un; ioreg -rd1 -c IOPlatformExpertDevice | awk -F '\"' '/IOPlatformUUID/ {print $(NF-1)}'";
 }
+export function parseMachineGuid(output:string):string{
+ const rows=output.split(/\r?\n/).filter(line=>/^\s*MachineGuid\b/i.test(line));
+ const guid=rows.length===1 && /^\s*MachineGuid\s+REG_SZ\s+([0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12})\s*$/i.exec(rows[0]);
+ if(!guid)throw Error('Missing, ambiguous or invalid registry MachineGuid');
+ return guid[1].toLowerCase();
+}
 export function localInstance(){
- if(platform()==='win32')return run(['powershell','-NoProfile','-Command','(Get-ItemProperty HKLM:\\SOFTWARE\\Microsoft\\Cryptography).MachineGuid']).trim().toLowerCase();
+ if(platform()==='win32'){
+  const root=process.env.SystemRoot;
+  if(!root)throw Error('Missing Windows SystemRoot');
+  // Query the native registry view without starting a PowerShell runtime.
+  return parseMachineGuid(run([join(root,'System32','reg.exe'),'query','HKLM\\SOFTWARE\\Microsoft\\Cryptography','/v','MachineGuid','/reg:64']));
+ }
  if(platform()==='linux')return readFileSync('/etc/machine-id','utf8').trim().toLowerCase();
  if(platform()==='darwin')return run(['ioreg','-rd1','-c','IOPlatformExpertDevice']).match(/"IOPlatformUUID" = "([^"]+)"/)?.[1].toLowerCase();
  throw Error('unsupported OS');
