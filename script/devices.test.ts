@@ -1,5 +1,5 @@
 import {expect, test} from 'bun:test';
-import {validateNode, validateRegistry, renderSSH, assertIdentity,preflightSSH,installSSH,identityCommand,localInstance,includeDirective,managedIncludeState,replaceManagedInclude,isTransientDeviceFailure,syncFailureKind,TRANSIENT_DEVICE_EXIT_CODE} from './devices';
+import {validateNode, validateRegistry, renderSSH, assertIdentity,preflightSSH,installSSH,identityCommand,localInstance,parseMachineGuid,includeDirective,managedIncludeState,replaceManagedInclude,isTransientDeviceFailure,syncFailureKind,TRANSIENT_DEVICE_EXIT_CODE} from './devices';
 const home=`/home/${'user'}`;
 const node = {id:'wsl',label:'Ubuntu',os:'linux',instanceId:'306ab9474cff458ca563e7807ded1da5',host:'100.118.123.62',port:2222,user:'basic',hostKey:'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIB7vsV/ZP4V/Z1+MyVUCRAomZRpDsMWUm6A2rzOFv7ce',session:'default'};
 const node2 = {id:'hoody',label:'Hoody',os:'linux',instanceId:'aa11bb22cc33dd44ee55ff66aa77bb88',host:'hoody.example.ts.net',port:22,user:'root',hostKey:'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIB7vsV/ZP4V/Z1+MyVUCRAomZRpDsMWUm6A2rzOFv7cf',session:'hoody'};
@@ -33,6 +33,14 @@ test('optional proxyJump is validated as a local alias and rendered into the SSH
 test('Windows remote identity command reads the registry MachineGuid',()=>{
  expect(identityCommand('windows')).toContain('HKLM:\\SOFTWARE\\Microsoft\\Cryptography');
  expect(identityCommand('windows')).toContain('MachineGuid');
+});
+test('registry identity requires one complete MachineGuid string',()=>{
+ const id='11223344-ABCD-4321-A123-000000000001';
+ const row=`    MachineGuid    REG_SZ    ${id}`;
+ expect(parseMachineGuid(`\r\nHKEY_LOCAL_MACHINE\\SOFTWARE\\Microsoft\\Cryptography\r\n${row}\r\n`)).toBe(id.toLowerCase());
+ for(const invalid of ['',id,row.replace('MachineGuid','Other'),row.replace('REG_SZ','REG_BINARY'),row.slice(0,-1),row+' extra',`${row}\n${row}`]){
+  expect(()=>parseMachineGuid(invalid)).toThrow();
+ }
 });
 const windowsTest=process.platform==='win32'?test:test.skip;
 windowsTest('Windows local identity is the machine GUID from the registry',()=>{
