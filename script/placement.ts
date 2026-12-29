@@ -236,7 +236,11 @@ function windowsConfigPath(text: string): string | null {
 export function probeRemote(host: string, read = remoteRead): DeviceState {
   const reject = (note: string): DeviceState =>
     ({ host, freeBytes: 0, marginBytes: 0, reachable: false, note });
-  const status = read(host, 'res status --json');
+  let status = read(host, 'res status --json');
+  // Only recover a missing command, never a failed res or SSH connection.
+  if (status.code === 127 && !status.out.trim()) {
+    status = read(host, 'export PATH="$HOME/.local/share/mise/shims:$HOME/.local/bin:$PATH"; res status --json');
+  }
   if (status.code !== 0) return reject(`res status: ssh exit ${status.code}`);
   const freeBytes = parseVolumeFreeBytes(status.out);
   if (freeBytes === null) return reject('res status: invalid capacity');

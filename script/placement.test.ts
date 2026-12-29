@@ -94,6 +94,13 @@ describe('remote placement admission', () => {
       return { code, out };
     });
   }
+  test('recovers only a missing POSIX command and checks the retry status', () => {
+    const linux = status.replace('windows', 'linux');
+    const margin = config.slice(config.indexOf('[')).replace('20.0', '100.0');
+    expect(probe([[127, ''], [0, linux], [0, margin]]).marginBytes).toBe(100 * GIB);
+    expect(probe([[127, ''], [1, linux]]).reachable).toBe(false);
+    expect(probe([[127, linux]]).reachable).toBe(false);
+  });
   test('accepts only successful reads from the system volume at or above the managed floor', () => {
     const ok = probe([[0, status], [0, doctor], [0, config]]);
     expect(decidePlacement([ok], 10 * GIB).choice).toBe('remote');
