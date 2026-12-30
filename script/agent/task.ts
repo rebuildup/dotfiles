@@ -14,6 +14,8 @@
  * Execution contract: [ADR-0019](../../docs/adr/ADR-0019.md).
  */
 
+import type { LocalEvidence } from "./continuation.ts";
+import { reserveLocked } from "./continuation-journal.ts";
 import { ContractError, isOneOf, isPlainObject, parseRouteId, formatRouteId, formatAttemptKey, parseTomlTable, requireStr, stringList, type RouteRef } from "./contract.ts";
 import { adoptTaskSession, bindTaskNativeSession, continuePlanDetail, continuePlanSession, isLogicalSessionId, nativeResumeArgv, observeTaskExecution } from "./sessions.ts";
 import { createPortableHandoff, portableHandoffPromptText, settlePortableHandoff } from "./handoff.ts";
@@ -1852,6 +1854,29 @@ export function recordAttemptOutcome(
 
     return finished;
   });
+}
+
+// #433: no transport or CLI entry point. The caller must provide a trusted
+// verifier and fresh local grant/worker observations, never a queue payload.
+export function reserveTaskContinuation(
+  taskId: string,
+  lease: Lease,
+  observe: () => Pick<LocalEvidence, "verifiedRequest" | "grant" | "liveWorker" | "waitReason">,
+) {
+  const path = join(TASK_STATE_DIR, "continuations.v1");
+  return withTaskLock(taskId, () => withFileLock(path + ".lock", () =>
+    reserveLocked(path, () => {
+      const evidence = observe();
+      const state = loadTaskState(taskId);
+      const nowMs = Date.now();
+      assertLeaseCurrent(taskAttemptStore, lease, nowMs);
+      const current = state && state.descriptor.id === taskId &&
+        state.currentAttempt?.taskId === taskId &&
+        taskAttemptKey(state.descriptor) === lease.attemptKey
+        ? state.currentAttempt : null;
+      return { ...evidence, current, nowMs };
+    }),
+  ));
 }
 
 /** Serialize mutations of one task's state file (read-modify-write CAS). */
